@@ -257,9 +257,28 @@ def _update_job_counter(db, job_id: str, result) -> None:
     status = result.status
     now = utc_now_naive()
 
-    verified_inc = 1 if status in (EmailStatus.verified, EmailStatus.deliverable, EmailStatus.trusted, EmailStatus.probably_valid) else 0
-    invalid_inc = 1 if status in (EmailStatus.invalid, EmailStatus.undeliverable) else 0
-    risky_inc = 1 if status in (EmailStatus.risky, EmailStatus.unconfirmed, EmailStatus.uncertain) else 0
+    SAFE = (EmailStatus.verified, EmailStatus.deliverable, EmailStatus.trusted, EmailStatus.probably_valid)
+    RISKY = (EmailStatus.risky, EmailStatus.unconfirmed, EmailStatus.uncertain)
+    UNSAFE = (EmailStatus.invalid, EmailStatus.undeliverable)
+
+    # Same rule as dashboard bucket_case() and the download export:
+    # disposable -> unsafe; safe status + role_based/catch_all -> risky
+    if result.disposable is True:
+        bucket = "unsafe"
+    elif status in SAFE and (result.role_based is True or result.catch_all is True):
+        bucket = "risky"
+    elif status in SAFE:
+        bucket = "safe"
+    elif status in RISKY:
+        bucket = "risky"
+    elif status in UNSAFE:
+        bucket = "unsafe"
+    else:
+        bucket = None
+
+    verified_inc = 1 if bucket == "safe" else 0
+    risky_inc = 1 if bucket == "risky" else 0
+    invalid_inc = 1 if bucket == "unsafe" else 0
 
     dns_satisfied = (not result.dns_check_applicable) or result.dns_reused
     smtp_satisfied = (not result.smtp_check_applicable) or result.smtp_reused
