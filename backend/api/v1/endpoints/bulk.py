@@ -509,6 +509,14 @@ async def export_job_results(
                 df = df[mask].copy()
                 emails_series = emails_series[mask]
 
+                # Job counters are on UNIQUE emails (bulk dedup), so a
+                # filtered download must also be unique — otherwise
+                # duplicate rows in the original file inflate the count
+                # (e.g. card says 1177 safe, file has 1588 rows).
+                keep = ~emails_series.duplicated(keep="first")
+                df = df[keep].copy()
+                emails_series = emails_series[keep]
+
             df["ev_status"] = emails_series.map(lambda e: results_map[e].status.value if e in results_map else "not_processed")
             df["ev_score"] = emails_series.map(lambda e: results_map[e].score if e in results_map else "")
             df["ev_disposable"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].disposable else "No")

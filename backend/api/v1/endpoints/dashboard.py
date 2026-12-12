@@ -572,6 +572,8 @@ async def get_dashboard_stats(days: int = Query(7, ge=1, le=365), db: AsyncSessi
         generated_at=utc_now_naive(),
         last_sync_at=last_sync_at,
     )
+
+@router.get("/dashboard/domains/new-per-day")
 async def get_new_domains_per_day(
     days: int = Query(default=7, ge=1, le=90),
     db: AsyncSession = Depends(get_db),

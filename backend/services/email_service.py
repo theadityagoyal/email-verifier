@@ -316,6 +316,8 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 catch_all = bool(existing.catch_all)
                 smtp_outcome = existing.smtp_outcome
                 smtp_response_code = existing.smtp_response_code
+                # cached row pe probe_mismatch column nahi hai, sub_status se nikalo
+                probe_mismatch = (existing.sub_status == "mailbox_accepted_unverified")
                 smtp_reused = True
                 # BUGFIX: Recompute smtp_ambiguous_trusted from reused smtp_outcome
                 # so scoring matches the fresh-check branch for trusted domains

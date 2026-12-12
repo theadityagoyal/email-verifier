@@ -1,9 +1,10 @@
 import { useTheme } from '@/styles/theme';
 
 export default function CustomTooltip({ active, payload, label }) {
+  const theme = useTheme();
+
   if (!active || !payload || !payload.length) return null;
 
-  const theme = useTheme();
   const total = payload.reduce(
     (sum, item) => sum + (Number(item.value) || 0),
     0
