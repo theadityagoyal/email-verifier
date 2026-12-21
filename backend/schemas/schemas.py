@@ -122,6 +122,11 @@ class JobStatusResponse(BaseModel):
     All fields below already exist on the Job DB model (models/models.py)
     and were already being populated — this change only makes them visible
     in the API response. Purely additive / backward compatible.
+
+    The bulk endpoints refresh `verified`, `risky`, and `invalid` from the
+    job-linked Email rows before returning this model. The stored Job counters
+    remain processing snapshots; API bucket counts use the same classification
+    as filtered exports so post-completion retries cannot make the card stale.
     """
     job_id: str
     file_name: Optional[str]

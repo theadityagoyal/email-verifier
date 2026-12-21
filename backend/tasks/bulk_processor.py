@@ -46,6 +46,7 @@ from services.notification_service import sync_create_notification
 from utils.email_utils import detect_email_column
 from utils.file_utils import read_upload_file, FileReadError
 from utils.logging import get_logger
+from utils.status_buckets import classify_email_bucket
 from utils.executor import get_executor, init_executor
 from utils.timezone import utc_now_naive
 
@@ -252,29 +253,15 @@ def _update_job_counter(db, job_id: str, result) -> None:
     lock-wait error here is now retried a few times in-place before giving
     up, instead of being dropped on the first hit.
     """
-    from models.models import EmailStatus  # local import to avoid unused-import churn elsewhere
-
     status = result.status
     now = utc_now_naive()
 
-    SAFE = (EmailStatus.verified, EmailStatus.deliverable, EmailStatus.trusted, EmailStatus.probably_valid)
-    RISKY = (EmailStatus.risky, EmailStatus.unconfirmed, EmailStatus.uncertain)
-    UNSAFE = (EmailStatus.invalid, EmailStatus.undeliverable)
-
-    # Same rule as dashboard bucket_case() and the download export:
-    # disposable -> unsafe; safe status + role_based/catch_all -> risky
-    if result.disposable is True:
-        bucket = "unsafe"
-    elif status in SAFE and (result.role_based is True or result.catch_all is True):
-        bucket = "risky"
-    elif status in SAFE:
-        bucket = "safe"
-    elif status in RISKY:
-        bucket = "risky"
-    elif status in UNSAFE:
-        bucket = "unsafe"
-    else:
-        bucket = None
+    bucket = classify_email_bucket(
+        status,
+        disposable=result.disposable,
+        role_based=result.role_based,
+        catch_all=result.catch_all,
+    )
 
     verified_inc = 1 if bucket == "safe" else 0
     risky_inc = 1 if bucket == "risky" else 0
