@@ -3,7 +3,7 @@ import os
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, delete
+from sqlalchemy import select, desc, delete, func
 import io
 import pandas as pd
 
@@ -12,6 +12,7 @@ from models.models import Job, Email, JobStatus, NotificationType, NotificationP
 from schemas.schemas import JobStatusResponse, BulkUploadResponse, JobCancelResponse
 from services.notification_service import async_create_notification
 from utils.logging import get_logger
+from utils.status_buckets import email_bucket_case
 from utils.timezone import utc_now_naive
 from utils.email_utils import detect_email_column
 from utils.file_utils import read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
@@ -22,33 +23,36 @@ MAX_FILE_SIZE_MB = 50
 UPLOAD_BASE_DIR = "/uploads_data"
 
 
-# ── Export filter buckets ────────────────────────────────────────────────
-# Mirrors bucket_case() in api/v1/endpoints/dashboard.py and the JS mirror
-# in frontend/src/utils/statusBucket.js — if backend bucket rules change,
-# update this too.
-EXPORT_SAFE_STATUSES = {"verified", "deliverable", "trusted", "probably_valid"}
-EXPORT_RISKY_STATUSES = {"risky", "unconfirmed", "uncertain"}
-EXPORT_UNSAFE_STATUSES = {"invalid", "undeliverable"}
 VALID_EXPORT_FILTERS = {"all", "safe", "risky", "unsafe"}
 
 
-def _email_export_bucket(e: Email) -> str:
-    """Per-row bucket classification for CSV export filtering. Same logic
-    as bucket_case() in dashboard.py, just evaluated in Python instead of SQL."""
-    status_val = e.status.value if e.status else ""
-    if e.disposable:
-        return "unsafe"
-    if status_val in EXPORT_SAFE_STATUSES and (e.role_based or e.catch_all):
-        return "risky"
-    if status_val in EXPORT_SAFE_STATUSES:
-        return "safe"
-    if status_val in EXPORT_RISKY_STATUSES:
-        return "risky"
-    if status_val in EXPORT_UNSAFE_STATUSES:
-        return "unsafe"
-    if status_val == "processing":
-        return "processing"
-    return "unsafe"
+async def _apply_live_job_bucket_counts(db: AsyncSession, responses: list[JobStatusResponse]) -> None:
+    """Make the card counts reflect the same current Email rows as exports."""
+    job_ids = {response.job_id for response in responses}
+    if not job_ids:
+        return
+
+    bucket_expr = email_bucket_case()
+    rows = (
+        await db.execute(
+            select(Email.job_id, bucket_expr.label("bucket"), func.count(Email.id))
+            .where(Email.job_id.in_(job_ids))
+            .group_by(Email.job_id, bucket_expr)
+        )
+    ).all()
+
+    counts = {
+        job_id: {"safe": 0, "risky": 0, "unsafe": 0}
+        for job_id in job_ids
+    }
+    for job_id, bucket, count in rows:
+        if bucket in counts[job_id]:
+            counts[job_id][bucket] = count
+
+    for response in responses:
+        response.verified = counts[response.job_id]["safe"]
+        response.risky = counts[response.job_id]["risky"]
+        response.invalid = counts[response.job_id]["unsafe"]
 
 
 # Import the sync processor
@@ -229,6 +233,7 @@ async def list_jobs(db: AsyncSession = Depends(get_db)):
             response.cache_hit_rate = round((job.reused_results / job.total * 100), 1) if job.total else 0.0
             validated_jobs.append(response)
 
+        await _apply_live_job_bucket_counts(db, validated_jobs)
         return validated_jobs
     except Exception as e:
         logger.error(f"Error retrieving jobs: {str(e)}", exc_info=True)
@@ -248,6 +253,7 @@ async def get_job_status(job_id: str, db: AsyncSession = Depends(get_db)):
         response.unique_emails = job.total
         response.total_emails_seen = job.total + (job.duplicate_emails_removed or 0)
         response.cache_hit_rate = round((job.reused_results / job.total * 100), 1) if job.total else 0.0
+        await _apply_live_job_bucket_counts(db, [response])
         return response
     except HTTPException:
         raise
@@ -485,14 +491,12 @@ async def export_job_results(
             original_df = None
             email_col = "email"
 
-        # Fetch verified results from DB (only for this job)
-        emails_db = (await db.execute(select(Email).where(Email.job_id == job_id))).scalars().all()
-
-        # Apply the safe/risky/unsafe filter BEFORE building the results
-        # map, so both the "merge into original file" path and the
-        # "fresh sheet" fallback path only ever see the matching rows.
+        # Use the same SQL bucket expression as dashboard counts and the
+        # job-card metrics query.
+        email_query = select(Email).where(Email.job_id == job_id)
         if resolved_filter != "all":
-            emails_db = [e for e in emails_db if _email_export_bucket(e) == resolved_filter]
+            email_query = email_query.where(email_bucket_case() == resolved_filter)
+        emails_db = (await db.execute(email_query)).scalars().all()
 
         results_map = {e.email: e for e in emails_db}
 

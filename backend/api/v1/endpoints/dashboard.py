@@ -16,14 +16,17 @@ from schemas.schemas import (
 )
 from utils.config import settings
 from utils.logging import get_logger
+from utils.status_buckets import (
+    SAFE_STATUSES,
+    RISKY_STATUSES,
+    UNSAFE_STATUSES,
+    email_bucket_case as bucket_case,
+)
 from utils.timezone import utc_now_naive
 
 router = APIRouter(tags=["Dashboard"])
 logger = get_logger(__name__)
 
-SAFE_STATUSES = [EmailStatus.verified, EmailStatus.deliverable, EmailStatus.trusted, EmailStatus.probably_valid]
-RISKY_STATUSES = [EmailStatus.risky, EmailStatus.unconfirmed, EmailStatus.uncertain]
-UNSAFE_STATUSES = [EmailStatus.invalid, EmailStatus.undeliverable]
 ALL_STATUSES = SAFE_STATUSES + RISKY_STATUSES + UNSAFE_STATUSES + [EmailStatus.processing, EmailStatus.error]
 
 LOW_SAMPLE_THRESHOLD = 5
@@ -85,25 +88,6 @@ DEFAULT_EMAIL_SORT_ORDER = "desc"
 DOMAIN_VERDICT_OPTIONS = {"Healthy", "Watch", "High Risk", "Low Sample"}
 DOMAIN_MX_STATUS_OPTIONS = {"Valid", "No MX", "Unknown"}
 DOMAIN_FLAG_OPTIONS = {"Disposable", "Role Based", "Catch All"}
-
-
-def bucket_case():
-    return case(
-        (Email.disposable.is_(True), "unsafe"),
-        (
-            and_(
-                Email.status.in_(SAFE_STATUSES),
-                or_(Email.role_based.is_(True), Email.catch_all.is_(True)),
-            ),
-            "risky",
-        ),
-        (Email.status.in_(SAFE_STATUSES), "safe"),
-        (Email.status.in_(RISKY_STATUSES), "risky"),
-        (Email.status.in_(UNSAFE_STATUSES), "unsafe"),
-        (Email.status == EmailStatus.processing, "processing"),
-        (Email.status == EmailStatus.error, "error"),
-        else_="unsafe",
-    )
 
 
 async def _compute_dashboard_trends(db: AsyncSession):
