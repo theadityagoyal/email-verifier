@@ -46,6 +46,13 @@ export function resolveCheckStatus(key, row){
   return {status:ok?'verified':'issue', label:value?def.yes:def.no}
 }
 
+const failureLabels = {
+  local_capacity:'Provider check deferred', timeout:'Mail server timed out', disconnected:'Connection closed',
+  connection_refused:'Connection refused', mx_resolution_failed:'Mail server lookup failed',
+  network_unreachable:'Mail server unreachable', network_error:'Network error',
+  protocol_error:'Unexpected SMTP response', internal_error:'Verification service error',
+}
+
 export function guidance(row){
   const bucket = getStatusBucket(row)
   if(!row.syntax_valid && row.syntax_valid!=null) return 'Correct the email format and check again.'
@@ -53,7 +60,10 @@ export function guidance(row){
   if(row.sub_status==='dns_timeout_assumed') return 'The domain lookup timed out. Try a fresh check later.'
   if(row.domain_exists===false || row.mx_found===false) return 'Check the domain spelling or ask for another address.'
   if(row.sub_status==='smtp_rejected') return 'Ask the recipient for a corrected address before sending.'
-  if(row.catch_all) return 'This domain accepts mail for any address. Confirm the exact mailbox with the recipient.'
+  if(row.delivery_history?.latest==='hard_bounce') return 'A recent delivery failed permanently. Pause sending until the recipient confirms the address.'
+  if(row.delivery_history?.latest==='soft_bounce') return 'A recent delivery failed temporarily. Check again before resending.'
+  if(row.catch_all && row.delivery_history?.latest==='delivered') return 'Previously delivered. The current accept-all response leaves this mailbox unconfirmed.'
+  if(row.catch_all) return 'The server accepted the recipient and both test addresses. This does not confirm the individual mailbox.'
   if(recipientLimit(row)){
     const accepted = row.smtp_diagnostics?.replies?.some(r=>r.stage==='target' && r.code===250)
     return accepted
@@ -63,6 +73,13 @@ export function guidance(row){
   if(bucket==='unknown'){
     if(row.sub_status==='smtp_gateway_accepted' || row.sub_status==='smtp_mailbox_disabled')
       return SUB_STATUS_LABELS[row.sub_status].summary
+    const trace = row.smtp_diagnostics
+    if(failureLabels[trace?.reason]){
+      const accepted = trace.replies?.some(r=>r.stage==='target' && r.code===250)
+      return (accepted ? 'Recipient accepted. The catch-all check was interrupted.' : 'The mailbox could not be checked.') + ' Try again later.'
+    }
+    if(trace?.reason==='inconclusive_target' && trace.replies?.some(r=>r.stage==='target' && r.enhanced==='5.5.0'))
+      return 'SMTP 5.5.0 did not identify a missing mailbox. Confirm the address with the recipient.'
     const control = row.smtp_diagnostics?.replies?.find(r=>r.stage?.startsWith('control_') && ['blocked','rate_limited','temp_failure','greylisted'].includes(r.signal))
     if(control) return control.signal==='blocked'
       ? 'The recipient was accepted, but a mail policy blocked the catch-all check. The mailbox remains unconfirmed.'
@@ -86,7 +103,9 @@ export function guidance(row){
 export function reasonLabel(row){
   if(recipientLimit(row)) return SUB_STATUS_LABELS.smtp_recipient_limit.label
   if(row.disposable) return 'Temporary email address'
-  if(row.catch_all) return 'Catch-all domain'
+  if(row.catch_all) return 'Accept-all response observed'
+  if(getStatusBucket(row)==='unknown' && failureLabels[row.smtp_diagnostics?.reason])
+    return failureLabels[row.smtp_diagnostics.reason]
   if(getStatusBucket(row)==='unknown' && row.sub_status==='unknown_error') return 'Verification inconclusive'
   return SUB_STATUS_LABELS[row.sub_status]?.label || {safe:'Low delivery risk',risky:'Review before sending',unsafe:'High delivery risk'}[getStatusBucket(row)]
 }

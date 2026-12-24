@@ -225,6 +225,12 @@ export const retryJob = (jobId) =>
 export const getOverview = signal => apiEnhanced.get('/dashboard/overview', {signal}).then(r => r.data)
 export const getActivity = (days,signal) => apiEnhanced.get('/dashboard/activity', { params: { days }, signal }).then(r => r.data)
 
+export const getProviderMetrics = signal =>
+  apiEnhanced.get('/emails/provider-metrics', {signal}).then(r => r.data)
+
+export const saveDelivery = (row, outcome) =>
+  apiEnhanced.post('/emails/feedback', {email:row.email, verified_at:row.verified_at, outcome})
+
 export const getEmailRows = (params, signal) =>
   apiEnhanced.get('/emails/rows', { params, signal }).then(r => r.data.map(normalizeEmail))
 

@@ -4,6 +4,20 @@ An organization-based email verification service with an internal analytics dash
 
 ---
 
+## Mail providers and delivery feedback
+
+Email List shows the provider identified from the responding MX or the saved mail route. A gateway can hide the mailbox host. Unknown means that the available evidence did not identify a supported provider. No extra SMTP check runs when opening the list.
+
+Expand a completed address as a workspace admin and select Delivered, Hard bounce or Soft bounce using evidence from your sending system. This installation accepts manual reports through the UI or authenticated POST /api/v1/emails/feedback. It does not subscribe to an external mail service. Send email, the exact verified_at from the current list row, and outcome (delivered, hard_bounce, soft_bounce or clear). A stale report returns HTTP 409. Reporting the same cached check again corrects the existing sample. Deleting an address deletes its reports.
+
+Delivery by provider uses workspace reports recorded in the past 30 days. Agreement counts Safe with Delivered and Unsafe with Hard bounce, divided by reports with these two verdicts and these two delivery outcomes. It excludes soft bounces and ambiguous verdicts. This is a selected sample. A bounce can also reflect a sender policy. A previous delivery never upgrades a catch-all to Safe. History informs sending guidance separately from the SMTP score.
+
+### SMTP scheduling
+
+The single backend process shares provider limits across list jobs, direct checks and background retries. Defaults allow four concurrent sessions and four starts per second per known provider. Unrecognized MX hosts share 64 bounded groups. Configure SMTP_PROVIDER_CONCURRENCY, SMTP_PROVIDER_STARTS_PER_SECOND and SMTP_PROVIDER_WAIT (10 seconds by default). Saturation defers the check. Timeouts start at SMTP_TIMEOUT and adapt to observed provider latency between SMTP_TIMEOUT_TRUSTED and SMTP_ADAPTIVE_MAX_TIMEOUT (12 seconds by default). Measurements reset on restart.
+
+With delayed retries enabled, a network failure can try the next MX before scheduling backoff. SMTP_RETRIES applies to immediate same-host retries only when delayed retries are disabled. Temporary failures use the existing queue with up to four delayed attempts by default. Explicit policy blocks and definitive recipient rejections do not trigger delayed retries. The Docker entrypoint runs the delivery_feedback migration before starting the API.
+
 ## Organization signup and login
 
 One application and MySQL database serve all organizations. Open /signup to create an organization with a unique ID, display name, work email and password. Signup creates the organization and its first administrator in one transaction. An existing ID returns 409. A new signup cannot join an existing organization or claim its records.

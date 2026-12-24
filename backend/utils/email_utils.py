@@ -49,3 +49,11 @@ def detect_email_column(df: pd.DataFrame) -> str:
             return col
 
     raise ValueError("No column resembling an e-mail address found.")
+
+
+def unique_upload_emails(df: pd.DataFrame, email_col: str) -> tuple[list[str], int]:
+    from validators.syntax_validator import canonical_email
+    series = df[email_col].dropna().astype(str).str.strip().str.lower()
+    addresses = series[series.str.contains("@")]
+    unique = list(dict.fromkeys(map(canonical_email, addresses.unique())))
+    return unique, len(addresses) - len(unique)

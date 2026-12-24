@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from models.tenant import current_org
-from models.models import Domain, Email, Job
+from models.models import Domain, Email, Job, DeliveryFeedback
 
 
 _entries = OrderedDict()
@@ -20,7 +20,7 @@ _revision = 0
 
 @event.listens_for(Session, "before_flush")
 def _track_writes(session, *_):
-    if any(isinstance(row, (Email, Domain, Job))
+    if any(isinstance(row, (Email, Domain, Job, DeliveryFeedback))
            for row in session.new | session.dirty | session.deleted):
         session.info["dashboard_changed"] = True
 

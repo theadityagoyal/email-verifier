@@ -1,4 +1,4 @@
-from pydantic import field_validator, TypeAdapter
+from pydantic import Field, field_validator, TypeAdapter
 from pydantic_settings import BaseSettings
 from typing import List
 import json
@@ -40,7 +40,11 @@ class Settings(BaseSettings):
     # SMTP
     SMTP_TIMEOUT: int = 6
     SMTP_TIMEOUT_TRUSTED: int = 2
-    SMTP_RETRIES: int = 2
+    SMTP_RETRIES: int = Field(0, ge=0)
+    SMTP_PROVIDER_CONCURRENCY: int = Field(4, ge=1, le=100)
+    SMTP_PROVIDER_STARTS_PER_SECOND: int = Field(4, ge=1, le=100)
+    SMTP_PROVIDER_WAIT: float = Field(10, ge=0, le=60)
+    SMTP_ADAPTIVE_MAX_TIMEOUT: int = Field(12, ge=1, le=60)
     SMTP_MAX_WORKERS: int = 20
     SMTP_MAX_MX_TO_TRY: int = 2
     SMTP_SENDER_EMAIL: str = "verify@emailchecker.com"
@@ -51,7 +55,7 @@ class Settings(BaseSettings):
     SMTP_RETRY_ENABLED: bool = True
     # Initial delay before first retry (seconds) — 5 min
     SMTP_RETRY_INITIAL_DELAY: int = 300
-    # Maximum total attempts (1 initial + N retries) — 4 total
+    # Maximum delayed attempts after the initial check
     SMTP_RETRY_MAX_ATTEMPTS: int = 4
     # Exponential backoff multiplier — 5m → 15m → 45m → capped at 1h
     SMTP_RETRY_MULTIPLIER: float = 3.0

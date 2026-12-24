@@ -1,4 +1,5 @@
 import asyncio
+from validators.syntax_validator import canonical_email
 from pathlib import Path
 import uuid
 import os
@@ -22,7 +23,7 @@ from utils.status_buckets import classify_email_bucket, email_bucket_case
 from utils.timezone import utc_now_naive
 from services.job_activity import running_checks
 from services.dashboard_cache import cached_read
-from utils.email_utils import detect_email_column
+from utils.email_utils import detect_email_column, unique_upload_emails
 from utils.file_utils import upload_directory, local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 
 
@@ -102,12 +103,7 @@ def _count_unique_and_duplicates(df: pd.DataFrame, email_col: str) -> tuple[list
     actually runs (kept as two separate computations rather than one shared
     call across the process boundary — background task re-reads the file
     from disk/S3 independently, same as before this change)."""
-    series = df[email_col].dropna().astype(str).str.strip().str.lower()
-    with_at = series[series.str.contains("@")]
-    total_before_dedup = len(with_at)
-    unique_emails = with_at.unique().tolist()
-    duplicate_emails_removed = total_before_dedup - len(unique_emails)
-    return unique_emails, duplicate_emails_removed
+    return unique_upload_emails(df, email_col)
 
 
 @router.post("/bulk-upload", response_model=BulkUploadResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -575,7 +571,7 @@ def _scored_csv(sheet, results, selected):
     writer = csv.writer(output)
     writer.writerow([*(header[i] for i in keep), extra("Score"), extra("Status")])
     for row in chain(sample, rows):
-        address = row[column].strip().lower() if column < len(row) else ""
+        address = canonical_email(row[column]) if column < len(row) else ""
         score, bucket = results.get(address, ("", ""))
         if selected != "all" and bucket != selected:
             continue
@@ -594,7 +590,7 @@ def _restore_original(job_id, stored_name, content, known, total, duplicates):
         raise HTTPException(409, "Original file already exists.")
     frame = _read_file(content, stored_name)
     unique, skipped = _count_unique_and_duplicates(frame, _detect_email_column(frame))
-    if len(unique) != total or skipped != duplicates or not known.issubset(unique):
+    if len(unique) != total or skipped != duplicates or not set(map(canonical_email, known)).issubset(unique):
         raise HTTPException(422, "Addresses or duplicate counts do not match this upload.")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -659,7 +655,7 @@ async def export_job_results(
         for row in records:
             bucket = _email_export_bucket(row)
             if bucket in {"safe", "risky", "unsafe", "unknown"}:
-                results[row.email.strip().lower()] = (None if bucket == "unknown" else row.score, bucket)
+                results[canonical_email(row.email)] = (None if bucket == "unknown" else row.score, bucket)
 
     collect(await db.execute(fields.where(Email.job_id == job_id)))
     missing_file = sheet is None
@@ -673,7 +669,7 @@ async def export_job_results(
         header, column, rows = sheet
         original = await asyncio.to_thread(list, rows)
         sheet = header, column, original
-        missing = list({r[column].strip().lower() for r in original
+        missing = list({canonical_email(r[column]) for r in original
                         if column < len(r) and "@" in r[column]} - results.keys())
         for start in range(0, len(missing), 1000):
             stmt = fields.where(Email.email.in_(missing[start:start+1000]))

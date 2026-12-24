@@ -4,9 +4,10 @@ from typing import Optional, List
 from sqlalchemy import select
 from services.job_activity import set_stage
 
-from validators.syntax_validator import validate_syntax, is_role_based
+from validators.syntax_validator import validate_syntax, is_role_based, wire_domain
 from validators.dns_validator import async_check_domain_exists, async_get_mx_records, async_get_spf_record, async_get_dmarc_record
 from validators.smtp_providers import SMTP_EVIDENCE_VERSION, mx_route
+from validators.smtp_policy import needs_retry
 from validators.smtp_validator import async_verify_smtp, SmtpResult, SmtpOutcome
 from validators.disposable_checker import is_disposable
 from validators.score_calculator import calculate_score, determine_status, determine_sub_status, determine_confidence, determine_reason_code, TRUSTED_DOMAINS
@@ -19,10 +20,8 @@ from utils.logging import get_logger
 from utils.timezone import utc_now_naive
 from utils.verification_lock import email_lock_manager
 
-import asyncio  # already imported, but we'll keep it
-
-SMTP_TIMEOUT_TRUSTED = settings.SMTP_TIMEOUT_TRUSTED
-from utils.verification_lock import email_lock_manager
+import asyncio
+from services.delivery_history import enrich_rows, provider_for
 
 logger = get_logger(__name__)
 
@@ -117,14 +116,17 @@ async def _schedule_smtp_retry(session, response, job_id, now):
             SmtpRetryQueue.status == "pending",
         ).with_for_update()
     )).scalars().all()
-    retryable = response.smtp_outcome == "recipient_limit" or (
-        response.smtp_outcome == "greylisted" and response.domain not in TRUSTED_DOMAINS
-    )
+    retryable = needs_retry(response.smtp_outcome, response.smtp_diagnostics)
     if (not settings.SMTP_RETRY_ENABLED or not retryable or not response.mx_records
             or settings.SMTP_RETRY_MAX_ATTEMPTS < 1):
         for entry in pending:
             entry.status = "completed"
         return
+    if pending and (pending[0].job_id != job_id or pending[0].mx_records != response.mx_records):
+        # Retire an obsolete route so its leased worker cannot close the new retry.
+        for entry in pending:
+            entry.status = "completed"
+        pending = []
     if pending:
         # A manual check must not restart the backoff or create parallel retries.
         pending[0].last_outcome = response.smtp_outcome
@@ -186,7 +188,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
         reuse_enabled = settings.RESULT_REUSE_ENABLED and not force_fresh
 
         lock_entry = None
-        if reuse_enabled:
+        if reuse_enabled or settings.SMTP_RETRY_ENABLED:
             set_stage("Waiting for address lock")
             lock_entry = await email_lock_manager.acquire(email)
 
@@ -250,24 +252,23 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 dmarc_valid = bool(existing.dmarc_valid) if existing and existing.dmarc_valid is not None else None
             else:
                 set_stage("Checking DNS and mail records")
-                domain_exists = await async_check_domain_exists(domain)
+                dns_name = wire_domain(domain)
+                domain_exists = await async_check_domain_exists(dns_name)
                 logger.info("domain_checked", email=email, domain_exists=domain_exists)
-                mx_records_for_smtp = await async_get_mx_records(domain) if domain_exists else []
+                mx_records_for_smtp = await async_get_mx_records(dns_name) if domain_exists else []
                 mx_found = len(mx_records_for_smtp) > 0
                 persist_mx_records = mx_records_for_smtp  # real DNS result, safe to cache on Domain
                 dns_checked_at = now
                 logger.info("mx_checked", email=email, mx_records=mx_records_for_smtp, mx_found=mx_found)
 
                 # Phase 5: SPF/DMARC presence lookups (cheap, same DNS batch)
-                spf_record = await async_get_spf_record(domain) if domain_exists else None
-                dmarc_record = await async_get_dmarc_record(domain) if domain_exists else None
+                spf_record = await async_get_spf_record(dns_name) if domain_exists else None
+                dmarc_record = await async_get_dmarc_record(dns_name) if domain_exists else None
                 spf_valid = (spf_record is not None) if domain_exists else None
                 dmarc_valid = (dmarc_record is not None) if domain_exists else None
                 logger.debug("spf_dmarc_checked", email=email, spf_valid=spf_valid, dmarc_valid=dmarc_valid)
 
             # 6. SMTP verification
-            # Trusted domains still go through real SMTP but with a faster timeout.
-            # Other domains follow the original logic.
             smtp_check_applicable = (not disposable) and mx_found
             smtp_reused = False
             smtp_checked_at = existing.smtp_checked_at if existing else None
@@ -301,10 +302,8 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                     smtp_valid = None
                 logger.info("smtp_reused", email=email, checked_at=str(existing.smtp_checked_at))
             else:
-                # Use shorter timeout for trusted domains
-                smtp_timeout = settings.SMTP_TIMEOUT_TRUSTED if is_trusted else settings.SMTP_TIMEOUT
                 set_stage("Checking mailbox (SMTP)")
-                smtp_result: SmtpResult = await async_verify_smtp(email, mx_records_for_smtp, timeout=smtp_timeout)
+                smtp_result: SmtpResult = await async_verify_smtp(email, mx_records_for_smtp)
 
                 smtp_outcome = smtp_result.outcome.value
                 smtp_diagnostics = smtp_result.diagnostics
@@ -323,18 +322,15 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                     smtp_ambiguous_trusted = True
                     logger.info("smtp_ambiguous_trusted", email=email, outcome=smtp_outcome, code=smtp_response_code)
                 else:
-                    # Normal logic: VALID or CATCH_ALL = valid
-                    smtp_valid = smtp_result.outcome in (SmtpOutcome.VALID, SmtpOutcome.CATCH_ALL)
+                    smtp_valid = smtp_result.outcome == SmtpOutcome.VALID
                     catch_all = smtp_result.catch_all_outcome
 
                 logger.info("smtp_checked", email=email, smtp_valid=smtp_valid, catch_all=catch_all,
                             smtp_outcome=smtp_outcome, smtp_code=smtp_response_code, ambiguous=smtp_ambiguous_trusted, probe_mismatch=probe_mismatch)
 
-            if smtp_outcome not in (None, "valid", "invalid", "catch_all"):
+            if smtp_outcome not in (None, "valid", "invalid"):
                 smtp_valid = None
-
-            if smtp_valid is None:
-                catch_all = None
+                catch_all = True if smtp_outcome == "catch_all" else None
 
             # 7. Score & status determination
             username = email.split("@")[0]
@@ -450,11 +446,20 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             # see this row as "existing" until it's actually committed.
             set_stage("Saving result")
             await _persist_result(response, job_id, now)
-
+            response.mail_provider, response.provider_source = provider_for(smtp_diagnostics, response.mx_records)
+            if not job_id:
+                # History is advisory. A failed report read must never invalidate a check.
+                try:
+                    async with verification_session() as session:
+                        saved = await session.scalar(select(EmailModel).where(EmailModel.email == email))
+                        if saved:
+                            await enrich_rows(session, [saved], [response])
+                except Exception as exc:
+                    logger.warning("delivery_history_unavailable", error_type=type(exc).__name__)
             return response
 
         finally:
-            if reuse_enabled and lock_entry is not None:
+            if lock_entry is not None:
                 await email_lock_manager.release(email, lock_entry)
 
     except Exception as e:

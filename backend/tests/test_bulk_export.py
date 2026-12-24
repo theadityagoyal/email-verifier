@@ -84,3 +84,24 @@ def test_restore_validates_rows_and_never_overwrites(tmp_path, monkeypatch):
     assert (tmp_path/"job"/"test.csv").read_bytes() == content
     with pytest.raises(HTTPException):
         _restore_original("job","test.csv",content,set(),1,0)
+
+
+def test_idn_single_bulk_and_export_share_one_address():
+    from api.v1.endpoints.bulk import _count_unique_and_duplicates
+    from api.external.v1.endpoints.bulk import _count_unique_and_duplicates as external_count
+    from schemas.schemas import EmailVerifyRequest
+    key = "qa@b\u00fccher.example.net"
+    alias = "qa@xn--bcher-kva.example.net"
+    raw = f"Email\n{alias}\n{key}\n".encode()
+    frame = pd.read_csv(io.BytesIO(raw))
+    assert EmailVerifyRequest(email=alias).email == key
+    assert _count_unique_and_duplicates(frame, "Email") == external_count(frame, "Email") == ([key], 1)
+    output = "".join(_scored_csv(_sheet_rows(raw, "input.csv"), {key: (0, "unsafe")}, "unsafe"))
+    assert list(csv.reader(io.StringIO(output)))[1:] == [[alias, "0", "Unsafe"], [key, "0", "Unsafe"]]
+
+
+@pytest.mark.parametrize("name,role", [("support1234", False), ("support123+tag", True),
+                                      ("support1", True), ("it2", False)])
+def test_role_suffix_length(name, role):
+    from validators.syntax_validator import is_role_based
+    assert is_role_based(name + "@example.net") is role

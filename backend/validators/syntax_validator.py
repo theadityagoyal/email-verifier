@@ -196,13 +196,32 @@ def is_role_based(email: str) -> bool:
         # long enough that a "word + digits" pattern is unambiguous — short
         # prefixes (it, hr, pr, ceo...) are common real initials and are
         # skipped here to avoid false positives like "pr7@company.com".
-        for prefix in ROLE_BASED_PREFIXES:
-            if len(prefix) < MIN_PREFIX_LEN_FOR_SUFFIX_MATCH:
-                continue
-            if local.startswith(prefix) and len(local) > len(prefix):
-                suffix = local[len(prefix):]
-                if suffix.isdigit() and len(suffix) <= MAX_SUFFIX_DIGITS_FOR_MATCH:
-                    return True
-        return False
+        base = local.rstrip("0123456789")
+        return (len(base) >= MIN_PREFIX_LEN_FOR_SUFFIX_MATCH
+                and 0 < len(local) - len(base) <= MAX_SUFFIX_DIGITS_FOR_MATCH
+                and base in ROLE_BASED_PREFIXES)
     except Exception:
         return False
+
+
+def canonical_email(value: str) -> str:
+    """Match the verifier's storage key, retaining malformed input for reporting."""
+    value = value.strip().lower()
+    local, _, domain = value.rpartition("@")
+    if domain.isascii() and "xn--" not in domain:
+        return value
+    if not local.isascii() or len(value) > 254 or EMOJI_PATTERN.search(value):
+        return value
+    # Key generation also runs on every export. Avoid repeated validation logs.
+    try:
+        return validate_email(value, check_deliverability=False).normalized
+    except EmailNotValidError:
+        return value
+
+
+def wire_domain(domain: str) -> str:
+    """DNS and non-SMTPUTF8 envelopes require ASCII for validated IDNs."""
+    if domain.isascii():
+        return domain
+    import idna
+    return idna.encode(domain, uts46=True).decode("ascii")

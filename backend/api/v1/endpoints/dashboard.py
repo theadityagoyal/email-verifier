@@ -1,4 +1,5 @@
 import asyncio
+from validators.syntax_validator import canonical_email
 from services import domain_report as report
 from datetime import datetime, timedelta
 
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import csv
 from tempfile import SpooledTemporaryFile
 from services.dashboard_cache import cached_read
+from services.delivery_history import enrich_rows
 from models.tenant import current_org
 from models.database import get_db
 from models.models import Email, Domain, Job, EmailStatus, JobStatus
@@ -421,7 +423,7 @@ def _email_row(row):
 def _upload_addresses(key, filename):
     from api.v1.endpoints.bulk import _original_sheet
     _, column, rows = _original_sheet(key, filename)
-    return {row[column].strip().lower() for row in rows
+    return {canonical_email(row[column]) for row in rows
             if column < len(row) and "@" in row[column]}
 
 
@@ -458,7 +460,7 @@ def _email_query(search, status, domain, domain_exact, score_min, score_max, dat
         query = query.where(scope)
 
     if search:
-        query = query.where(Email.email.contains(search.strip(), autoescape=True))
+        query = query.where(Email.email.contains(canonical_email(search), autoescape=True))
 
     BUCKET_NAMES = {"safe", "risky", "unsafe", "unknown", "processing", "error"}
     if status:
@@ -598,7 +600,8 @@ async def email_rows(
     query = _email_query(search, status, domain, domain_exact, score_min, score_max,
                          date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
     stmt = query.order_by(*_email_order(sort_by, sort_order)).offset((page-1)*size).limit(size)
-    return [_email_row(row) for row in (await db.scalars(stmt)).all()]
+    rows = (await db.scalars(stmt)).all()
+    return await enrich_rows(db, rows, [_email_row(row) for row in rows])
 
 
 @router.get("/emails", response_model=PaginatedEmailsResponse)
@@ -644,7 +647,8 @@ async def list_emails(
     items_result = await db.execute(
         query.order_by(*order_col).offset(offset).limit(size)
     )
-    items = items_result.scalars().all()
+    rows = items_result.scalars().all()
+    items = await enrich_rows(db, rows, [_email_row(row) for row in rows])
 
     return PaginatedEmailsResponse(
         items=items,

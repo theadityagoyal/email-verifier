@@ -78,6 +78,11 @@ export function VerificationReport({row,saved,onReset}){
                 <dd className="font-mono">{code} {enhanced}</dd>
               </div>)}
           </dl>
+          {row.smtp_diagnostics.attempts?.map((a,i)=>
+            <p className="mt-1" key={i}>
+              MX {a.mx_index+1} · Attempt {a.attempt} · {a.stage || 'SMTP'} · {(a.reason || a.outcome)?.replaceAll('_',' ')}
+              {a.elapsed_ms!=null && ` (${a.elapsed_ms} ms)`}
+            </p>)}
         </details>
       </div>}
       {(row.dns_reused || row.smtp_reused) && <p className={'flex items-center gap-2 text-xs '+muted}>

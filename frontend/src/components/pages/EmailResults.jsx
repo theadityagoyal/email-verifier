@@ -7,6 +7,7 @@ import { formatDateTimeShortIST } from '@/utils/dateUtils'
 import { getVerificationReason } from '@/utils/verificationReason'
 import { getStatusBucket } from '@/utils/statusBucket'
 import { CHECK_DEFS, resolveCheckStatus } from '@/components/verify/statusConfig'
+import { DeliveryHistory } from './DeliveryHistory'
 import SortHeader from './SortHeader'
 
 function Result({row}){
@@ -36,7 +37,11 @@ const advice = {
 
 function Details({jobId,row,reason,byDomain}){
   const status = getStatusBucket(row)
-  const recommendation = row.sub_status==='smtp_ambiguous_trusted'
+  const history = row.delivery_history
+  const recommendation = history?.latest==='hard_bounce' ? 'Recent hard bounce. Pause sending until the recipient confirms the address.'
+    : history?.latest==='soft_bounce' ? 'Temporary delivery failure reported. Check again before resending.'
+    : row.catch_all && history?.latest==='delivered' ? 'Previously delivered. The current accept-all response still leaves this mailbox unconfirmed.'
+    : row.sub_status==='smtp_ambiguous_trusted'
     ? 'This saved result is inconclusive. Recheck before relying on the original rating.'
     : advice[status]
   const complete = status!=='error' && status!=='processing'
@@ -57,6 +62,7 @@ function Details({jobId,row,reason,byDomain}){
           <dd className="font-medium">{label}</dd></div>
       })}
     </dl>}
+    {complete && <DeliveryHistory row={row}/>}
   </td></tr>
 }
 
@@ -96,6 +102,14 @@ export default function EmailResults({jobId,rows,selected=[],setSelected,byDomai
                 <ChevronRight size={17} className={'shrink-0 '+(expanded?'rotate-90 text-[var(--primary)]':'text-[var(--foreground-muted)]')}/>
                 <span className="min-w-0 break-all">{name}</span>
               </button>
+              <div className="ml-6 mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[var(--foreground-muted)]">
+                <span title={row.provider_source==='smtp'?'Detected from the responding mail server':'Based on saved mail routing records'}>
+                  {row.smtp_diagnostics?.gateway?'Gateway':'Provider'} {row.mail_provider || (row.smtp_diagnostics?.provider!=='Other' && row.smtp_diagnostics?.provider) || 'unknown'}
+                  {row.provider_source==='mx'?' (MX)':''}
+                </span>
+                {row.delivery_history?.latest==='hard_bounce' && <strong className="text-red-600">Hard bounce</strong>}
+                {row.delivery_history?.latest==='soft_bounce' && <strong className="text-amber-600">Soft bounce</strong>}
+              </div>
             </td>
             <td className="px-4"><Result row={row}/></td>
             <td className="px-4 font-semibold tabular-nums whitespace-nowrap">

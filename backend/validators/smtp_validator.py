@@ -1,4 +1,8 @@
 import smtplib
+import socket
+import errno
+from contextlib import contextmanager
+from validators.syntax_validator import wire_domain
 import asyncio
 import secrets
 import string
@@ -10,6 +14,7 @@ from validators.smtp_providers import (
     mx_route, recipient_failure, recipient_limit, transport_failure,
 )
 from utils.config import settings
+from validators.smtp_policy import budget_for
 from utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -144,54 +149,107 @@ def _smtp_check(email: str, mx_host: str, timeout: int) -> SmtpResult:
     # Only numeric codes and known stage names leave the SMTP session.
     trace = {"provider": provider, "replies": [], "version": SMTP_EVIDENCE_VERSION,
              "gateway": provider in GATEWAYS}
+
     def record(stage, code, text):
         reply = {"stage": stage, "code": code, "enhanced": enhanced_code(text)}
         if stage in ("target", "control_a", "control_b") and code != 250:
             reply["signal"] = recipient_failure(provider, code, text).value
         trace["replies"].append(reply)
+
+    def execute(stage, command, *args):
+        trace["stage"] = stage
+        code, msg = command(*args)
+        text = msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg)
+        record(stage, code, text)
+        return code, text
+
     try:
-        result = _session(email, mx_host, timeout, provider, record)
-    except TimeoutError:
-        result = SmtpResult(SmtpOutcome.TIMEOUT, 0, "", False, False)
-    except (OSError, smtplib.SMTPException):
-        result = SmtpResult(SmtpOutcome.UNKNOWN, 0, "", False, False)
-    if result.outcome == SmtpOutcome.RECIPIENT_LIMIT:
-        trace["reason"] = "recipient_limit"
-    elif result.outcome == SmtpOutcome.UNKNOWN and result.smtp_code == 250:
-        trace["reason"] = "inconclusive_controls"
-    elif result.smtp_code == 251:
-        trace["reason"] = "forwarding"
-    elif result.smtp_code == 252:
-        trace["reason"] = "cannot_verify"
-    elif result.outcome == SmtpOutcome.UNKNOWN and trace["replies"]:
-        trace["reason"] = "inconclusive_" + trace["replies"][-1]["stage"]
+        result = _session(email, mx_host, timeout, provider, execute)
+    except (OSError, smtplib.SMTPException) as exc:
+        reason = _failure_reason(exc)
+        trace["reason"] = reason
+        accepted = any(r["stage"] == "target" and r["code"] == 250 for r in trace["replies"])
+        outcome = SmtpOutcome.TIMEOUT if reason == "timeout" else SmtpOutcome.UNKNOWN
+        result = SmtpResult(outcome, 250 if accepted else 0, "", False, False)
+    if "reason" not in trace:
+        trace["reason"] = _reply_reason(result, trace)
     trace["elapsed_ms"] = round((monotonic() - started) * 1000)
     trace["outcome"] = result.outcome.value
     logger.info("smtp_diagnostics", **trace)
     return replace(result, diagnostics=trace, raw_response=str(trace["replies"]))
 
 
-def _session(email, mx_host, timeout, provider, record) -> SmtpResult:
+def _failure_reason(exc):
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, socket.gaierror):
+        return "mx_resolution_failed"
+    if isinstance(exc, ConnectionRefusedError):
+        return "connection_refused"
+    if isinstance(exc, smtplib.SMTPServerDisconnected):
+        # smtplib may wrap a socket timeout while reading a reply.
+        return "timeout" if isinstance(exc.__context__, TimeoutError) else "disconnected"
+    if isinstance(exc, ConnectionError):
+        return "disconnected"
+    if isinstance(exc, smtplib.SMTPException):
+        return "protocol_error"
+    if exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+        return "network_unreachable"
+    return "network_error"
+
+
+def _reply_reason(result, trace):
+    if result.outcome == SmtpOutcome.CATCH_ALL:
+        return "accept_all_observed"
+    if result.outcome == SmtpOutcome.RECIPIENT_LIMIT:
+        return "recipient_limit"
+    elif result.outcome == SmtpOutcome.UNKNOWN and result.smtp_code == 250:
+        return "inconclusive_controls"
+    elif result.smtp_code == 251:
+        return "forwarding"
+    elif result.smtp_code == 252:
+        return "cannot_verify"
+    elif result.outcome == SmtpOutcome.UNKNOWN and trace["replies"]:
+        return "inconclusive_" + trace["replies"][-1]["stage"]
+    return result.outcome.value
+
+
+@contextmanager
+def _connection(timeout):
+    server = smtplib.SMTP(timeout=timeout)
+    try:
+        yield server
+    finally:
+        try:
+            if server.sock is not None:
+                server.quit()
+        except OSError:  # Includes SMTPException. QUIT cannot change a completed RCPT.
+            pass
+        finally:
+            try:
+                server.close()
+            except OSError:
+                pass
+
+
+def _session(email, mx_host, timeout, provider, execute) -> SmtpResult:
     """Run controls only after target acceptance. Repeat a split decision once."""
-    domain = email.rsplit("@", 1)[1]
-    with smtplib.SMTP(timeout=timeout) as server:
+    local, domain = email.rsplit("@", 1)
+    domain = wire_domain(domain)
+    email = f"{local}@{domain}"
+    with _connection(timeout) as server:
         for stage, command, expected, args in (
             ("connect", server.connect, 220, (mx_host, 25)),
             ("helo", server.helo, 250, (HELO_DOMAIN,)),
             ("mail", server.mail, 250, (SENDER_EMAIL,)),
         ):
-            code, msg = command(*args)
-            text = msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg)
-            record(stage, code, text)
+            code, text = execute(stage, command, *args)
             if code != expected:
                 outcome = transport_failure(provider, code, text) or SmtpOutcome.UNKNOWN
                 return SmtpResult(outcome, code, "", False, False)
 
         def recipient(stage: str, address: str) -> tuple[int, str]:
-            code, msg = server.rcpt(address)
-            text = msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg)
-            record(stage, code, text)
-            return code, text
+            return execute(stage, server.rcpt, address)
 
         target = recipient("target", email)
         if target[0] != 250 or provider in GATEWAYS:
@@ -203,9 +261,7 @@ def _session(email, mx_host, timeout, provider, record) -> SmtpResult:
             if provider in ("Microsoft 365", "Outlook.com"):
                 for label, command, args in (("reset", server.rset, ()),
                                              ("mail", server.mail, (SENDER_EMAIL,))):
-                    code, msg = command(*args)
-                    text = msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg)
-                    record(label, code, text)
+                    code, text = execute(label, command, *args)
                     if code != 250:
                         # Envelope failures are never evidence of a missing recipient.
                         return 0, ""
@@ -224,6 +280,23 @@ def _session(email, mx_host, timeout, provider, record) -> SmtpResult:
         retry = check_controls()
         logger.info("smtp_probe_retry", mx=mx_host, outcome=retry.outcome.value)
         return retry
+
+
+def _limited_check(email, mx, timeout):
+    budget = budget_for(mx)
+    if not budget.acquire():
+        return SmtpResult(SmtpOutcome.RATE_LIMITED, 0, "", False, False, {
+            "provider": detect_provider(mx), "version": SMTP_EVIDENCE_VERSION,
+            "replies": [], "stage": "queue", "reason": "local_capacity", "outcome": "rate_limited",
+        })
+    result = None
+    effective = timeout if timeout is not None else budget.timeout(SMTP_TIMEOUT)
+    try:
+        result = _smtp_check(email, mx, effective)
+        result.diagnostics["timeout_seconds"] = effective
+        return result
+    finally:
+        budget.release(result, effective)
 
 
 def verify_smtp(email: str, mx_records: List[str], timeout: Optional[int] = None) -> SmtpResult:
@@ -247,36 +320,36 @@ def verify_smtp(email: str, mx_records: List[str], timeout: Optional[int] = None
             probe_mismatch=False,
         )
 
-    effective_timeout = timeout if timeout is not None else SMTP_TIMEOUT
-    last_exception = None
+    attempts = []
     last_result = None
-    for mx in mx_records[:SMTP_MAX_MX_TO_TRY]:
-        for attempt in range(SMTP_RETRIES + 1):
+    for index, mx in enumerate(mx_records[:SMTP_MAX_MX_TO_TRY]):
+        # With delayed retries enabled, try the next MX instead of hammering the same host.
+        retries = 0 if settings.SMTP_RETRY_ENABLED and settings.SMTP_RETRY_MAX_ATTEMPTS > 0 else SMTP_RETRIES
+        for attempt in range(retries + 1):
             try:
-                result = _smtp_check(email, mx, effective_timeout)
-                result.diagnostics["attempt"] = attempt + 1
-                result.diagnostics["mx_route"] = mx_route(mx_records)
-                # A target accepted with inconclusive controls stays unconfirmed.
+                result = _limited_check(email, mx, timeout)
+            except Exception as exc:
+                logger.error("smtp_internal_error", error_type=type(exc).__name__)
+                result = SmtpResult(SmtpOutcome.UNKNOWN, 0, "", False, False, {
+                    "provider": detect_provider(mx), "version": SMTP_EVIDENCE_VERSION,
+                    "replies": [], "reason": "internal_error", "outcome": "unknown",
+                })
+            trace = result.diagnostics
+            attempts.append({
+                "mx_index": index, "attempt": attempt + 1, "code": result.smtp_code,
+                **{key: trace[key] for key in ("provider", "stage", "elapsed_ms", "reason", "outcome", "timeout_seconds")
+                   if key in trace},
+            })
+            trace.update(attempt=attempt + 1, mx_route=mx_route(mx_records), attempts=attempts)
+            if result.smtp_code == 250 or result.outcome not in (SmtpOutcome.UNKNOWN, SmtpOutcome.TIMEOUT):
+                return result
+            if trace.get("reason") == "internal_error":
+                return result
+            # Prefer a real SMTP reply over a later connection failure.
+            if result.smtp_code or not last_result or not last_result.smtp_code:
                 last_result = result
-                if result.outcome == SmtpOutcome.TIMEOUT or (result.smtp_code == 0 and result.outcome == SmtpOutcome.UNKNOWN):
-                    continue
-                if result.outcome != SmtpOutcome.UNKNOWN or result.smtp_code == 250:
-                    return result
-                # Otherwise try the next MX for an inconclusive response.
+            if result.smtp_code:
                 break
-            except Exception as e:
-                last_exception = e
-                if attempt == SMTP_RETRIES:
-                    logger.debug("smtp_final_attempt_failed",
-                                mx=mx, attempt=attempt + 1, error=str(e))
-                    break
-                logger.debug("smtp_retry_attempt",
-                            mx=mx, attempt=attempt + 1, error=str(e))
-                continue
-
-        if last_exception:
-            logger.debug("smtp_moving_to_next_mx", mx=mx, error=str(last_exception))
-            continue
 
     # All MX exhausted
     return last_result or SmtpResult(

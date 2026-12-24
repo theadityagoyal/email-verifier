@@ -45,7 +45,7 @@ from services.email_service import verify_email
 from services.job_activity import track_verification
 from services.domain_service import sync_upsert_email_processing
 from services.notification_service import sync_create_notification
-from utils.email_utils import detect_email_column
+from utils.email_utils import detect_email_column, unique_upload_emails
 from utils.file_utils import local_upload_path, read_upload_file, FileReadError
 from utils.logging import get_logger
 from utils.status_buckets import classify_email_bucket
@@ -423,17 +423,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
             email_col = detect_email_column(df)
 
         # ── Mandatory bulk dedup ─────────────────────────────────────────
-        raw_series = (
-            df[email_col]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .str.lower()
-        )
-        with_at = raw_series[raw_series.str.contains("@")]
-        total_before_dedup = len(with_at)
-        emails = with_at.unique().tolist()
-        duplicate_emails_removed = total_before_dedup - len(emails)
+        emails, duplicate_emails_removed = unique_upload_emails(df, email_col)
 
         # ── Step 2: write real totals, reset counters ───────────────────
         def _set_totals(db, job_id, total, duplicate_emails_removed):

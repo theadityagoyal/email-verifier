@@ -70,6 +70,14 @@ test('domain and email reports render scoped counts, reasons and exact address l
       smtp_diagnostics:{provider:'Microsoft 365',replies:[{stage:'target',code:250},{stage:'control_a',code:550,enhanced:'5.7.1'}]}})
     assert.match(unknown,/Unknown/)
     assert.match(unknown,/Microsoft 365/)
+    const failed=report({status:'uncertain',score:null,sub_status:'smtp_inconclusive',smtp_valid:null,
+      smtp_diagnostics:{provider:'Proton Mail',reason:'disconnected',replies:[],
+        attempts:[{mx_index:0,attempt:1,stage:'connect',reason:'disconnected',elapsed_ms:2010}]}})
+    assert.match(failed,/Connection closed/)
+    assert.match(failed,/2010 ms/)
+    assert.match(report({status:'unconfirmed',score:70,catch_all:true,smtp_valid:null,sub_status:'catch_all_masked'}),/both test addresses/)
+    assert.match(report({delivery_history:{latest:'hard_bounce'}}),/Pause sending/)
+    assert.match(report({catch_all:true,delivery_history:{latest:'delivered'}}),/Previously delivered/)
     const gateway = report({status:'uncertain',score:null,sub_status:'smtp_gateway_accepted',smtp_valid:null,
       smtp_diagnostics:{gateway:true,provider:'Amazon SES',replies:[{stage:'target',code:250}]}})
     assert.match(gateway,/Gateway accepted recipient/)
@@ -108,7 +116,7 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(live,/1 remaining/)
     assert.match(live,/Checking DNS/)
     assert.match(live,/1m 5s ago/)
-    const email = {score:0,email:'user@example.test',domain:'example.test',status:'risky',sub_status:'catch_all_masked'}
+    const email = {mail_provider:'Microsoft 365',provider_source:'mx',delivery_history:{latest:'hard_bounce'},score:0,email:'user@example.test',domain:'example.test',status:'risky',sub_status:'catch_all_masked'}
     client.setQueryData(['jobs','selected','demo'],list[0])
     const criteria = {job_id:'demo',domain:'example.test',domain_exact:'1'}
     client.setQueryData(['emails','insights',criteria],{
@@ -119,6 +127,9 @@ test('domain and email reports render scoped counts, reasons and exact address l
       h(QueryClientProvider,{client},h(Emails))))
     assert.match(results,/60.0%/)
     assert.match(results,/Recently verified/)
+    assert.match(results,/Provider Microsoft 365/)
+    assert.match(results,/Hard bounce/)
+    assert.match(results,/Delivery by provider/)
     assert.match(results,/Highest score/)
     assert.match(results,/0 out of 100/)
     assert.doesNotMatch(results,/Descending/)

@@ -77,6 +77,49 @@ async def test_isolated_workspaces(monkeypatch):
                 res = await call("GET", path, owner)
                 if n == 1:
                     assert "private.org" not in res.text and "secret.csv" not in res.text
+        from models.models import EmailStatus
+        from datetime import timedelta
+        with organization_scope(a["organization_id"]):
+            async with ApiSession() as db:
+                record = await db.scalar(select(Email).where(Email.email == "test@private.org"))
+                record.status = EmailStatus.deliverable
+                record.verified_at = record.smtp_checked_at = utc_now_naive().replace(microsecond=0)
+                record.smtp_outcome = "valid"
+                record.mx_found = True
+                await async_upsert_domain(db, "private.org", ["tenant.mail.protection.outlook.com"], utc_now_naive())
+                await db.commit()
+        path = "emails/rows?search=private.org"
+        entry = (await call("GET", path, a)).json()[0]
+        assert entry["mail_provider"] == "Microsoft 365" and entry["provider_source"] == "mx"
+        report = dict(email=entry["email"], verified_at=entry["verified_at"], outcome="hard_bounce")
+        await call("POST", "emails/feedback", user, 403, json=report)
+        await call("POST", "emails/feedback", b, 404, json=report)
+        await call("POST", "emails/feedback", a, 409, json=dict(report, verified_at="2001-01-01T00:00:00"))
+        for _ in range(2):
+            await call("POST", "emails/feedback", a, json=report)
+        saved = (await call("GET", path, a)).json()[0]
+        assert saved["delivery_history"]["hard_bounce"] == 1 and saved["result"] == "safe"
+        metrics = "emails/provider-metrics"
+        assert (await call("GET", metrics, b)).json() == []
+        assert (await call("GET", metrics, a)).json()[0]["safe_bounced"] == 1
+        await call("POST", "emails/feedback", a, json=dict(report, outcome="delivered"))
+        summary = (await call("GET", metrics, a)).json()[0]
+        assert summary["reports"] == summary["matched"] == 1
+        with organization_scope(a["organization_id"]):
+            async with ApiSession() as db:
+                record = await db.scalar(select(Email).where(Email.email == "test@private.org"))
+                record.verified_at = record.smtp_checked_at = record.verified_at + timedelta(seconds=2)
+                record.status = EmailStatus.uncertain
+                await db.commit()
+        fresh = (await call("GET", path, a)).json()[0]
+        assert fresh["delivery_history"]["delivered"] == 1 and fresh["result"] == "unknown"
+        report["verified_at"] = fresh["verified_at"]
+        await call("POST", "emails/feedback", a, json=dict(report, outcome="soft_bounce"))
+        summary = (await call("GET", metrics, a)).json()[0]
+        assert summary["reports"] == 2 and summary["comparable"] == 1
+        await call("POST", "emails/feedback", a, json=dict(report, outcome="clear"))
+        assert (await call("GET", metrics, a)).json()[0]["reports"] == 1
+
         await call("GET", "jobs/" + job, b, 404)
         await call("DELETE", "jobs/" + job, b, 404)
         await call("DELETE", "emails/test@private.org", b, 404)
@@ -169,3 +212,47 @@ async def test_isolated_workspaces(monkeypatch):
         await scheduler._persist_final_result("it@example.org", "example.org", limited, [mx], None)
         with SyncSessionLocal() as db:
             assert db.scalar(select(Email.verdict).where(Email.email == "it@example.org")) == "safe"
+
+        # A previous lease cannot overwrite a newer timeout on the same address.
+        timeout = SmtpResult(SmtpOutcome.TIMEOUT, 0, "", False, False, dict(trace, reason="timeout"))
+        monkeypatch.setattr(service, "async_verify_smtp", AsyncMock(return_value=timeout))
+        again = await service.verify_email("it@example.org", force_fresh=True)
+        assert again.result == "unknown" and again.mail_provider == "Microsoft 365"
+        await scheduler._persist_final_result("it@example.org", "example.org", confirmed, [mx], None, second.id)
+        with SyncSessionLocal() as db:
+            assert db.scalar(select(Email.verdict).where(Email.email == "it@example.org")) == "unknown"
+            current = db.scalars(query.where(SmtpRetryQueue.status == "pending")).one()
+        await scheduler._retry_one(current)
+        with SyncSessionLocal() as db:
+            assert db.scalar(select(Email.verdict).where(Email.email == "it@example.org")) == "safe"
+
+        from schemas.schemas import EmailVerifyRequest
+        address = EmailVerifyRequest(email="qa@xn--bcher-kva.example.net").email
+        domain = address.split("@")[1]
+        async with service.verification_session() as session:
+            await async_upsert_email_processing(session, address, domain, job_id=None, now=utc_now_naive())
+            await session.commit()
+        catch = SmtpResult(SmtpOutcome.CATCH_ALL, 250, "", True, False, trace)
+        monkeypatch.setattr(service, "async_verify_smtp", AsyncMock(return_value=catch))
+        fresh = await service.verify_email(address, force_fresh=True)
+        service.async_get_mx_records.assert_awaited_with("xn--bcher-kva.example.net")
+        reused = await service.verify_email(address)
+        assert reused.smtp_reused
+        for check in (fresh, reused):
+            assert check.result == "risky" and check.score == 70
+            assert check.catch_all is True and check.smtp_valid is None
+        with SyncSessionLocal() as db:
+            assert db.execute(select(Email.verdict, Email.smtp_valid).where(
+                Email.email.in_([address, "qa@xn--bcher-kva.example.net"]))).one() == ("risky", None)
+
+        # EV-075: missing domain must overwrite processing under the same key.
+        monkeypatch.setattr(service, "async_check_domain_exists", AsyncMock(return_value=False))
+        async with service.verification_session() as session:
+            await async_upsert_email_processing(session, address, domain, job_id=None, now=utc_now_naive())
+            await session.commit()
+        missing = await service.verify_email(address, force_fresh=True)
+        assert missing.result == "unsafe" and missing.score == 0
+        assert missing.reason_code == "DOMAIN_NOT_FOUND"
+        with SyncSessionLocal() as db:
+            assert db.execute(select(Email.verdict, Email.score).where(
+                Email.email.in_([address, "qa@xn--bcher-kva.example.net"]))).one() == ("unsafe", 0)

@@ -2,14 +2,14 @@
 import re
 from enum import Enum
 
-SMTP_EVIDENCE_VERSION = 3
+SMTP_EVIDENCE_VERSION = 4
 
 class SmtpOutcome(str, Enum):
     """
     Raw SMTP transaction outcome.
 
     IMPORTANT: Derived bools for backward compat:
-      - smtp_valid = outcome in (VALID, CATCH_ALL)
+      - smtp_valid is True only for VALID
       - catch_all = catch_all_outcome (True only for CATCH_ALL)
 
     Policy failures and inconsistent probe replies cannot confirm a mailbox.
@@ -148,6 +148,12 @@ def recipient_failure(provider: str, code: int, text: str) -> SmtpOutcome:
         return SmtpOutcome.UNKNOWN
     if any(t in msg for t in ("sender address", "mail from", "sender domain", "sender rejected")):
         return SmtpOutcome.UNKNOWN
+    # Outlook consumer RCPT only. X.5.0 alone is a generic protocol status.
+    if provider == "Outlook.com" and code == 550 and re.fullmatch(
+        r"5\.5\.0\s+requested action not taken:\s*mailbox unavailable\.?"
+        r"(?:\s+\(s2017062302\))?(?:\s+\[[^\]\r\n]+\])?", msg
+    ):
+        return SmtpOutcome.INVALID
     if status:
         return SmtpOutcome.INVALID if status == "5.1.1" else SmtpOutcome.UNKNOWN
     if provider == "Yahoo" and code in (553, 554) and re.search(

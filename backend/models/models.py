@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Column, Computed, BigInteger, String, Boolean, Integer,
+    Column, Computed, ForeignKey, BigInteger, String, Boolean, Integer,
     DateTime, Float, Text, Enum as SAEnum, JSON, CheckConstraint, Index
 )
 from models.tenant import Owned
@@ -126,6 +126,22 @@ class Email(Owned, Base):
     )
     created_at = Column(DateTime, default=utc_now_naive)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
+
+
+class DeliveryFeedback(Owned, Base):
+    __tablename__ = "delivery_feedback"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    email_id = Column(BigInteger, ForeignKey("emails.id", ondelete="CASCADE"), nullable=False)
+    checked_at = Column(DateTime, nullable=False)
+    recorded_at = Column(DateTime, nullable=False)
+    provider = Column(String(64), nullable=False)
+    verdict = Column(String(16), nullable=False)
+    outcome = Column(String(16), nullable=False)
+    __table_args__ = (
+        Index("uq_delivery_check", "email_id", "checked_at", unique=True),
+        Index("ix_delivery_window", "organization_id", "recorded_at"),
+    )
 
 
 class Domain(Owned, Base):

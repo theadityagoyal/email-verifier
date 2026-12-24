@@ -1,5 +1,5 @@
 """
-Greylisting-aware delayed retry scheduler.
+Delayed retry scheduler for temporary network and SMTP failures.
 
 Polls the smtp_retry_queue table every ~30s, claims (leases) pending rows whose
 next_retry_at <= now, and re-verifies them via SMTP. Uses the existing
@@ -17,7 +17,7 @@ Flow per retry:
      prevents concurrent verifications (original job + retry + manual re-check)
   2) Re-run SMTP against stored mx_host first; if connection error, fall back
      to next MX from stored mx_records
-  3) If still GREYLISTED and attempt < max_attempts:
+  3) If still transient and attempt < max_attempts:
         attempt += 1
         next_retry_at = now + min(INITIAL_DELAY * MULTIPLIER^(attempt-1), MAX_DELAY)
         status = 'pending'
@@ -50,6 +50,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import AsyncSessionLocal
 from models.models import SmtpRetryQueue, Email
+from validators.smtp_policy import needs_retry
+from validators.smtp_providers import mx_route
 from validators.smtp_validator import async_verify_smtp, SmtpOutcome, SmtpResult
 from validators.dns_validator import async_get_spf_record, async_get_dmarc_record
 from validators.score_calculator import (
@@ -60,7 +62,7 @@ from validators.score_calculator import (
     determine_reason_code,
 )
 from validators.disposable_checker import is_disposable
-from validators.syntax_validator import is_role_based
+from validators.syntax_validator import is_role_based, wire_domain
 from services.domain_service import async_upsert_email, async_upsert_domain
 from utils.config import settings
 from utils.logging import get_logger
@@ -197,6 +199,7 @@ async def _persist_final_result(
     smtp_result: SmtpResult,
     mx_records: List[str],
     job_id: Optional[str],
+    queue_id: Optional[int] = None,
 ) -> None:
     """
     Upsert the final verification result to the emails table.
@@ -204,9 +207,11 @@ async def _persist_final_result(
     """
     # Extract signals from the SMTP result
     outcome = smtp_result.outcome
-    smtp_valid = outcome in (SmtpOutcome.VALID, SmtpOutcome.CATCH_ALL)
+    smtp_valid = outcome == SmtpOutcome.VALID
     catch_all = smtp_result.catch_all_outcome
-    if not smtp_valid and outcome != SmtpOutcome.INVALID:
+    if outcome == SmtpOutcome.CATCH_ALL:
+        smtp_valid = None
+    elif not smtp_valid and outcome != SmtpOutcome.INVALID:
         smtp_valid = catch_all = None
     probe_mismatch = smtp_result.probe_mismatch
 
@@ -218,8 +223,8 @@ async def _persist_final_result(
     role = is_role_based(email)
 
     # Phase 5: SPF/DMARC presence lookups
-    spf_record = await async_get_spf_record(domain)
-    dmarc_record = await async_get_dmarc_record(domain)
+    spf_record = await async_get_spf_record(wire_domain(domain))
+    dmarc_record = await async_get_dmarc_record(wire_domain(domain))
     spf_valid = spf_record is not None
     dmarc_valid = dmarc_record is not None
 
@@ -339,10 +344,18 @@ async def _persist_final_result(
     async with AsyncSessionLocal() as session:
         # A newer foreground check may have resolved the address during backoff.
         current = (await session.execute(
-            select(Email.smtp_outcome, Email.job_id).where(Email.email == email).with_for_update()
+            select(Email.smtp_outcome, Email.smtp_diagnostics, Email.job_id).where(Email.email == email).with_for_update()
         )).first()
-        if not current or current.smtp_outcome not in ("greylisted", "recipient_limit"):
+        if (not current or not needs_retry(current.smtp_outcome, current.smtp_diagnostics)
+                or current.job_id != job_id
+                or (current.smtp_diagnostics or {}).get("mx_route", mx_route(mx_records)) != mx_route(mx_records)):
             return
+        if queue_id is not None:
+            active = await session.scalar(select(SmtpRetryQueue.id).where(
+                SmtpRetryQueue.id == queue_id, SmtpRetryQueue.status == "pending"
+            ).with_for_update())
+            if not active:
+                return
         await async_upsert_email(session, response, current.job_id, utc_now_naive())
         if domain:
             await async_upsert_domain(session, domain, mx_records, utc_now_naive())
@@ -369,21 +382,20 @@ async def _retry_one(queue_entry) -> None:
     # Acquire per-email lock to avoid concurrent verifications
     lock_entry = None
     try:
-        if settings.RESULT_REUSE_ENABLED:
+        if settings.RESULT_REUSE_ENABLED or settings.SMTP_RETRY_ENABLED:
             lock_entry = await email_lock_manager.acquire(email)
 
         # Try the stored MX host first, then fall back to the rest
         smtp_result: SmtpResult = await async_verify_smtp(
             email=email,
             mx_records=[mx_host] + [h for h in mx_records if h != mx_host],
-            timeout=settings.SMTP_TIMEOUT,
         )
 
         logger.debug("greylist_retry_smtp_result", email=email,
                      outcome=smtp_result.outcome.value, code=smtp_result.smtp_code)
 
         # Determine next action based on outcome
-        if smtp_result.outcome in (SmtpOutcome.GREYLISTED, SmtpOutcome.RECIPIENT_LIMIT):
+        if needs_retry(smtp_result.outcome.value, smtp_result.diagnostics):
             if attempt < max_attempts:
                 # Schedule another retry with exponential backoff
                 initial_delay = settings.SMTP_RETRY_INITIAL_DELAY
@@ -414,7 +426,7 @@ async def _retry_one(queue_entry) -> None:
                         domain=queue_entry.domain,
                         smtp_result=smtp_result,
                         mx_records=mx_records,
-                        job_id=job_id,
+                        job_id=job_id, queue_id=queue_entry.id,
                     )
                     await _update_queue_entry(
                         db=db,
@@ -436,7 +448,7 @@ async def _retry_one(queue_entry) -> None:
                     domain=queue_entry.domain,
                     smtp_result=smtp_result,
                     mx_records=mx_records,
-                    job_id=job_id,
+                    job_id=job_id, queue_id=queue_entry.id,
                 )
                 await _update_queue_entry(
                     db=db,
@@ -494,7 +506,7 @@ async def _retry_one(queue_entry) -> None:
             logger.error("greylist_retry_error_state_write_failed",
                          email=email, error=str(inner_exc), exc_info=True)
     finally:
-        if settings.RESULT_REUSE_ENABLED and lock_entry is not None:
+        if lock_entry is not None:
             await email_lock_manager.release(email, lock_entry)
 
 

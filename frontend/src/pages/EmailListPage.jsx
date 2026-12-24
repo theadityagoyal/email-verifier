@@ -7,6 +7,7 @@ import toast from 'react-hot-toast'
 import { getEmailRows, getEmailInsights, downloadEmailsExport, deleteEmail } from '@/services/api'
 import Button from '@/components/ui/Button'
 import Pagination from '@/components/pages/DomainPagination'
+import { ProviderMetrics } from '@/components/pages/DeliveryHistory'
 import EmailResults from '@/components/pages/EmailResults'
 import EmailInsights, { statuses, reasons, totalOf } from '@/components/pages/EmailInsights'
 import EmailFilters, { flags, scores, fields } from '@/components/pages/EmailFilters'
@@ -122,6 +123,7 @@ export default function EmailListPage(){
         </Button>
       </div>
     </header>
+    <ProviderMetrics/>
     <UploadFilter id={filters.job_id} target="domains" onChange={job_id=>change({job_id})}/>
     {!invalid && <EmailInsights data={summary.data} status={status} reason={filters.reason} change={change}/>}
     {!invalid && summary.error && <p role="alert">Could not refresh counts. <button className="underline" onClick={()=>summary.refetch()}>Retry</button></p>}

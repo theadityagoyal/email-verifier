@@ -22,7 +22,7 @@ from models.database import get_db
 from utils import job_metrics
 from models.models import Job, Email, JobStatus, ApiKey
 from api.external.v1.dependencies import rate_limit_bulk, get_api_key
-from utils.email_utils import detect_email_column
+from utils.email_utils import detect_email_column, unique_upload_emails
 from utils.file_utils import upload_directory, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 from utils.usage_logger import log_api_usage
 from utils.logging import get_logger
@@ -50,12 +50,7 @@ def _read_file(content: bytes, filename: str) -> pd.DataFrame:
 def _count_unique_and_duplicates(df: pd.DataFrame, email_col: str) -> tuple[list[str], int]:
     """Normalize + dedupe emails (mandatory bulk dedup — see internal
     api/v1/endpoints/bulk.py for the identical logic)."""
-    series = df[email_col].dropna().astype(str).str.strip().str.lower()
-    with_at = series[series.str.contains("@")]
-    total_before_dedup = len(with_at)
-    unique_emails = with_at.unique().tolist()
-    duplicate_emails_removed = total_before_dedup - len(unique_emails)
-    return unique_emails, duplicate_emails_removed
+    return unique_upload_emails(df, email_col)
 
 
 @router.post("/bulk", status_code=status.HTTP_202_ACCEPTED)

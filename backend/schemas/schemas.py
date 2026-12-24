@@ -1,3 +1,4 @@
+from validators.syntax_validator import canonical_email
 from pydantic import BaseModel, field_validator, computed_field
 from typing import Optional, Dict, List
 from datetime import datetime, date
@@ -43,7 +44,7 @@ class EmailVerifyRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def strip_email(cls, v: str) -> str:
-        return v.strip().lower()
+        return canonical_email(v)
 
 
 # ── Response schemas ─────────────────────────────────────────────────────────
@@ -82,6 +83,9 @@ class EmailVerifyResponse(BaseModel):
     # ── Phase 1: SMTP outcome enum ──
     smtp_outcome: Optional[str] = None       # VALID, INVALID, CATCH_ALL, GREYLISTED, ...
     smtp_diagnostics: Optional[dict] = None
+    mail_provider: Optional[str] = None
+    provider_source: Optional[str] = None
+    delivery_history: Optional[dict] = None
 
     @computed_field
     @property

@@ -256,3 +256,61 @@ def test_control_policy_and_sender_stage_never_prove_mailbox(monkeypatch):
     assert result.outcome == smtp.SmtpOutcome.BLOCKED
     result, _ = run_session(monkeypatch, [], sender=MISSING, mx=mx)
     assert result.outcome == smtp.SmtpOutcome.UNKNOWN
+
+
+@pytest.mark.parametrize("host,message,expected", [
+    ("outlook-com.olc.protection.outlook.com", "5.5.0 Requested action not taken: mailbox unavailable (S2017062302) [mx]", "invalid"),
+    ("hotmail-com.olc.protection.outlook.com", "5.5.0 Requested action not taken: mailbox unavailable", "invalid"),
+    ("outlook-com.olc.protection.outlook.com", "5.5.0 Requested action not taken: mailbox unavailable due to policy", "blocked"),
+    ("outlook-com.olc.protection.outlook.com", "5.5.0", "unknown"),
+    (MS_MX, "5.5.0 Requested action not taken: mailbox unavailable", "unknown"),
+])
+def test_consumer_outlook_only(monkeypatch, host, message, expected):
+    result, _ = run_session(monkeypatch, [(550, message.encode())], mx=host)
+    assert result.outcome.value == expected
+
+
+def test_quit_error_preserves_policy_reply(monkeypatch):
+    client = MagicMock()
+    client.connect.return_value = (220, b"ready")
+    client.helo.return_value = client.mail.return_value = OK
+    client.rcpt.return_value = BLOCKED
+    client.quit.side_effect = smtp.smtplib.SMTPResponseException(421, b"closing")
+    monkeypatch.setattr(smtp.smtplib, "SMTP", lambda **kw: client)
+    result = smtp.verify_smtp("qa@icloud.com", ["mx01.mail.icloud.com", "mx02.mail.icloud.com"])
+    assert result.outcome.value == "blocked" and result.smtp_code == 550
+    client.quit.assert_called_once()
+    client.close.assert_called_once()
+    client.rcpt.assert_called_once()
+
+
+@pytest.mark.parametrize("error,reason", [
+    (ConnectionRefusedError, "connection_refused"), (TimeoutError, "timeout"),
+    (smtp.socket.gaierror, "mx_resolution_failed"),
+    (smtp.smtplib.SMTPServerDisconnected, "disconnected"),
+])
+def test_no_reply_diagnostics(monkeypatch, error, reason):
+    client = MagicMock()
+    client.connect.side_effect = error("private@address.example")
+    monkeypatch.setattr(smtp.smtplib, "SMTP", lambda **kw: client)
+    monkeypatch.setattr(smtp, "SMTP_RETRIES", 1)
+    monkeypatch.setattr(smtp.settings, "SMTP_RETRY_ENABLED", False)
+    result = smtp.verify_smtp("qa@proton.me", ["mail.protonmail.ch"])
+    trace = result.diagnostics
+    assert trace["reason"] == reason and trace["stage"] == "connect"
+    assert len(trace["attempts"]) == 2 and trace["replies"] == []
+    assert "private" not in str(trace)
+
+
+def test_idn_control_disconnect_keeps_target(monkeypatch):
+    client = MagicMock()
+    client.connect.return_value = (220, b"ready")
+    client.helo.return_value = client.mail.return_value = OK
+    client.rcpt.side_effect = [OK, ConnectionResetError()]
+    monkeypatch.setattr(smtp.smtplib, "SMTP", lambda **kw: client)
+    result = smtp.verify_smtp("qa@b\u00fccher.example.net", ["mx.example.net"])
+    assert result.smtp_code == 250 and result.outcome.value == "unknown"
+    assert result.diagnostics["stage"] == "control_a"
+    assert result.diagnostics["reason"] == "disconnected"
+    assert all(c.args[0].endswith("@xn--bcher-kva.example.net") for c in client.rcpt.call_args_list)
+    client.data.assert_not_called()
