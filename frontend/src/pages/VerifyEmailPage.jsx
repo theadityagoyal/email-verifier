@@ -16,7 +16,8 @@ const muted = 'text-[var(--foreground-muted)]'
 const link = 'inline-flex items-center gap-1 text-sm font-semibold text-[var(--primary)] hover:underline'
 const outcomes = [
   [ShieldCheck,'Safe','Low delivery risk. You can use this address if the recipient opted in.','text-emerald-700 dark:text-emerald-400'],
-  [ShieldAlert,'Risky','Confirm the mailbox before sending. Shared and catch-all addresses may need review.','text-amber-700 dark:text-amber-400'],
+  [ShieldAlert,'Risky','Confirm the mailbox before sending. Catch-all addresses may need review.','text-amber-700 dark:text-amber-400'],
+  [AlertTriangle,'Unknown','The server did not provide enough evidence. Try again later.','text-slate-500'],
   [ShieldX,'Unsafe','Check the spelling or ask for a different address before sending.','text-red-700 dark:text-red-400'],
 ]
 
@@ -62,10 +63,27 @@ export function VerificationReport({row,saved,onReset}){
           {row.score==null?'N/A':<><strong className="text-2xl tabular-nums">{row.score}</strong><span className={'text-xs '+muted}>/100</span></>}
         </div>
       </div>
+      {row.smtp_diagnostics && <div className="rounded-lg border px-3 py-2 text-sm">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+          <span>Mail provider <strong>{row.smtp_diagnostics.provider}</strong></span>
+          {row.smtp_diagnostics.replies?.filter(r=>r.stage==='target').map(r=>
+            <span key={r.stage}>Recipient response <strong>{r.code}{r.code===250?' Accepted':''}</strong></span>)}
+        </div>
+        <details className={'mt-2 text-xs '+muted}>
+          <summary className="cursor-pointer">SMTP response codes</summary>
+          <dl className="mt-2 space-y-1">
+            {row.smtp_diagnostics.replies?.map(({stage,code,enhanced},i)=>
+              <div key={i} className="flex justify-between gap-2">
+                <dt>{{connect:'Connection',helo:'Greeting',mail:'Sender',target:'Recipient',control_a:'Catch-all check A',control_b:'Catch-all check B'}[stage] || stage}</dt>
+                <dd className="font-mono">{code} {enhanced}</dd>
+              </div>)}
+          </dl>
+        </details>
+      </div>}
       {(row.dns_reused || row.smtp_reused) && <p className={'flex items-center gap-2 text-xs '+muted}>
         <History size={15}/> Reused saved {row.dns_reused && row.smtp_reused?'DNS and mailbox':row.dns_reused?'DNS':'mailbox'} checks
       </p>}
-      {row.username_flags?.length>0 && <p className="text-sm">Username patterns &middot; {row.username_flags.map(flag=>getFlagInfo(flag).title).join(', ')}</p>}
+      {row.username_flags?.length>0 && <p className="text-sm">Username patterns (informational only) &middot; {row.username_flags.map(flag=>getFlagInfo(flag).title).join(', ')}</p>}
     </div>
     <div className="border-t p-5">
       <div className="flex flex-wrap justify-between items-center gap-2 mb-4">

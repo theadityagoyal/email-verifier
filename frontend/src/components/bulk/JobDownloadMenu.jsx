@@ -9,6 +9,7 @@ const FILTER_OPTIONS = [
   { key: 'all', label: 'All Results', icon: Layers, iconColor: 'text-[var(--foreground-muted)]' },
   { key: 'safe', label: 'Safe Only', icon: ShieldCheck, iconColor: 'text-success' },
   { key: 'risky', label: 'Risky Only', icon: ShieldAlert, iconColor: 'text-warning' },
+  { key: 'unknown', label: 'Unknown Only', icon: ShieldAlert, iconColor: 'text-slate-500' },
   { key: 'unsafe', label: 'Unsafe Only', icon: ShieldX, iconColor: 'text-error' },
 ];
 

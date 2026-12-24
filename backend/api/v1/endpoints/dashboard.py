@@ -76,7 +76,7 @@ REASON_FILTER_MAP = {
     # SMTP_MAILBOX_FULL) for SmtpOutcome.MAILBOX_FULL, but no filter group
     # ever included it — those emails had no matching "Reason" filter option.
     "mailbox_full": ["SMTP_MAILBOX_FULL"],
-    "unknown": ["UNKNOWN_ERROR"],
+    "unknown": ["UNKNOWN_ERROR", "SMTP_INCONCLUSIVE"],
     "unconfirmed": ["MAILBOX_ACCEPTED_UNVERIFIED"],
     "provider_risk": ["MAILBOX_CONFIRMED_HIGH_RISK_PROVIDER"],
 }
@@ -123,7 +123,7 @@ async def _compute_dashboard_trends(db: AsyncSession):
     bucket_trend_pct = {}
     total_recent = 0
     total_prev = 0
-    for b in ["safe", "risky", "unsafe", "processing", "error"]:
+    for b in ["safe", "risky", "unsafe", "unknown", "processing", "error"]:
         windows = bucket_window_map.get(b, {})
         recent = windows.get("recent", 0)
         prev = windows.get("previous", 0)
@@ -263,7 +263,7 @@ async def _counts(db):
         case((grouped.catch_all.is_(True), grouped.n), else_=0),
     ))).all()
     statuses = {item.value: 0 for item in ALL_STATUSES}
-    buckets = dict.fromkeys(("safe", "risky", "unsafe", "processing", "error"), 0)
+    buckets = dict.fromkeys(("safe", "risky", "unsafe", "unknown", "processing", "error"), 0)
     flags = dict.fromkeys(("disposable", "role_based", "catch_all"), 0)
     total = flagged = 0
     for status, name, count, *sums in rows:
@@ -311,7 +311,7 @@ async def _activity(days: int = Query(7, ge=1, le=365), db: AsyncSession = Depen
     daily = {}
     for offset in range(days):
         date = (start + timedelta(days=offset)).date().isoformat()
-        daily[date] = dict(date=date, safe=0, risky=0, unsafe=0, processing=0, error=0)
+        daily[date] = dict(date=date, safe=0, risky=0, unsafe=0, unknown=0, processing=0, error=0)
     for date, name, count in rows:
         daily[str(date)][name] = count
     return list(daily.values())
@@ -411,6 +411,8 @@ def _email_row(row):
         item.reason_code = "MAILBOX_ACCEPTED_UNVERIFIED"
         item.sub_status = "mailbox_accepted_unverified"
         item.smtp_valid = None
+    if item.result == "unknown":
+        item.score = None
     if item.sub_status == "smtp_ambiguous_trusted":
         item.smtp_valid = None
     return item
@@ -458,7 +460,7 @@ def _email_query(search, status, domain, domain_exact, score_min, score_max, dat
     if search:
         query = query.where(Email.email.contains(search.strip(), autoescape=True))
 
-    BUCKET_NAMES = {"safe", "risky", "unsafe", "processing", "error"}
+    BUCKET_NAMES = {"safe", "risky", "unsafe", "unknown", "processing", "error"}
     if status:
         if status in {"processing", "error"}:
             query = query.where(Email.status == EmailStatus(status))
@@ -522,7 +524,7 @@ def _email_query(search, status, domain, domain_exact, score_min, score_max, dat
 async def _filtered_counts(db, criteria):
     bucket = Email.verdict
     query = _email_query(*criteria)
-    if criteria[1] in {"safe", "unsafe", "risky", "processing", "error"}:
+    if criteria[1] in {"safe", "unsafe", "risky", "unknown", "processing", "error"}:
         count = (await db.execute(query.with_only_columns(func.count(Email.id)))).scalar_one()
         return {criteria[1]: count}
     stmt = query.with_only_columns(bucket, func.count(Email.id)).group_by(bucket)
@@ -541,7 +543,7 @@ def _email_order(sort_by, direction):
 
 
 def _summarize_emails(rows):
-    counts = dict.fromkeys(("safe", "risky", "unsafe", "processing", "error"), 0)
+    counts = dict.fromkeys(("safe", "risky", "unsafe", "unknown", "processing", "error"), 0)
     reasons = {key: {} for key in counts}
     names = {code: key for key, codes in REASON_FILTER_MAP.items() for code in codes}
     for status, code, count in rows:
@@ -710,7 +712,8 @@ async def export_emails(
             "stored_reason_code": e.reason_code,
             "domain": e.domain,
             "status": e.status.value if e.status else "",
-            "score": e.score,
+            "score": None if bucket == "unknown" else e.score,
+            "provider": (e.smtp_diagnostics or {}).get("provider", ""),
             "syntax_valid": e.syntax_valid,
             "domain_exists": e.domain_exists,
             "mx_found": e.mx_found,
@@ -730,7 +733,7 @@ async def export_emails(
         }
 
     return await _csv_export(db, query.add_columns(bucket_case(), _display_reason()).order_by(*order_col),
-        ["email","domain","status","score","syntax_valid","domain_exists","mx_found","smtp_valid","disposable","role_based","catch_all","verified_at","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","stored_reason_code"],
+        ["email","domain","status","score","provider","syntax_valid","domain_exists","mx_found","smtp_valid","disposable","role_based","catch_all","verified_at","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","stored_reason_code"],
         serialize, "export.csv", scalar=False)
 
 
@@ -745,6 +748,7 @@ def _domain_aggregate_subquery(trend_at: datetime | None = None, *, domains=None
             func.count(Email.id).label("total_emails"),
             func.sum(case((bucket_expr == "safe", 1), else_=0)).label("safe_count"),
             func.sum(case((bucket_expr == "risky", 1), else_=0)).label("risky_count"),
+            func.sum(case((bucket_expr == "unknown", 1), else_=0)).label("unknown_count"),
             func.sum(case((bucket_expr == "unsafe", 1), else_=0)).label("unsafe_count"),
             func.sum(case((bucket_expr == "processing", 1), else_=0)).label("processing_count"),
             func.sum(case((bucket_expr == "error", 1), else_=0)).label("error_count"),
@@ -770,7 +774,7 @@ def _domain_aggregate_subquery(trend_at: datetime | None = None, *, domains=None
         prior = previous - timedelta(days=TREND_WINDOW_DAYS)
         prev_window = and_(Email.created_at >= previous, Email.created_at < window)
         stmt = stmt.add_columns(func.count(case((prev_window, 1))).label("previous_seen"))
-        classified = Email.status.notin_([EmailStatus.processing, EmailStatus.error])
+        classified = bucket_expr.in_(["safe", "risky", "unsafe"])
         bad = bucket_expr.in_(["risky", "unsafe"])
         for label, condition in (
             ("recent", Email.created_at >= window),
@@ -898,9 +902,9 @@ async def domain_details(domain: str = Query(min_length=1, max_length=255), db: 
 
 def _domain_overview(data, start):
     rows = data.values()
-    metrics = {name: sum(row[field] for row in rows) for name, field in (
+    metrics = {name: sum(row.get(field, 0) for row in rows) for name, field in (
         ("total_emails", "total_emails"), ("safe", "safe_count"), ("risky", "risky_count"),
-        ("unsafe", "unsafe_count"), ("processing", "processing_count"), ("error", "error_count"),
+        ("unsafe", "unsafe_count"), ("unknown", "unknown_count"), ("processing", "processing_count"), ("error", "error_count"),
     )}
     risks = [r["risk_percent"] for r in rows if r["classified"]]
     average = sum(risks) / len(risks) if risks else 0
@@ -1016,7 +1020,7 @@ async def export_domains(
     if sort_by not in SORTABLE_DOMAIN_FIELDS or sort_order not in ("asc", "desc"):
         raise HTTPException(422, "Invalid sort column or order")
     rows = await _legacy_rows(search, risk_filter, mx_status, flags, min_emails, sort_by, sort_order)
-    fields = ["domain", "verdict", "total_emails", "safe_count", "risky_count", "unsafe_count",
+    fields = ["domain", "verdict", "total_emails", "safe_count", "risky_count", "unsafe_count", "unknown_count",
               "disposable_count", "role_based_count", "catch_all_count", "risk_percent",
               "trust_score", "mx_status", "first_seen"]
     start = _day_start(NEW_DOMAIN_DAYS, utc_now_naive()) - IST_OFFSET

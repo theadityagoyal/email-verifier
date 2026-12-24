@@ -1,4 +1,4 @@
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, field_validator, computed_field
 from typing import Optional, Dict, List
 from datetime import datetime, date
 from models.models import EmailStatus, JobStatus, NotificationType, NotificationPriority
@@ -81,6 +81,14 @@ class EmailVerifyResponse(BaseModel):
 
     # ── Phase 1: SMTP outcome enum ──
     smtp_outcome: Optional[str] = None       # VALID, INVALID, CATCH_ALL, GREYLISTED, ...
+    smtp_diagnostics: Optional[dict] = None
+
+    @computed_field
+    @property
+    def result(self) -> str:
+        from utils.status_buckets import classify_email_bucket
+        return classify_email_bucket(self.status, self.disposable, self.role_based, self.catch_all)
+
     smtp_response_code: Optional[int] = None # raw 3-digit SMTP code
 
     # ── Phase 2: Status/confidence split + reason codes ──
@@ -136,6 +144,7 @@ class JobStatusResponse(BaseModel):
     verified: int
     invalid: int
     risky: int
+    unknown: int = 0
 
     # ── NEW: previously silently stripped from this response ──────────────
     updated_at: Optional[datetime] = None
@@ -223,6 +232,7 @@ class DomainStats(BaseModel):
     total_emails: int = 0
     safe_count: int = 0
     risky_count: int = 0
+    unknown_count: int = 0
     unsafe_count: int = 0
     processing_count: int = 0
     risk_percent: float = 0.0
@@ -265,6 +275,7 @@ class DailyVolumeStats(BaseModel):
     date: str
     safe: int = 0
     risky: int = 0
+    unknown: int = 0
     unsafe: int = 0
     processing: int = 0
 
@@ -336,6 +347,7 @@ class DomainOverview(BaseModel):
     total_emails: int
     safe: int
     risky: int
+    unknown: int = 0
     unsafe: int
     processing: int
     error: int

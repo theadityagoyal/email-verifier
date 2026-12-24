@@ -206,6 +206,8 @@ async def _persist_final_result(
     outcome = smtp_result.outcome
     smtp_valid = outcome in (SmtpOutcome.VALID, SmtpOutcome.CATCH_ALL)
     catch_all = smtp_result.catch_all_outcome
+    if not smtp_valid and outcome != SmtpOutcome.INVALID:
+        smtp_valid = catch_all = None
     probe_mismatch = smtp_result.probe_mismatch
 
     # These were already validated on the initial check (they're true for retries)
@@ -324,6 +326,7 @@ async def _persist_final_result(
         smtp_check_applicable=True,
         smtp_outcome=outcome.value,
         smtp_response_code=smtp_result.smtp_code,
+        smtp_diagnostics=smtp_result.diagnostics,
         sub_status=sub_status,
         confidence=confidence,
         reason_code=reason_code,

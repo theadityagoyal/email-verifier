@@ -4,7 +4,8 @@ import asyncio
 import secrets
 import string
 from typing import List, Optional
-from dataclasses import dataclass
+from time import monotonic
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from utils.config import settings
 from utils.logging import get_logger
@@ -59,6 +60,29 @@ class SmtpResult:
     raw_response: str
     catch_all_outcome: bool
     probe_mismatch: bool
+    diagnostics: dict = field(default_factory=dict)
+
+
+def detect_provider(mx_host: str) -> str:
+    host = mx_host.lower().rstrip(".")
+    for suffix, name in (
+        ("mail.protection.outlook.com", "Microsoft 365"),
+        ("aspmx.l.google.com", "Google Workspace"),
+        ("smtp.google.com", "Google Workspace"),
+        ("gmail-smtp-in.l.google.com", "Google"),
+        ("zoho.com", "Zoho"), ("zoho.eu", "Zoho"), ("zoho.in", "Zoho"),
+        ("mimecast.com", "Mimecast"), ("pphosted.com", "Proofpoint"),
+    ):
+        if host == suffix or host.endswith("." + suffix):
+            return name
+    return "Other"
+
+
+def _directory_rejection(provider, code, text):
+    # Exchange Online DBEB. Generic access denials remain inconclusive.
+    return (provider == "Microsoft 365" and code == 550 and
+            re.match(r"^5\.4\.1\s+Recipient address rejected:\s*Access denied\b",
+                     text.strip(), re.I) is not None)
 
 
 def _is_permanent_error(smtp_code: int) -> bool:
@@ -119,8 +143,10 @@ def _policy_failure(text: str) -> bool:
     ))
 
 
-def _recipient_missing(code: int | None, text: str) -> bool:
+def _recipient_missing(code: int | None, text: str, provider: str = "Other") -> bool:
     # Generic 5xx errors may refer to the sender, quota or session limits.
+    if _directory_rejection(provider, code, text):
+        return True
     if code not in (550, 553) or _policy_failure(text):
         return False
     status = re.search(r"\b5[.]\d+[.]\d+\b", text)
@@ -143,6 +169,7 @@ def _classify_outcome(
     obvious_text: str,
     realistic_code: int | None,
     realistic_text: str,
+    provider: str = "Other",
 ) -> SmtpResult:
     """
     Classify raw SMTP response codes into SmtpOutcome using dual-probe logic.
@@ -163,112 +190,90 @@ def _classify_outcome(
                    f" | realistic {realistic_code}: {realistic_text}")
         if obvious_code == realistic_code == 250:
             return SmtpResult(SmtpOutcome.CATCH_ALL, 250, details, True, False)
-        missing_a = _recipient_missing(obvious_code, obvious_text)
-        missing_b = _recipient_missing(realistic_code, realistic_text)
+        missing_a = _recipient_missing(obvious_code, obvious_text, provider)
+        missing_b = _recipient_missing(realistic_code, realistic_text, provider)
         if missing_a and missing_b:
             return SmtpResult(SmtpOutcome.VALID, 250, details, False, False)
         if (missing_a and realistic_code == 250) or (missing_b and obvious_code == 250):
             return SmtpResult(SmtpOutcome.EVASION_SUSPECTED, 250, details, False, True)
         return SmtpResult(SmtpOutcome.UNKNOWN, 250, details, False, False)
 
-    if target_code in (450, 451):
-        return SmtpResult(
-            outcome=SmtpOutcome.GREYLISTED,
-            smtp_code=target_code,
-            raw_response=target_text,
-            catch_all_outcome=False,
-            probe_mismatch=False,
-        )
-
-    # Mailbox full / quota exceeded (452)
-    if target_code == 452 or (target_code == 552 and "5.2.2" in (target_text or "")):
-        return SmtpResult(
-            outcome=SmtpOutcome.MAILBOX_FULL,
-            smtp_code=target_code,
-            raw_response=target_text,
-            catch_all_outcome=False,
-            probe_mismatch=False,
-        )
-
-    # Rate limiting / service unavailable
-    if target_code == 421:
-        return SmtpResult(
-            outcome=SmtpOutcome.RATE_LIMITED,
-            smtp_code=421,
-            raw_response=target_text,
-            catch_all_outcome=False,
-            probe_mismatch=False,
-        )
-
-    # Other 4xx = temporary failure
-    if _is_temporary_error(target_code):
-        return SmtpResult(
-            outcome=SmtpOutcome.TEMP_FAILURE,
-            smtp_code=target_code,
-            raw_response=target_text,
-            catch_all_outcome=False,
-            probe_mismatch=False,
-        )
-
-    # 5xx permanent failures
-    if _is_permanent_error(target_code):
-        # Heuristic: 550 with "blocked"/"blacklist" in text
-        if _policy_failure(target_text):
-            return SmtpResult(
-                outcome=SmtpOutcome.BLOCKED,
-                smtp_code=target_code,
-                raw_response=target_text,
-                catch_all_outcome=False,
-                probe_mismatch=False,
-            )
-        return SmtpResult(
-            outcome=SmtpOutcome.INVALID if _recipient_missing(target_code, target_text) else SmtpOutcome.UNKNOWN,
-            smtp_code=target_code,
-            raw_response=target_text,
-            catch_all_outcome=False,
-            probe_mismatch=False,
-        )
-
-    return SmtpResult(
-        outcome=SmtpOutcome.UNKNOWN,
-        smtp_code=target_code,
-        raw_response=target_text,
-        catch_all_outcome=False,
-        probe_mismatch=False,
-    )
+    if target_code in (452, 552) and re.search(r"\b[45]\.2\.2\b|mailbox full|quota exceeded", target_text, re.I):
+        outcome = SmtpOutcome.MAILBOX_FULL
+    elif target_code in (450, 451):
+        outcome = SmtpOutcome.GREYLISTED
+    elif target_code == 421:
+        outcome = SmtpOutcome.RATE_LIMITED
+    elif _is_temporary_error(target_code):
+        outcome = SmtpOutcome.TEMP_FAILURE
+    elif _recipient_missing(target_code, target_text, provider):
+        outcome = SmtpOutcome.INVALID
+    elif _is_permanent_error(target_code) and _policy_failure(target_text):
+        outcome = SmtpOutcome.BLOCKED
+    else:
+        outcome = SmtpOutcome.UNKNOWN
+    return SmtpResult(outcome, target_code, target_text, False, False)
 
 
-def _smtp_check(
-    email: str,
-    mx_host: str,
-    timeout: int,
-) -> SmtpResult:
+def _smtp_check(email: str, mx_host: str, timeout: int) -> SmtpResult:
+    started = monotonic()
+    provider = detect_provider(mx_host)
+    # Only numeric codes and known stage names leave the SMTP session.
+    trace = {"provider": provider, "replies": [], "version": 2}
+    def record(stage, code, text):
+        enhanced = re.search(r"\b[245]\.\d{1,3}\.\d{1,3}\b", text)
+        trace["replies"].append({"stage": stage, "code": code,
+                                 "enhanced": enhanced.group() if enhanced else None})
+    try:
+        result = _session(email, mx_host, timeout, provider, record)
+    except TimeoutError:
+        result = SmtpResult(SmtpOutcome.TIMEOUT, 0, "", False, False)
+    except (OSError, smtplib.SMTPException):
+        result = SmtpResult(SmtpOutcome.UNKNOWN, 0, "", False, False)
+    if result.outcome == SmtpOutcome.UNKNOWN and result.smtp_code == 250:
+        trace["reason"] = "inconclusive_controls"
+    elif result.smtp_code == 251:
+        trace["reason"] = "forwarding"
+    elif result.smtp_code == 252:
+        trace["reason"] = "cannot_verify"
+    elif result.outcome == SmtpOutcome.UNKNOWN and trace["replies"]:
+        trace["reason"] = "inconclusive_" + trace["replies"][-1]["stage"]
+    trace["elapsed_ms"] = round((monotonic() - started) * 1000)
+    trace["outcome"] = result.outcome.value
+    logger.info("smtp_diagnostics", **trace)
+    return replace(result, diagnostics=trace, raw_response=str(trace["replies"]))
+
+
+def _session(email, mx_host, timeout, provider, record) -> SmtpResult:
     """Run controls only after target acceptance. Repeat a split decision once."""
     domain = email.rsplit("@", 1)[1]
     with smtplib.SMTP(timeout=timeout) as server:
-        for command, expected, args in (
-            (server.connect, 220, (mx_host, 25)),
-            (server.helo, 250, (HELO_DOMAIN,)),
-            (server.mail, 250, (SENDER_EMAIL,)),
+        for stage, command, expected, args in (
+            ("connect", server.connect, 220, (mx_host, 25)),
+            ("helo", server.helo, 250, (HELO_DOMAIN,)),
+            ("mail", server.mail, 250, (SENDER_EMAIL,)),
         ):
             code, msg = command(*args)
+            record(stage, code, msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg))
             if code != expected:
                 return SmtpResult(SmtpOutcome.UNKNOWN, code, str(msg), False, False)
 
-        def recipient(address: str) -> tuple[int, str]:
+        def recipient(stage: str, address: str) -> tuple[int, str]:
             code, msg = server.rcpt(address)
-            return code, msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg)
+            text = msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg)
+            record(stage, code, text)
+            return code, text
 
-        target = recipient(email)
+        target = recipient("target", email)
         if target[0] != 250:
-            return _classify_outcome(*target, None, "", None, "")
+            return _classify_outcome(*target, None, "", None, "", provider)
 
         def check_controls() -> SmtpResult:
-            obvious = recipient(_random_email(domain))
-            if obvious[0] != 250 and not _recipient_missing(*obvious):
-                return _classify_outcome(*target, *obvious, None, "")
-            realistic = recipient(_realistic_fake_email(domain))
-            return _classify_outcome(*target, *obvious, *realistic)
+            obvious = recipient("control_a", _random_email(domain))
+            if obvious[0] != 250 and not _recipient_missing(*obvious, provider):
+                return _classify_outcome(*target, *obvious, None, "", provider)
+            realistic = recipient("control_b", _realistic_fake_email(domain))
+            return _classify_outcome(*target, *obvious, *realistic, provider)
 
         first = check_controls()
         if not first.probe_mismatch:
@@ -306,8 +311,11 @@ def verify_smtp(email: str, mx_records: List[str], timeout: Optional[int] = None
         for attempt in range(SMTP_RETRIES + 1):
             try:
                 result = _smtp_check(email, mx, effective_timeout)
+                result.diagnostics["attempt"] = attempt + 1
                 # A target accepted with inconclusive controls stays unconfirmed.
                 last_result = result
+                if result.outcome == SmtpOutcome.TIMEOUT or (result.smtp_code == 0 and result.outcome == SmtpOutcome.UNKNOWN):
+                    continue
                 if result.outcome != SmtpOutcome.UNKNOWN or result.smtp_code == 250:
                     return result
                 # Otherwise try the next MX for an inconclusive response.

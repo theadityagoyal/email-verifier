@@ -39,8 +39,9 @@ def test_excel_columns_are_not_overwritten():
 
 @pytest.mark.parametrize("status,role,disposable,expected", [
     (EmailStatus.verified,False,False,"safe"),
-    (EmailStatus.verified,True,False,"risky"),
+    (EmailStatus.verified,True,False,"safe"),
     (EmailStatus.verified,False,True,"unsafe"),
+    (EmailStatus.uncertain,False,False,"unknown"),
     (EmailStatus.error,False,True,"error"),
 ])
 def test_export_status(status, role, disposable, expected):

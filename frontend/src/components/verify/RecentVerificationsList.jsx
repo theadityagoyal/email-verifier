@@ -19,7 +19,7 @@ export default function RecentVerificationsList({query,busy,selected,onSelect}){
         </span>
         <span className="flex mt-2 gap-2 items-center flex-wrap text-xs text-[var(--foreground-muted)]">
           <StatusBadge email={row} showIcon={false}/>
-          {row.score!=null && !['processing','error'].includes(row.status) && <span className="tabular-nums">{row.score}/100</span>}
+          {row.score!=null && !['processing','error','uncertain'].includes(row.status) && <span className="tabular-nums">{row.score}/100</span>}
           {row.verified_at && <span className="ml-auto" title={formatDateTimeShortIST(row.verified_at)+' IST'}>{relativeTime(row.verified_at)}</span>}
         </span>
       </button>)}

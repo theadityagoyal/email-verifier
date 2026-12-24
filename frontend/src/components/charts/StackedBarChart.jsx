@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { statuses, totalOf } from '@/components/pages/EmailInsights'
 
-const colors = {safe:'bg-emerald-500',risky:'bg-amber-500',unsafe:'bg-red-500',processing:'bg-blue-500',error:'bg-purple-500'}
+const colors = {unknown:'bg-slate-400',safe:'bg-emerald-500',risky:'bg-amber-500',unsafe:'bg-red-500',processing:'bg-blue-500',error:'bg-purple-500'}
 const day = new Intl.DateTimeFormat('en-IN',{day:'numeric',month:'short',timeZone:'Asia/Kolkata'})
 const month = new Intl.DateTimeFormat('en-IN',{month:'short',year:'numeric',timeZone:'Asia/Kolkata'})
 const format = date=>day.format(new Date(date))

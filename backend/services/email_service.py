@@ -248,6 +248,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             )
             smtp_fresh = (
                 reuse_enabled and existing is not None
+                and (existing.smtp_diagnostics or {}).get("version") == 2
                 and existing.smtp_outcome in ("valid", "invalid", "catch_all")
                 and _is_fresh(existing.smtp_checked_at, smtp_ttl_days, now)
             )
@@ -296,6 +297,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             smtp_reused = False
             smtp_checked_at = existing.smtp_checked_at if existing else None
             smtp_outcome: Optional[str] = None
+            smtp_diagnostics = None
             smtp_response_code: Optional[int] = None
             probe_mismatch: Optional[bool] = None
             smtp_ambiguous_trusted = False  # Phase 3: true if trusted domain + ambiguous SMTP outcome
@@ -311,6 +313,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 smtp_valid = bool(existing.smtp_valid)
                 catch_all = bool(existing.catch_all)
                 smtp_outcome = existing.smtp_outcome
+                smtp_diagnostics = existing.smtp_diagnostics
                 smtp_response_code = existing.smtp_response_code
                 # cached row pe probe_mismatch column nahi hai, sub_status se nikalo
                 probe_mismatch = (existing.sub_status == "mailbox_accepted_unverified")
@@ -329,6 +332,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 smtp_result: SmtpResult = await async_verify_smtp(email, mx_records_for_smtp, timeout=smtp_timeout)
 
                 smtp_outcome = smtp_result.outcome.value
+                smtp_diagnostics = smtp_result.diagnostics
                 smtp_response_code = smtp_result.smtp_code
                 probe_mismatch = smtp_result.probe_mismatch
                 smtp_checked_at = now
@@ -353,6 +357,9 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
             if smtp_outcome not in (None, "valid", "invalid", "catch_all"):
                 smtp_valid = None
+
+            if smtp_valid is None:
+                catch_all = None
 
             # Phase 4: Enqueue for delayed retry if greylisted (and not a trusted-domain ambiguous)
             greylist_enqueued = False
@@ -465,6 +472,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 smtp_check_applicable=smtp_check_applicable,
                 smtp_outcome=smtp_outcome,
                 smtp_response_code=smtp_response_code,
+                smtp_diagnostics=smtp_diagnostics,
                 sub_status=sub_status,
                 confidence=confidence,
                 reason_code=reason_code,
@@ -508,11 +516,11 @@ def _build_response(
     syntax_valid: bool = False,
     domain_exists: bool = False,
     mx_found: bool = False,
-    smtp_valid: bool = False,
+    smtp_valid: bool | None = False,
     disposable: bool = False,
     role_based: bool = False,
-    catch_all: bool = False,
-    score: int = 0,
+    catch_all: bool | None = False,
+    score: int | None = 0,
     status=None,
     username_quality: str | None = None,
     username_flags: Optional[List[str]] = None,
@@ -526,6 +534,7 @@ def _build_response(
     smtp_check_applicable: bool = True,
     smtp_outcome: str | None = None,
     smtp_response_code: int | None = None,
+    smtp_diagnostics: dict | None = None,
     sub_status: str | None = None,
     confidence: str | None = None,
     reason_code: str | None = None,
@@ -558,6 +567,7 @@ def _build_response(
         smtp_check_applicable=smtp_check_applicable,
         smtp_outcome=smtp_outcome,
         smtp_response_code=smtp_response_code,
+        smtp_diagnostics=smtp_diagnostics,
         sub_status=sub_status,
         confidence=confidence,
         reason_code=reason_code,

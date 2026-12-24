@@ -1,11 +1,11 @@
 import { Mail, ShieldCheck, AlertTriangle, ShieldX, Clock, AlertCircle } from 'lucide-react'
 
-export const statuses = {safe:'Safe',risky:'Risky',unsafe:'Unsafe',processing:'Processing',error:'Errors'}
+export const statuses = {safe:'Safe',risky:'Risky',unsafe:'Unsafe',unknown:'Unknown',processing:'Processing',error:'Errors'}
 export const reasons = {
   smtp_rejected:'Mailbox rejected', catch_all:'Catch-all', disposable:'Disposable address',
   role_based:'Role account', domain_not_found:'Domain not found', invalid_syntax:'Invalid format',
   mx_missing:'No mail servers', mailbox_full:'Mailbox full', temp_failure:'Inconclusive check',
-  unconfirmed:'Mailbox unconfirmed', provider_risk:'High-risk provider', unknown:'Unknown error',
+  unconfirmed:'Mailbox unconfirmed', provider_risk:'High-risk provider', unknown:'Inconclusive verification',
 }
 
 export const indicators = {
@@ -13,6 +13,7 @@ export const indicators = {
   safe:[ShieldCheck,'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10'],
   risky:[AlertTriangle,'text-amber-800 dark:text-amber-300 bg-amber-500/15'],
   unsafe:[ShieldX,'text-red-700 dark:text-red-400 bg-red-500/10'],
+  unknown:[AlertCircle,'text-slate-600 dark:text-slate-300 bg-slate-500/10'],
   processing:[Clock,'text-blue-700 dark:text-blue-300 bg-blue-500/10'],
   error:[AlertCircle,'text-purple-700 dark:text-purple-300 bg-purple-500/10'],
 }
@@ -47,8 +48,8 @@ export default function EmailInsights({data,status,reason,change}){
   const common = Object.entries(counts).sort((a,b)=>b[1]-a[1]).slice(0,3)
   const secondary = ['processing','error'].filter(k=>c?.[k] || status===k)
   return <section aria-label="Matching addresses by result" className="space-y-3">
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-      {['all','safe','risky','unsafe'].map(key=>{
+    <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      {['all','safe','risky','unsafe','unknown'].map(key=>{
         const [Icon,color] = indicators[key]
         const active = key===(status || 'all')
         const n = key==='all'?total:c?.[key]

@@ -28,6 +28,7 @@ function Verified({value}){
 const advice = {
   error:'Retry this address before using it.',
   processing:'Wait for verification to finish.',
+  unknown:'This address could not be confirmed. Check again later.',
   risky:'Confirm the recipient before using this address.',
   unsafe:'Check the spelling or request a corrected address.',
   safe:'No high-risk signals were found in the last check.',
@@ -98,7 +99,7 @@ export default function EmailResults({jobId,rows,selected=[],setSelected,byDomai
             </td>
             <td className="px-4"><Result row={row}/></td>
             <td className="px-4 font-semibold tabular-nums whitespace-nowrap">
-              {row.score==null || ['processing','error'].includes(getStatusBucket(row)) ? <span aria-label="No score">&mdash;</span> :
+              {row.score==null || ['processing','error','unknown'].includes(getStatusBucket(row)) ? <span aria-label="No score">&mdash;</span> :
                 <span aria-label={row.score+' out of 100'}>{row.score}<small className="font-normal text-[var(--foreground-muted)]">/100</small></span>}
             </td>
             <td className="px-4 text-[var(--foreground-secondary)]" title={reason.fullReason}>{reason.shortReason}</td>

@@ -180,7 +180,7 @@ def report_view(data, *filters):
 
 
 def csv_rows(rows, fields=None):
-    fields = fields or ['domain','provider','verdict','total_emails','safe_count','risky_count','unsafe_count',
+    fields = fields or ['domain','provider','verdict','total_emails','safe_count','risky_count','unsafe_count','unknown_count',
               'processing_count','error_count','risk_percent','risky_rate','unsafe_rate','mx_status',
               'disposable_count','role_based_count','catch_all_count','stale','first_seen','last_verified']
     output = StringIO()

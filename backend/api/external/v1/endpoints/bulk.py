@@ -14,6 +14,8 @@ import uuid
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
+from utils.status_buckets import classify_email_bucket, email_bucket_case
+from sqlalchemy import func
 from sqlalchemy import select
 
 from models.database import get_db
@@ -172,6 +174,10 @@ async def external_get_job_status(
     if not job:
         raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job not found"})
 
+    bucket = email_bucket_case()
+    counts = dict((await db.execute(
+        select(bucket, func.count()).where(Email.job_id == job_id).group_by(bucket)
+    )).all())
     cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
 
     return {
@@ -183,9 +189,10 @@ async def external_get_job_status(
             "progress_percent": job_metrics.progress_percent(job.processed, job.total),
             "total": job.total,
             "processed": job.processed,
-            "verified": job.verified,
-            "invalid": job.invalid,
-            "risky": job.risky,
+            "verified": counts.get("safe", 0),
+            "invalid": counts.get("unsafe", 0),
+            "risky": counts.get("risky", 0),
+            "unknown": counts.get("unknown", 0),
             "estimated_time_remaining": job.estimated_time_remaining,
             "created_at": job.created_at.isoformat() if job.created_at else None,
             "completed_at": job.completed_at.isoformat() if job.completed_at else None,
@@ -226,15 +233,19 @@ async def external_export_job_results(
 
     from api.v1.endpoints.dashboard import _csv_export
 
-    fields = ["email","domain","status","score","disposable","role_based","catch_all","mx_found","smtp_valid","verified_at","syntax_valid","domain_exists","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code"]
-    statement = select(*(getattr(Email, key) for key in fields)).where(Email.job_id == job_id)
+    fields = ["email","domain","status","score","disposable","role_based","catch_all","mx_found","smtp_valid","verified_at","syntax_valid","domain_exists","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","provider"]
+    statement = select(Email).where(Email.job_id == job_id)
 
-    def serialize(e):
+    def serialize(row):
+        e = row[0]
+        verdict = classify_email_bucket(e.status, e.disposable, e.role_based, e.catch_all)
         return {
             "email": e.email,
             "domain": e.domain,
+            "result": verdict,
+            "provider": (e.smtp_diagnostics or {}).get("provider", ""),
             "status": e.status.value if e.status else "",
-            "score": e.score,
+            "score": None if verdict == "unknown" else e.score,
             "disposable": e.disposable,
             "role_based": e.role_based,
             "catch_all": e.catch_all,

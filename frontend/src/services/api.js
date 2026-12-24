@@ -133,7 +133,7 @@ import { getStatusBucket } from '@/utils/statusBucket';
 
 const normalizeStatus = (email) => {
   // Use the same bucket logic as backend's bucket_case()
-  // Backend: disposable -> unsafe; safe + (role_based|catch_all) -> risky
+  // Backend: disposable -> unsafe; safe + catch_all -> risky
   return getStatusBucket({
     status: email.status,
     disposable: email.disposable,

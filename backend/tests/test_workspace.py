@@ -24,7 +24,7 @@ def test_dashboard_requires_session():
 
 @pytest.mark.skipif(os.getenv("TEST_TENANTS") != "1", reason="Requires disposable migrated MySQL")
 @pytest.mark.asyncio
-async def test_isolated_workspaces():
+async def test_isolated_workspaces(monkeypatch):
     suffix = uuid4().hex[:10]
     account = {"email": "owner@example.org", "password": "test-only-password"}
     member = dict(account, email="member@example.org")
@@ -90,3 +90,25 @@ async def test_isolated_workspaces():
         await call("POST", "auth/logout", a, 204)
         await call("GET", "auth/me", a, 401)
     await api_engine.dispose()
+
+    # Persist real decisions in the isolated tenant without contacting an MX.
+    from unittest.mock import AsyncMock
+    from services import email_service as service
+    from validators.smtp_validator import SmtpOutcome, SmtpResult
+
+    mx = "tenant.mail.protection.outlook.com"
+    monkeypatch.setattr(service, "is_disposable", lambda _: False)
+    for name, value in (("async_check_domain_exists", True), ("async_get_mx_records", [mx]),
+                        ("async_get_spf_record", None), ("async_get_dmarc_record", None)):
+        monkeypatch.setattr(service, name, AsyncMock(return_value=value))
+    with organization_scope(a["organization_id"]):
+        for outcome, expected in [(SmtpOutcome.UNKNOWN, "unknown"), (SmtpOutcome.VALID, "safe")]:
+            trace = {"provider": "Microsoft 365", "version": 2, "replies": [{"stage": "target", "code": 250}]}
+            smtp = SmtpResult(outcome, 250, "", False, False, trace)
+            monkeypatch.setattr(service, "async_verify_smtp", AsyncMock(return_value=smtp))
+            result = await service.verify_email("it@example.org", force_fresh=True)
+            assert result.result == expected
+            with SyncSessionLocal() as db:
+                row = db.execute(select(Email.verdict, Email.score, Email.smtp_diagnostics)
+                                 .where(Email.email == "it@example.org")).one()
+                assert row == (expected, None if expected == "unknown" else 100, trace)

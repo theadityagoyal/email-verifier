@@ -104,6 +104,8 @@ async def external_verify_email(
                 "email": result.email,
                 "domain": result.domain,
                 "status": result.status.value,
+                "result": result.result,
+                "smtp_diagnostics": result.smtp_diagnostics,
                 "score": result.score,
                 "syntax_valid": result.syntax_valid,
                 "domain_exists": result.domain_exists,

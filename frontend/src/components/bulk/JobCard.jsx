@@ -47,8 +47,8 @@ export default function JobCard({job,onTrack,expanded,onToggleExpand,onRetry,onD
         <BulkStatusBadge status={job.status}/>
       </button>
       {onTrack && <button type="button" onClick={()=>onTrack(job.job_id)} className="text-sm font-semibold text-[var(--primary)] hover:underline">{active?"Track live":"Results"}</button>}
-      <dl className="grid grid-cols-4 w-full sm:w-auto sm:min-w-72 gap-2 text-center">
-        {[[s.total,'Unique',''],[s.safe,'Safe','text-emerald-700 dark:text-emerald-400'],[s.risky,'Risky','text-amber-700 dark:text-amber-400'],[s.unsafe,'Unsafe','text-red-600 dark:text-red-400']].map(([n,label,color])=>
+      <dl className="grid grid-cols-5 w-full sm:w-auto sm:min-w-80 gap-2 text-center">
+        {[[s.total,'Unique',''],[s.safe,'Safe','text-emerald-700 dark:text-emerald-400'],[s.risky,'Risky','text-amber-700 dark:text-amber-400'],[s.unknown,'Unknown','text-slate-500'],[s.unsafe,'Unsafe','text-red-600 dark:text-red-400']].map(([n,label,color])=>
           <div key={label}><dt className="text-xs text-[var(--foreground-muted)]">{label}</dt>
             <dd className={'font-semibold tabular-nums '+color}>{n.toLocaleString()}</dd></div>)}
       </dl>

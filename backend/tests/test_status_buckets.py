@@ -9,12 +9,12 @@ from utils.status_buckets import classify_email_bucket, email_bucket_case
 def test_python_and_sql_bucket_rules_match():
     cases = [
         (EmailStatus.verified, False, False, False, "safe"),
-        (EmailStatus.deliverable, False, True, False, "risky"),
+        (EmailStatus.deliverable, False, True, False, "safe"),
         (EmailStatus.trusted, False, False, True, "risky"),
         (EmailStatus.probably_valid, True, False, False, "unsafe"),
         (EmailStatus.risky, False, False, False, "risky"),
         (EmailStatus.unconfirmed, False, False, False, "risky"),
-        (EmailStatus.uncertain, False, False, False, "risky"),
+        (EmailStatus.uncertain, False, False, False, "unknown"),
         (EmailStatus.invalid, False, False, False, "unsafe"),
         (EmailStatus.undeliverable, False, False, False, "unsafe"),
         (EmailStatus.processing, False, False, False, "processing"),

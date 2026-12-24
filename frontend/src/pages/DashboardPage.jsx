@@ -1,7 +1,7 @@
 ﻿import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUpRight, Mail, ShieldCheck, AlertTriangle, ShieldX, Upload, Search } from 'lucide-react'
+import { ArrowUpRight, HelpCircle, Mail, ShieldCheck, AlertTriangle, ShieldX, Upload, Search } from 'lucide-react'
 import { getOverview, getActivity } from '@/services/api'
 import StackedBarChart from '@/components/charts/StackedBarChart'
 import { shares, totalOf } from '@/components/pages/EmailInsights'
@@ -10,6 +10,7 @@ const metrics = [
   ['total', 'All addresses', Mail, 'text-[var(--primary)]'],
   ['safe', 'Safe', ShieldCheck, 'text-emerald-600 dark:text-emerald-400'],
   ['risky', 'Risky', AlertTriangle, 'text-amber-700 dark:text-amber-400'],
+  ['unknown', 'Unknown', HelpCircle, 'text-slate-500'],
   ['unsafe', 'Unsafe', ShieldX, 'text-red-600 dark:text-red-400'],
 ]
 const flags = [
@@ -67,7 +68,7 @@ export default function DashboardPage() {
         <span className="inline-flex items-center gap-1 text-sm font-semibold text-[var(--primary)]">Track live <ArrowUpRight size={16}/></span>
       </Link>}
 
-      <section aria-label="Email results" className="grid stats-grid gap-4">
+      <section aria-label="Email results" className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         {metrics.map(([key, label, Icon, color]) => {
           const value = key === 'total' ? data?.total : buckets?.[key]
           return <Link key={key} to={key === 'total' ? '/emails' : '/emails?status=' + key} className="card space-y-2 max-sm:!p-3 hover:border-[var(--primary)]">
@@ -76,7 +77,7 @@ export default function DashboardPage() {
             </div>
             <p className="text-2xl sm:text-3xl font-bold tabular-nums">{summary.isLoading ? <span className="block h-8 rounded bg-[var(--muted)] animate-pulse" aria-label="Loading"/> : value?.toLocaleString() ?? '-'}</p>
             {data && <p className="text-xs text-[var(--foreground-muted)]">
-              {key === 'total' ? classified.toLocaleString() + ' classified' : classified ? rates[key].toFixed(1) + '% of classified' : 'No classified addresses'}
+              {key === 'unknown' ? 'Inconclusive checks' : key === 'total' ? classified.toLocaleString() + ' classified' : classified ? rates[key].toFixed(1) + '% of classified' : 'No classified addresses'}
             </p>}
           </Link>
         })}

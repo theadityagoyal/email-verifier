@@ -70,14 +70,14 @@ _EMAIL_UPSERT_SQL = text("""
         (organization_id, email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
          disposable, role_based, catch_all, score, job_id, verified_at,
          dns_checked_at, smtp_checked_at, smtp_outcome, smtp_response_code,
-         sub_status, confidence, reason_code,
+         smtp_diagnostics, sub_status, confidence, reason_code,
          spf_valid, dmarc_valid, verification_error,
          created_at, updated_at)
     VALUES
         (:organization_id, :email, :domain, :status, :syntax_valid, :domain_exists, :mx_found, :smtp_valid,
          :disposable, :role_based, :catch_all, :score, :job_id, :verified_at,
          :dns_checked_at, :smtp_checked_at, :smtp_outcome, :smtp_response_code,
-         :sub_status, :confidence, :reason_code,
+         :smtp_diagnostics, :sub_status, :confidence, :reason_code,
          :spf_valid, :dmarc_valid, NULL,
          :now, :now)
     ON DUPLICATE KEY UPDATE
@@ -97,6 +97,7 @@ _EMAIL_UPSERT_SQL = text("""
         smtp_checked_at = COALESCE(VALUES(smtp_checked_at), smtp_checked_at),
         smtp_outcome = VALUES(smtp_outcome),
         smtp_response_code = VALUES(smtp_response_code),
+        smtp_diagnostics = VALUES(smtp_diagnostics),
         sub_status = VALUES(sub_status),
         confidence = VALUES(confidence),
         reason_code = VALUES(reason_code),
@@ -127,6 +128,7 @@ def _email_params(result: EmailVerifyResponse, job_id: Optional[str], now: datet
         "smtp_checked_at": result.smtp_checked_at.replace(tzinfo=None) if result.smtp_checked_at else None,
         "smtp_outcome": result.smtp_outcome,
         "smtp_response_code": result.smtp_response_code,
+        "smtp_diagnostics": json.dumps(result.smtp_diagnostics) if result.smtp_diagnostics else None,
         "sub_status": result.sub_status,
         "confidence": result.confidence,
         "reason_code": result.reason_code,
@@ -178,7 +180,7 @@ _EMAIL_ERROR_TERMINAL_SQL = text("""
     VALUES
         (:organization_id, :email, :domain, :status, :syntax_valid, NULL, NULL, NULL,
          NULL, NULL, NULL, NULL, :job_id, NULL, NULL, NULL, NULL, NULL,
-         NULL, NULL, NULL, NULL, :verification_error, :now, :now)
+         NULL, NULL, NULL, NULL, NULL, :verification_error, :now, :now)
     ON DUPLICATE KEY UPDATE
         status = VALUES(status),
         syntax_valid = COALESCE(VALUES(syntax_valid), syntax_valid),

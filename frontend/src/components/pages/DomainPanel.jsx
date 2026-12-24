@@ -71,7 +71,7 @@ export default function DomainPanel({jobId,row,close}){
       </div>
       <section>
         <h3 className="font-semibold">Email quality</h3>
-        {['safe','risky','unsafe','processing','error'].map(key=>{
+        {['safe','risky','unsafe','unknown','processing','error'].map(key=>{
           const count=row[key+'_count']
           const share=row.classified && ['safe','risky','unsafe'].includes(key)?rate(100*count/row.classified):null
           return count>0 && <Link className="flex justify-between border-b py-2 hover:underline capitalize" key={key} to={url+'&status='+key}>

@@ -30,6 +30,7 @@ def get_status_mapping():
         # ---- Email status → bucket mapping (matches dashboard.py bucket_case) ----
         "emailStatusBuckets": {
             "safeStatuses": [s.value for s in SAFE_STATUSES],
+            "unknownStatuses": ["uncertain"],
             "riskyStatuses": [s.value for s in RISKY_STATUSES],
             "unsafeStatuses": [s.value for s in UNSAFE_STATUSES],
             "processingStatus": "processing",
@@ -49,16 +50,17 @@ def get_status_mapping():
                     "priority": 1,
                 },
                 {
-                    "condition": "safe_status_and_role_or_catchall",
+                    "condition": "safe_status_and_catchall",
                     "bucket": "risky",
                     "priority": 2,
                 },
                 {"condition": "safe_status", "bucket": "safe", "priority": 3},
-                {"condition": "risky_status", "bucket": "risky", "priority": 4},
-                {"condition": "unsafe_status", "bucket": "unsafe", "priority": 5},
-                {"condition": "processing", "bucket": "processing", "priority": 6},
-                {"condition": "error_status", "bucket": "error", "priority": 7},
-                {"condition": "default", "bucket": "unsafe", "priority": 8},
+                {"condition": "unknown_status", "bucket": "unknown", "priority": 4},
+                {"condition": "risky_status", "bucket": "risky", "priority": 5},
+                {"condition": "unsafe_status", "bucket": "unsafe", "priority": 6},
+                {"condition": "processing", "bucket": "processing", "priority": 7},
+                {"condition": "error_status", "bucket": "error", "priority": 8},
+                {"condition": "default", "bucket": "unsafe", "priority": 9},
             ],
         },
         # ---- Domain verdict thresholds (matches dashboard.py _verdict) ----

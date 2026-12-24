@@ -8,14 +8,14 @@ from api.v1.endpoints.dashboard import _summarize_emails, _email_query, email_ro
 def test_grouped_counts_keep_unclassified_separate():
     metrics = _summarize_emails([
         ("safe", "MAILBOX_CONFIRMED", 8),
-        ("risky", "SMTP_TIMEOUT", 2),
-        ("risky", "SMTP_BLOCKED", 3),
+        ("unknown", "SMTP_TIMEOUT", 2),
+        ("unknown", "SMTP_BLOCKED", 3),
         ("unsafe", None, 4),
         ("error", "SMTP_TIMEOUT", 1),
         ("processing", None, 2),
     ])
-    assert metrics["counts"] == dict(safe=8, risky=5, unsafe=4, error=1, processing=2)
-    assert metrics["reasons"]["risky"] == {"temp_failure": 5}
+    assert metrics["counts"] == dict(safe=8, risky=0, unknown=5, unsafe=4, error=1, processing=2)
+    assert metrics["reasons"]["unknown"] == {"temp_failure": 5}
     assert not metrics["reasons"]["error"]
 
 

@@ -19,6 +19,7 @@ export const SUB_STATUS_LABELS = Object.freeze({
   smtp_blocked: { label: 'Check blocked', color: 'warning', summary: 'The server blocked the check. Mailbox availability is unknown.' },
   smtp_rate_limited: { label: 'Rate Limited', color: 'warning', summary: 'Too many connection attempts — server temporarily unavailable.' },
   smtp_temp_failure: { label: 'Temporary Failure', color: 'warning', summary: 'Server returned a temporary error — may succeed if retried.' },
+  smtp_inconclusive: { label: 'Verification inconclusive', color: 'warning', summary: 'The server did not provide enough evidence to confirm or reject the mailbox.' },
   unknown_error: { label: 'Unknown Error', color: 'error', summary: 'An unexpected error occurred during verification.' },
   // Task 1: EVASION_SUSPECTED — server accepts realistic fakes but rejects obvious ones
   mailbox_accepted_unverified: { label: 'Mailbox unconfirmed', color: 'warning', summary: 'The server response did not establish whether this mailbox exists.' },

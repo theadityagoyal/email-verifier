@@ -1,4 +1,4 @@
-from sqlalchemy import and_, case, or_
+from sqlalchemy import and_, case
 
 from models.models import Email, EmailStatus
 
@@ -12,7 +12,6 @@ SAFE_STATUSES = [
 RISKY_STATUSES = [
     EmailStatus.risky,
     EmailStatus.unconfirmed,
-    EmailStatus.uncertain,
 ]
 UNSAFE_STATUSES = [EmailStatus.invalid, EmailStatus.undeliverable]
 SAFE_STATUS_VALUES = frozenset(status.value for status in SAFE_STATUSES)
@@ -28,14 +27,12 @@ def email_bucket_case(email_model=Email):
         (
             and_(
                 email_model.status.in_(SAFE_STATUSES),
-                or_(
-                    email_model.role_based.is_(True),
-                    email_model.catch_all.is_(True),
-                ),
+                email_model.catch_all.is_(True),
             ),
             "risky",
         ),
         (email_model.status.in_(SAFE_STATUSES), "safe"),
+        (email_model.status == EmailStatus.uncertain, "unknown"),
         (email_model.status.in_(RISKY_STATUSES), "risky"),
         (email_model.status.in_(UNSAFE_STATUSES), "unsafe"),
         else_="unsafe",
@@ -52,9 +49,9 @@ def classify_email_bucket(status, disposable=False, role_based=False, catch_all=
         return "error"
     if disposable is True:
         return "unsafe"
-    if status_value in SAFE_STATUS_VALUES and (
-        role_based is True or catch_all is True
-    ):
+    if status_value == EmailStatus.uncertain.value:
+        return "unknown"
+    if status_value in SAFE_STATUS_VALUES and catch_all is True:
         return "risky"
     if status_value in SAFE_STATUS_VALUES:
         return "safe"

@@ -9,6 +9,7 @@ export function hitRate(reused,processed){
 
 export function calculateJobStats(job){
   const safe=count(job.safe ?? job.verified)
+  const unknown=count(job.unknown)
   const risky=count(job.risky)
   const unsafe=count(job.unsafe ?? job.invalid)
   const processed=count(job.processed)
@@ -19,8 +20,8 @@ export function calculateJobStats(job){
   const tracked=processed>0 && reused<=classified && classified<=processed &&
     reused+count(job.newly_verified)>=classified && reused+count(job.newly_verified)<=processed &&
     (reused>0 || job.newly_verified>0)
-  return {safe,risky,unsafe,total,processed,classified,reused,duplicates,tracked,
-    unclassified:Math.max(0,processed-classified),remaining:Math.max(0,total-processed),
+  return {safe,risky,unsafe,unknown,total,processed,classified,reused,duplicates,tracked,
+    unclassified:Math.max(0,processed-classified-unknown),remaining:Math.max(0,total-processed),
     progress:total?Math.min(100,Math.floor(processed*100/total)):0,
     rate:tracked?hitRate(reused,processed):null}
 }

@@ -82,6 +82,7 @@ class Email(Owned, Base):
 
     # ── Phase 1: SMTP outcome enum ──
     smtp_outcome = Column(String(30), nullable=True)       # VALID, INVALID, CATCH_ALL, GREYLISTED, ...
+    smtp_diagnostics = Column(JSON, nullable=True)
     smtp_response_code = Column(Integer, nullable=True)    # raw 3-digit SMTP code
 
     # ── Phase 2: Status/confidence split + reason codes ──
@@ -102,8 +103,9 @@ class Email(Owned, Base):
  WHEN status = 'error' THEN 'error'
  WHEN disposable IS TRUE THEN 'unsafe'
  WHEN status IN ('verified','deliverable','trusted','probably_valid') THEN
-   CASE WHEN role_based IS TRUE OR catch_all IS TRUE THEN 'risky' ELSE 'safe' END
- WHEN status IN ('risky','unconfirmed','uncertain') THEN 'risky'
+   CASE WHEN catch_all IS TRUE THEN 'risky' ELSE 'safe' END
+ WHEN status = 'uncertain' THEN 'unknown'
+ WHEN status IN ('risky','unconfirmed') THEN 'risky'
  ELSE 'unsafe' END""", persisted=False)))
 
     __table_args__ = (

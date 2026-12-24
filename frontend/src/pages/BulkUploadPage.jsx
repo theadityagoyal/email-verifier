@@ -303,7 +303,7 @@ export default function BulkUploadPage() {
       pollFailuresRef.current[jobId] = 0;
       setPolling(prev => ({ ...prev, [jobId]: true }));
       // Optimistically update job status to 'processing' so UI updates immediately
-      setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, status: 'processing', progress_percent: 0, processed:0, verified:0, risky:0, invalid:0, reused_results:0, newly_verified:0, dns_checks_saved:0, smtp_checks_saved:0, started_at:null, completed_at:null, estimated_time_remaining:null, cancel_requested: false, error_message: null } : job));
+      setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, status: 'processing', progress_percent: 0, processed:0, verified:0, risky:0, unknown:0, invalid:0, reused_results:0, newly_verified:0, dns_checks_saved:0, smtp_checks_saved:0, started_at:null, completed_at:null, estimated_time_remaining:null, cancel_requested: false, error_message: null } : job));
     } catch (err) {
       reportError('BulkUploadPage.retryJob', err, { jobId });
       toast.error(err.message || 'Failed to retry job');

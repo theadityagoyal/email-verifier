@@ -31,7 +31,7 @@ MAX_FILE_SIZE_MB = 50
 
 
 
-VALID_EXPORT_FILTERS = {"all", "safe", "risky", "unsafe"}
+VALID_EXPORT_FILTERS = {"all", "safe", "risky", "unsafe", "unknown"}
 
 
 async def _apply_live_job_bucket_counts(db: AsyncSession, responses: list[JobStatusResponse]) -> None:
@@ -50,7 +50,7 @@ async def _apply_live_job_bucket_counts(db: AsyncSession, responses: list[JobSta
     ).all()
 
     counts = {
-        job_id: {"safe": 0, "risky": 0, "unsafe": 0}
+        job_id: {"safe": 0, "risky": 0, "unsafe": 0, "unknown": 0}
         for job_id in job_ids
     }
     for job_id, bucket, count in rows:
@@ -59,6 +59,7 @@ async def _apply_live_job_bucket_counts(db: AsyncSession, responses: list[JobSta
 
     for response in responses:
         response.verified = counts[response.job_id]["safe"]
+        response.unknown = counts[response.job_id]["unknown"]
         response.risky = counts[response.job_id]["risky"]
         response.invalid = counts[response.job_id]["unsafe"]
 
@@ -546,7 +547,7 @@ def _source_columns(header, sample):
         values = [(str(row[a]).strip(), str(row[b]).strip().lower()) for row in sample if b < len(row)]
         if not values or not all(
             (not score and not status) or
-            (status in {"safe","unsafe","risky"} and (not score or
+            (status in {"safe","unsafe","risky","unknown"} and (not score or
              (score.isdecimal() and len(score) <= 3 and int(score) <= 100)))
             for score, status in values
         ):
@@ -657,8 +658,8 @@ async def export_job_results(
     def collect(records):
         for row in records:
             bucket = _email_export_bucket(row)
-            if bucket in {"safe", "risky", "unsafe"}:
-                results[row.email.strip().lower()] = (row.score, bucket)
+            if bucket in {"safe", "risky", "unsafe", "unknown"}:
+                results[row.email.strip().lower()] = (None if bucket == "unknown" else row.score, bucket)
 
     collect(await db.execute(fields.where(Email.job_id == job_id)))
     missing_file = sheet is None

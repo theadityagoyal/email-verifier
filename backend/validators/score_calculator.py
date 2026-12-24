@@ -55,22 +55,6 @@ TRUSTED_DOMAINS = frozenset({
     "usa.com", "dr.com", "myself.com",
 })
 
-# Minimum score guaranteed for a trusted domain that passed syntax and isn't
-# disposable — keeps it at least 55 (so it falls in the "uncertain" or better bucket) even with harsh
-# username penalties. Changed from 60 to 55 in Phase 5: trusted domains now
-# go through real SMTP, so the score reflects the actual SMTP result.
-# Ambiguous outcomes (timeout/greylist/blocked) use base_score=90 (not 80),
-# so even with max penalty (-30): 90 + 10 - 30 = 70 (still above floor).
-# Only real INVALID (550 mailbox not found) uses the penalized path (base=80).
-TRUSTED_DOMAIN_SCORE_FLOOR = 55
-
-# ── HIGH RISK SMTP PROVIDERS ──────────────────────────────────────────────────
-# Chinese webmail providers (Sina/Weibo/Tencent/NetEase family) that are known
-# to sometimes give false-positive SMTP 250 confirmations on realistic-looking
-# fake addresses while rejecting obvious random probes. This is the
-# "evasion_suspected" pattern. For these providers, we cap the base score at 75
-# (instead of 100) even when SMTP returns VALID, because we cannot fully trust
-# the confirmation. See weibo.com false-positive case.
 HIGH_RISK_SMTP_PROVIDERS = frozenset({
     "weibo.com", "sina.com", "sina.cn", "qq.com", "163.com", "126.com",
     "sohu.com", "foxmail.com", "yeah.net", "vip.163.com", "vip.126.com",
@@ -144,7 +128,7 @@ def analyze_username_quality(username: str) -> dict:
             "score": 0-100,
             "penalty": 0-30,
             "flags": [...],
-            "verdict": "clean" | "suspicious" | "likely_fake" | "random"
+            "verdict": "clean" | "pattern_detected"
         }
     """
     flags = []
@@ -200,15 +184,8 @@ def analyze_username_quality(username: str) -> dict:
     # Username score (sirf reference ke liye, UI mein dikhayenge)
     username_score = max(0, 100 - penalty * 3)
 
-    # Verdict
-    if penalty == 0:
-        verdict = "clean"
-    elif penalty <= 10:
-        verdict = "suspicious"
-    elif penalty <= 20:
-        verdict = "likely_fake"
-    else:
-        verdict = "random"
+    # These flags describe patterns only. They cannot establish authenticity.
+    verdict = "pattern_detected" if flags else "clean"
 
     return {
         "score": username_score,
@@ -233,58 +210,26 @@ def calculate_score(
     smtp_outcome: str | None = None,
     role_based: bool = False,
     probe_mismatch: bool = False,       # Task 1: EVASION_SUSPECTED detection
-) -> tuple[int, dict]:
+) -> tuple[int | None, dict]:
     """Score evidence conservatively. A domain reputation bonus cannot confirm a mailbox."""
     # Username quality pehle analyze karo
     username_analysis = analyze_username_quality(username) if username else {
         "score": 100, "penalty": 0, "flags": [], "verdict": "clean"
     }
-    penalty = username_analysis["penalty"]
-
-    if role_based:
-        penalty = min(30, penalty + 10)
-
+    # Address type, naming patterns and outbound SPF/DMARC are independent flags.
     if disposable or not syntax_valid or not domain_exists or not mx_found:
         return 0, username_analysis
     if smtp_outcome == "invalid":
         return 10, username_analysis
-
-    is_trusted = domain.lower() in TRUSTED_DOMAINS
-    is_high_risk = domain.lower() in HIGH_RISK_SMTP_PROVIDERS
     if probe_mismatch or smtp_outcome == "evasion_suspected":
-        return 55, username_analysis
+        return None, username_analysis
     if catch_all or smtp_outcome == "catch_all":
-        return max(46, 70 - penalty), username_analysis
+        return 70, username_analysis
+    if smtp_outcome == "mailbox_full":
+        return 55, username_analysis
     if smtp_ambiguous_trusted or not smtp_valid or smtp_outcome not in ("valid", None):
-        # Temporary failures and quota/policy replies are inconclusive.
-        return 55 if smtp_outcome == "mailbox_full" else 50, username_analysis
-
-    score_with_trusted = 100
-
-    # Step 2: SPF/DMARC minor signal (−4..+4), then clamp to 100
-    # Three-way logic: True=+2, False=−2, None/unknown=0
-    def _delta(v: bool | None) -> int:
-        if v is True:
-            return 2
-        if v is False:
-            return -2
-        return 0  # None = unknown, no impact
-
-    spf_dmarc_delta = _delta(spf_valid) + _delta(dmarc_valid)
-    score_with_spf_dmarc = min(100, score_with_trusted + spf_dmarc_delta)
-
-    # Step 3: username quality penalty (0..30), then clamp to 100 (should already be ≤100)
-    score_after_penalty = min(100, score_with_spf_dmarc - penalty)
-
-    # Step 4: floor clamp (trusted floor = 55, else 0) — but NOT if SMTP confirmed invalid
-    if is_trusted:
-        final_score = max(TRUSTED_DOMAIN_SCORE_FLOOR, score_after_penalty)
-    else:
-        final_score = max(0, score_after_penalty)
-
-    if is_high_risk or role_based:
-        final_score = min(75, final_score)
-    return final_score, username_analysis
+        return None, username_analysis
+    return (75 if domain.lower() in HIGH_RISK_SMTP_PROVIDERS else 100), username_analysis
 
 
 def determine_status(
@@ -294,18 +239,20 @@ def determine_status(
     smtp_valid: bool,
     disposable: bool,
     catch_all: bool,
-    score: int,
+    score: int | None,
     domain: str = "",
 ) -> EmailStatus:
 
     if not syntax_valid or disposable or not domain_exists or not mx_found or score == 0:
         return EmailStatus.invalid
+    if score is None:
+        return EmailStatus.uncertain
     if score <= 45:
         return EmailStatus.undeliverable
     if not smtp_valid or catch_all:
         score = min(score, 75)
     if score <= 65:
-        return EmailStatus.uncertain
+        return EmailStatus.risky
     if score <= 75:
         return EmailStatus.unconfirmed
     if score <= 85:
@@ -353,7 +300,7 @@ def determine_sub_status(
     smtp_valid: bool,
     disposable: bool,
     catch_all: bool,
-    score: int,
+    score: int | None,
     domain: str = "",
     smtp_outcome: str | None = None,
     role_based: bool = False,
@@ -371,7 +318,6 @@ def determine_sub_status(
     Returns:
         Sub-status string for frontend display and programmatic use.
     """
-    is_trusted = domain.lower() in TRUSTED_DOMAINS
     is_high_risk = domain.lower() in HIGH_RISK_SMTP_PROVIDERS
 
     # 1. Syntax failure
@@ -398,55 +344,20 @@ def determine_sub_status(
         return "smtp_mailbox_full"
     if catch_all:
         return "catch_all_masked"
-    if role_based and smtp_outcome in (None, "valid"):
-        return "role_based_address"
 
-    # 6. SMTP outcome-based sub-statuses (Phase 1 enum)
-    # Trusted domains now go through real SMTP — ambiguous outcomes get their own sub-status
-    if smtp_outcome:
-        # Trusted domain with ambiguous (non-conclusive) outcome
-        if is_trusted and smtp_outcome in ("timeout", "greylisted", "temp_failure", "blocked", "unknown", "mailbox_full"):
-            return "smtp_ambiguous_trusted"
-
-        if smtp_outcome == "greylisted":
-            return "greylisted_unconfirmed"
-        if smtp_outcome == "rate_limited":
-            return "smtp_rate_limited"
-        if smtp_outcome == "temp_failure":
-            return "smtp_temp_failure"
-        if smtp_outcome == "timeout":
-            return "smtp_timeout"
-        if smtp_outcome == "blocked":
-            return "smtp_blocked"
-        if smtp_outcome == "catch_all":
-            return "catch_all_masked"
-        if smtp_outcome == "invalid":
-            return "smtp_rejected"
-        if smtp_outcome == "mailbox_full":
-            return "smtp_mailbox_full"
-        if smtp_outcome == "unknown":
-            # FIX: previously had no explicit branch here, so a non-trusted
-            # domain with an unrecognized/unclassified SMTP response fell
-            # through to the bottom fallback (`return "smtp_rejected"`),
-            # which overstates certainty — "rejected" implies the server
-            # confirmed the mailbox doesn't exist, when really we just
-            # couldn't classify what happened.
-            return "unknown_error"
-        if smtp_outcome == "valid":
-            # Task 1: EVASION_SUSPECTED — probe mismatch detected
-            if probe_mismatch:
-                return "mailbox_accepted_unverified"
-            # Task 2: High-risk provider with VALID outcome (capped at 75)
-            if is_high_risk:
-                return "mailbox_confirmed_high_risk_provider"
-            return "mailbox_confirmed"
-
-    # Fallback based on boolean flags (backward compat if smtp_outcome missing)
-    if catch_all:
-        return "catch_all_masked"
-    if smtp_valid:
+    if smtp_outcome == "valid" and is_high_risk:
+        return "mailbox_confirmed_high_risk_provider"
+    if smtp_valid and smtp_outcome in ("valid", None):
         return "mailbox_confirmed"
-    return "smtp_rejected"
+    return {
+        "greylisted": "greylisted_unconfirmed",
+        "rate_limited": "smtp_rate_limited",
+        "temp_failure": "smtp_temp_failure",
+        "timeout": "smtp_timeout",
+        "blocked": "smtp_blocked",
+        "catch_all": "catch_all_masked",
+    }.get(smtp_outcome, "smtp_inconclusive")
+
 
 
 def determine_confidence(
@@ -456,7 +367,7 @@ def determine_confidence(
     smtp_valid: bool,
     disposable: bool,
     catch_all: bool,
-    score: int,
+    score: int | None,
     domain: str = "",
     smtp_outcome: str | None = None,
     role_based: bool = False,
@@ -498,7 +409,7 @@ def determine_reason_code(
     smtp_valid: bool,
     disposable: bool,
     catch_all: bool,
-    score: int,
+    score: int | None,
     domain: str = "",
     smtp_outcome: str | None = None,
     role_based: bool = False,

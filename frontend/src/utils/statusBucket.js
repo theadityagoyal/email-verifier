@@ -21,19 +21,21 @@ import { sessionHeaders } from '../services/session.js'
 const EMBEDDED_DEFAULTS = {
   emailStatusBuckets: {
     safeStatuses: ["verified", "deliverable", "trusted", "probably_valid"],
-    riskyStatuses: ["risky", "unconfirmed", "uncertain"],
+    riskyStatuses: ["risky", "unconfirmed"],
+    unknownStatuses: ["uncertain"],
     unsafeStatuses: ["invalid", "undeliverable"],
     processingStatus: "processing",
     errorStatus: "error",
     bucketRules: [
       { condition: "disposable", bucket: "unsafe", priority: 1 },
-      { condition: "safe_status_and_role_or_catchall", bucket: "risky", priority: 2 },
+      { condition: "safe_status_and_catchall", bucket: "risky", priority: 2 },
       { condition: "safe_status", bucket: "safe", priority: 3 },
-      { condition: "risky_status", bucket: "risky", priority: 4 },
-      { condition: "unsafe_status", bucket: "unsafe", priority: 5 },
-      { condition: "processing", bucket: "processing", priority: 6 },
-      { condition: "error_status", bucket: "error", priority: 7 },
-      { condition: "default", bucket: "unsafe", priority: 8 },
+      { condition: "unknown_status", bucket: "unknown", priority: 4 },
+      { condition: "risky_status", bucket: "risky", priority: 5 },
+      { condition: "unsafe_status", bucket: "unsafe", priority: 6 },
+      { condition: "processing", bucket: "processing", priority: 7 },
+      { condition: "error_status", bucket: "error", priority: 8 },
+      { condition: "default", bucket: "unsafe", priority: 9 },
     ],
   },
   domainVerdictThresholds: {
@@ -123,8 +125,8 @@ export function getStatusBucket({ status, disposable, role_based, catch_all }) {
     return "unsafe";
   }
 
-  // 2. Safe status but role_based or catch_all -> reclassify as risky
-  if (safeStatuses.includes(statusLower) && (role_based === true || catch_all === true)) {
+  if (statusLower === "uncertain" || statusLower === "unknown") return "unknown";
+  if (safeStatuses.includes(statusLower) && catch_all === true) {
     return "risky";
   }
 

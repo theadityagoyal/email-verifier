@@ -18,8 +18,8 @@ from validators.syntax_validator import validate_syntax, is_role_based
     (True, True, False, "invalid", False, False, "undeliverable"),
     (True, True, None, "timeout", False, False, "uncertain"),
     (True, True, None, "blocked", False, False, "uncertain"),
-    (True, True, None, "mailbox_full", False, False, "uncertain"),
-    (True, True, True, "valid", True, False, "unconfirmed"),
+    (True, True, None, "mailbox_full", False, False, "risky"),
+    (True, True, True, "valid", True, False, "deliverable"),
     (True, True, True, "catch_all", False, True, "unconfirmed"),
     (True, True, True, "valid", False, False, "deliverable"),
 ])
@@ -27,7 +27,7 @@ def test_score_boundaries(domain, mx, valid, outcome, role, catch, expected):
     facts = (True, domain, mx, valid, False, catch)
     score, _ = calculate_score(*facts, domain="gmail.com", smtp_outcome=outcome,
                                spf_valid=True, dmarc_valid=True, role_based=role)
-    assert 0 <= score <= 100
+    assert (score is None) if expected == "uncertain" else 0 <= score <= 100
     assert determine_status(*facts, score).value == expected
 
 
