@@ -18,6 +18,7 @@ def test_controls_and_network_failures():
 
 
 def test_limits_and_timeout_adapt_per_provider(monkeypatch):
+    monkeypatch.setattr(policy.settings, "SMTP_CHECKS_PAUSED", False)
     monkeypatch.setattr(policy, "_budgets", {})
     clock = [0.]
     monkeypatch.setattr(policy, "monotonic", lambda: clock[0])
@@ -44,3 +45,63 @@ def test_limits_and_timeout_adapt_per_provider(monkeypatch):
     clock[0] += 1
     assert budget.acquire()
     budget.release(None, 6)
+
+
+def test_global_pause_never_connects(monkeypatch):
+    monkeypatch.setattr(policy.settings, "SMTP_CHECKS_PAUSED", True)
+    monkeypatch.setattr(smtp, "_smtp_check", lambda *args: pytest.fail("paused"))
+    result = smtp.verify_smtp("qa@example.org", ["mx.example.org"])
+    assert result.diagnostics["reason"] == "checks_paused"
+    assert not policy.needs_retry(result.outcome.value, result.diagnostics)
+
+
+def test_cooldown_window(monkeypatch):
+    monkeypatch.setattr(policy, "_budgets", {})
+    monkeypatch.setattr(policy.settings, "SMTP_CHECKS_PAUSED", False)
+    clock = [0.]
+    monkeypatch.setattr(policy, "monotonic", lambda: clock[0])
+    b = policy.budget_for("tenant.mail.protection.outlook.com")
+    b.observe_block("policy")
+    clock[0] += 62
+    for _ in range(2):
+        b.observe_block("policy")
+    assert not b.pause_seconds()
+    b.observe_block("policy")
+    assert not b.acquire()
+    assert "tenant" not in str(policy.provider_health())
+    assert policy.provider_health()[0]["provider"] == "Microsoft 365"
+    assert not policy.budget_for("smtp.google.com").pause_seconds()
+    clock[0] += policy.settings.SMTP_POLICY_COOLDOWN + 1
+    assert b.acquire()
+    b.release(None, 6)
+
+
+def test_private_mx_is_not_contacted(monkeypatch):
+    monkeypatch.setattr(smtp.socket, "getaddrinfo", lambda *a, **kw: [
+        (None, None, None, None, (ip, 25)) for ip in ("127.0.0.1", "10.0.0.1", "::1", "169.254.169.254")])
+    monkeypatch.setattr(smtp, "_session", lambda *args: pytest.fail("private destination"))
+    result = smtp._smtp_check("qa@example.org", "mx.example.org", 3)
+    assert result.diagnostics["reason"] == "non_public_mx"
+    assert not policy.needs_retry(result.outcome.value, result.diagnostics)
+
+
+def test_identity_dns(monkeypatch):
+    from types import SimpleNamespace
+    from services.smtp_health import inspect_identity
+    monkeypatch.setattr(policy.settings, "SMTP_HELO_DOMAIN", "smtp.example.org")
+    monkeypatch.setattr(policy.settings, "SMTP_SENDER_EMAIL", "qa@example.org")
+    records = {"A": ["8.8.8.8"], "PTR": ["smtp.example.org."],
+               "TXT": [SimpleNamespace(strings=[b"v=spf1 ", b"-all"])]}
+    def resolve(name, kind):
+        return records[kind]
+    assert inspect_identity(resolve) == {"forward": "public", "reverse": "matched", "sender_spf": "one record"}
+    records["PTR"] = ["other.example.org."]
+    records["TXT"] *= 2
+    assert inspect_identity(resolve)["reverse"] == "mismatch"
+    assert inspect_identity(resolve)["sender_spf"] == "multiple"
+
+
+def test_mx_only_pins_public_addresses(monkeypatch):
+    monkeypatch.setattr(smtp.socket, "getaddrinfo", lambda *a, **kw: [
+        (None, None, None, None, (ip, 25)) for ip in ("::1", "8.8.8.8", "10.0.0.1", "1.1.1.1")])
+    assert smtp._public_mx("mx.example.org") == ["8.8.8.8", "1.1.1.1"]

@@ -12,6 +12,14 @@ Expand a completed address as a workspace admin and select Delivered, Hard bounc
 
 Delivery by provider uses workspace reports recorded in the past 30 days. Agreement counts Safe with Delivered and Unsafe with Hard bounce, divided by reports with these two verdicts and these two delivery outcomes. It excludes soft bounces and ambiguous verdicts. This is a selected sample. A bounce can also reflect a sender policy. A previous delivery never upgrades a catch-all to Safe. History informs sending guidance separately from the SMTP score.
 
+### SMTP incident controls
+
+Fresh SMTP checks default to paused (SMTP_CHECKS_PAUSED=true). The service continues DNS and syntax checks. Fresh mailbox results during a pause are Unknown and can replace earlier results for the same address. Avoid bulk rechecks during an incident. When paused the retry worker stays stopped. Existing cached verdicts may still appear. Only resume after verifying sender authorization, resolving abuse concerns and checking the official reputation listing. Set SMTP_CHECKS_PAUSED=false in the backend environment and recreate the backend to resume.
+
+Settings > SMTP health shows DNS checks and policy signals observed since process startup. This page does not query a public blocklist. Forward and reverse checks compare the configured HELO name with its own A and PTR records. Confirm the actual egress IP separately. A single SPF record does not prove sender authorization.
+
+An explicit Spamhaus or IP reputation reply pauses the affected provider immediately. Three policy blocks within a minute also pause its checks. The default cooldown is 1800 seconds (SMTP_POLICY_COOLDOWN). Automatic cooldowns are process-local and expire on restart. Unknown MX hosts share bounded groups. Local pauses do not generate a new retry. Only public MX destinations are eligible for connections. Reports use fixed diagnostic categories without raw SMTP text.
+
 ### SMTP scheduling
 
 The single backend process shares provider limits across list jobs, direct checks and background retries. Defaults allow four concurrent sessions and four starts per second per known provider. Unrecognized MX hosts share 64 bounded groups. Configure SMTP_PROVIDER_CONCURRENCY, SMTP_PROVIDER_STARTS_PER_SECOND and SMTP_PROVIDER_WAIT (10 seconds by default). Saturation defers the check. Timeouts start at SMTP_TIMEOUT and adapt to observed provider latency between SMTP_TIMEOUT_TRUSTED and SMTP_ADAPTIVE_MAX_TIMEOUT (12 seconds by default). Measurements reset on restart.

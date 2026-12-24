@@ -78,6 +78,12 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(report({status:'unconfirmed',score:70,catch_all:true,smtp_valid:null,sub_status:'catch_all_masked'}),/both test addresses/)
     assert.match(report({delivery_history:{latest:'hard_bounce'}}),/Pause sending/)
     assert.match(report({catch_all:true,delivery_history:{latest:'delivered'}}),/Previously delivered/)
+    for(const [trace,expected] of [
+      [{reason:'checks_paused'}, /Mailbox checks paused/],
+      [{reason:'provider_paused'}, /Provider checks paused/],
+      [{policy_detail:'spamhaus'}, /Server IP blocked by Spamhaus/]
+    ]) assert.match(report({status:'uncertain',score:null,sub_status:'smtp_blocked',smtp_valid:null,
+      smtp_diagnostics:{provider:'Microsoft 365',replies:[],...trace}}),expected)
     const gateway = report({status:'uncertain',score:null,sub_status:'smtp_gateway_accepted',smtp_valid:null,
       smtp_diagnostics:{gateway:true,provider:'Amazon SES',replies:[{stage:'target',code:250}]}})
     assert.match(gateway,/Gateway accepted recipient/)

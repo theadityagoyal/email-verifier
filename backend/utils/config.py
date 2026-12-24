@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     RESET_SMTP_PASSWORD: str = ""
 
     # SMTP
+    # Fail closed until the operator has verified outbound identity and reputation.
+    SMTP_CHECKS_PAUSED: bool = True
+    SMTP_POLICY_COOLDOWN: int = Field(1800, ge=60, le=86400)
     SMTP_TIMEOUT: int = 6
     SMTP_TIMEOUT_TRUSTED: int = 2
     SMTP_RETRIES: int = Field(0, ge=0)

@@ -50,7 +50,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import AsyncSessionLocal
 from models.models import SmtpRetryQueue, Email
-from validators.smtp_policy import needs_retry
+from validators.smtp_policy import needs_retry, budget_for
 from validators.smtp_providers import mx_route
 from validators.smtp_validator import async_verify_smtp, SmtpOutcome, SmtpResult
 from validators.dns_validator import async_get_spf_record, async_get_dmarc_record
@@ -385,6 +385,14 @@ async def _retry_one(queue_entry) -> None:
         if settings.RESULT_REUSE_ENABLED or settings.SMTP_RETRY_ENABLED:
             lock_entry = await email_lock_manager.acquire(email)
 
+        # A local pause is not a failed remote attempt. Keep the queue entry pending.
+        pause = budget_for(mx_host).pause_seconds()
+        if settings.SMTP_CHECKS_PAUSED or pause:
+            async with AsyncSessionLocal() as db:
+                await _update_queue_entry(db, queue_entry.id, attempt,
+                    utc_now_naive() + timedelta(seconds=max(pause, 60)), "pending")
+            return
+
         # Try the stored MX host first, then fall back to the rest
         smtp_result: SmtpResult = await async_verify_smtp(
             email=email,
@@ -393,6 +401,13 @@ async def _retry_one(queue_entry) -> None:
 
         logger.debug("greylist_retry_smtp_result", email=email,
                      outcome=smtp_result.outcome.value, code=smtp_result.smtp_code)
+
+        if smtp_result.diagnostics.get("reason") in ("checks_paused", "provider_paused"):
+            delay = max(60, smtp_result.diagnostics.get("remaining_seconds", 0))
+            async with AsyncSessionLocal() as db:
+                await _update_queue_entry(db, queue_entry.id, attempt,
+                    utc_now_naive() + timedelta(seconds=delay), "pending")
+            return
 
         # Determine next action based on outcome
         if needs_retry(smtp_result.outcome.value, smtp_result.diagnostics):
@@ -615,7 +630,7 @@ async def _poll_loop() -> None:
 def start_retry_scheduler() -> None:
     """Start the background retry scheduler thread."""
     global _retry_scheduler_thread, _retry_scheduler_stop
-    if not settings.SMTP_RETRY_ENABLED:
+    if settings.SMTP_CHECKS_PAUSED or not settings.SMTP_RETRY_ENABLED:
         logger.info("greylist_retry_scheduler_disabled")
         return
 

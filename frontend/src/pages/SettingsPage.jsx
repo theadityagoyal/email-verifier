@@ -1,3 +1,4 @@
+import SmtpHealth from '@/components/SmtpHealth'
 import TeamMembers from '@/components/TeamMembers';
 import { motion } from 'framer-motion';
 import { Settings as SettingsIcon, User, Moon, KeyRound } from 'lucide-react';
@@ -55,6 +56,7 @@ export default function SettingsPage() {
       </div>
 
       {user.role === 'admin' && <>
+      <SmtpHealth />
       <TeamMembers />
       <div className="card space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">

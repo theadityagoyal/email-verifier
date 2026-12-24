@@ -197,3 +197,17 @@ async def disposable_list_refresh():
     """Manually trigger a refresh of the disposable domain list from upstream sources."""
     success = await asyncio.to_thread(refresh_disposable_list())
     return {"message": "refreshed", "success": success}
+
+
+@router.get("/smtp-health", dependencies=[Depends(require_admin)])
+async def smtp_health():
+    """Process-level signals only. No addresses, raw replies, IPs or tenant traffic."""
+    from services.smtp_health import identity_health
+    from validators.smtp_policy import provider_health
+    from utils.config import settings
+    return {
+        "paused": settings.SMTP_CHECKS_PAUSED,
+        "cooldown_seconds": settings.SMTP_POLICY_COOLDOWN,
+        "providers": provider_health(),
+        "identity": await asyncio.to_thread(identity_health),
+    }

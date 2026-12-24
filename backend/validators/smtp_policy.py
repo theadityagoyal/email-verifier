@@ -12,6 +12,8 @@ _NETWORK = {"timeout", "mx_resolution_failed", "connection_refused", "disconnect
 
 
 def needs_retry(outcome, trace):
+    if trace and trace.get("policy_detail"):
+        return False
     if outcome in _TRANSIENT:
         return True
     if outcome != "unknown" or not trace:
@@ -27,12 +29,18 @@ class ProviderBudget:
         self.active = 0
         self.starts = deque()
         self.estimate = None
+        self.blocks = deque(maxlen=3)
+        self.pause_until = 0.
+        self.last_block = None
+        self.block_count = 0
 
     def acquire(self):
         deadline = monotonic() + settings.SMTP_PROVIDER_WAIT
         with self.condition:
             while True:
                 now = monotonic()
+                if settings.SMTP_CHECKS_PAUSED or self.pause_until > now:
+                    return False
                 while self.starts and self.starts[0] <= now - 1:
                     self.starts.popleft()
                 limited = len(self.starts) >= settings.SMTP_PROVIDER_STARTS_PER_SECOND
@@ -44,6 +52,22 @@ class ProviderBudget:
                     return False
                 wait = deadline - now
                 self.condition.wait(min(wait, self.starts[0] + 1 - now) if limited else wait)
+
+    def pause_seconds(self):
+        with self.condition:
+            return max(0, int(self.pause_until - monotonic() + 0.999))
+
+    def observe_block(self, reason):
+        with self.condition:
+            now = monotonic()
+            self.block_count += 1
+            self.last_block = reason
+            self.blocks.append(now)
+            if reason in ("spamhaus", "ip_reputation") or (
+                    len(self.blocks) == 3 and now - self.blocks[0] <= 60):
+                self.pause_until = now + settings.SMTP_POLICY_COOLDOWN
+                self.blocks.clear()
+                self.condition.notify_all()
 
     def timeout(self, base):
         # Start with the configured network timeout. Only shorten after measurements.
@@ -77,3 +101,17 @@ def budget_for(mx):
         if key not in _budgets:
             _budgets[key] = ProviderBudget()
         return _budgets[key]
+
+
+def provider_health():
+    """Only aggregate policy signals. Never return customer routes or addresses."""
+    with _lock:
+        budgets = list(_budgets.items())
+    result = []
+    for name, budget in budgets:
+        with budget.condition:
+            if budget.block_count:
+                result.append(dict(provider=name if isinstance(name, str) else "Other MX group",
+                                   blocked=budget.block_count, reason=budget.last_block,
+                                   remaining_seconds=budget.pause_seconds()))
+    return result

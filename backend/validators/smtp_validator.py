@@ -1,5 +1,6 @@
 import smtplib
 import socket
+from ipaddress import ip_address
 import errno
 from contextlib import contextmanager
 from validators.syntax_validator import wire_domain
@@ -143,6 +144,30 @@ def _classify_outcome(
     return SmtpResult(outcome, target_code, target_text, False, False)
 
 
+def _policy_detail(text):
+    # Allowlisted categories only. Never persist raw provider text or URLs.
+    msg = text.casefold()
+    if "spamhaus" in msg:
+        return "spamhaus"
+    if any(k in msg for k in ("blocklist", "blacklist", "ip reputation", "ip listed", "ip address blocked")):
+        return "ip_reputation"
+    if "spf" in msg or "dmarc" in msg or "authentication" in msg:
+        return "sender_auth"
+    if "helo" in msg or "reverse dns" in msg or "ptr record" in msg:
+        return "server_identity"
+    return "policy"
+
+
+def _public_mx(mx_host):
+    # Pin the numeric address after checking it. Do not resolve the name a second time.
+    addresses = []
+    for info in socket.getaddrinfo(mx_host, 25, type=socket.SOCK_STREAM):
+        address = ip_address(info[4][0])
+        if address.is_global and not address.is_multicast and not address.is_reserved:
+            addresses.append(str(address))
+    return list(dict.fromkeys(addresses))
+
+
 def _smtp_check(email: str, mx_host: str, timeout: int) -> SmtpResult:
     started = monotonic()
     provider = detect_provider(mx_host)
@@ -154,6 +179,11 @@ def _smtp_check(email: str, mx_host: str, timeout: int) -> SmtpResult:
         reply = {"stage": stage, "code": code, "enhanced": enhanced_code(text)}
         if stage in ("target", "control_a", "control_b") and code != 250:
             reply["signal"] = recipient_failure(provider, code, text).value
+        if reply.get("signal") == "blocked" or (
+            stage not in ("target", "control_a", "control_b")
+            and transport_failure(provider, code, text) == SmtpOutcome.BLOCKED
+        ):
+            trace["policy_detail"] = _policy_detail(text)
         trace["replies"].append(reply)
 
     def execute(stage, command, *args):
@@ -164,7 +194,20 @@ def _smtp_check(email: str, mx_host: str, timeout: int) -> SmtpResult:
         return code, text
 
     try:
-        result = _session(email, mx_host, timeout, provider, execute)
+        trace["stage"] = "resolve"
+        targets = _public_mx(mx_host)
+        if not targets:
+            trace["reason"] = "non_public_mx"
+            result = SmtpResult(SmtpOutcome.BLOCKED, 0, "", False, False)
+        else:
+            # Preserve address-family fallback only before the first SMTP reply.
+            for index, target_ip in enumerate(targets):
+                try:
+                    result = _session(email, target_ip, timeout, provider, execute)
+                    break
+                except OSError:
+                    if trace["replies"] or trace["stage"] != "connect" or index + 1 == len(targets):
+                        raise
     except (OSError, smtplib.SMTPException) as exc:
         reason = _failure_reason(exc)
         trace["reason"] = reason
@@ -285,6 +328,14 @@ def _session(email, mx_host, timeout, provider, execute) -> SmtpResult:
 def _limited_check(email, mx, timeout):
     budget = budget_for(mx)
     if not budget.acquire():
+        remaining = budget.pause_seconds()
+        if settings.SMTP_CHECKS_PAUSED or remaining:
+            reason = "checks_paused" if settings.SMTP_CHECKS_PAUSED else "provider_paused"
+            return SmtpResult(SmtpOutcome.BLOCKED, 0, "", False, False, {
+                "provider": detect_provider(mx), "version": SMTP_EVIDENCE_VERSION,
+                "replies": [], "stage": "queue", "reason": reason, "outcome": "blocked",
+                "remaining_seconds": remaining,
+            })
         return SmtpResult(SmtpOutcome.RATE_LIMITED, 0, "", False, False, {
             "provider": detect_provider(mx), "version": SMTP_EVIDENCE_VERSION,
             "replies": [], "stage": "queue", "reason": "local_capacity", "outcome": "rate_limited",
@@ -293,6 +344,9 @@ def _limited_check(email, mx, timeout):
     effective = timeout if timeout is not None else budget.timeout(SMTP_TIMEOUT)
     try:
         result = _smtp_check(email, mx, effective)
+        if result.diagnostics.get("policy_detail"):
+            budget.observe_block(result.diagnostics["policy_detail"])
+            result.diagnostics["remaining_seconds"] = budget.pause_seconds()
         result.diagnostics["timeout_seconds"] = effective
         return result
     finally:

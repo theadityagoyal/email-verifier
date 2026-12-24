@@ -51,6 +51,10 @@ async def test_isolated_workspaces(monkeypatch):
         user = (await call("POST", "auth/login", json=dict(member, organization=a["organization"]))).json()
         assert user["role"] == "member"
         await call("GET", "admin/api-keys", user, 403)
+        await call("GET", "admin/smtp-health", user, 403)
+        monkeypatch.setattr("services.smtp_health.identity_health", lambda: {"forward": "public"})
+        health = (await call("GET", "admin/smtp-health", a)).json()
+        assert set(health) == {"paused", "cooldown_seconds", "providers", "identity"}
         await call("GET", "auth/members", user, 403)
         assert len((await call("GET", "auth/members", b)).json()) == 1
         key = (await call("POST", "admin/api-keys", a, 201, json={"name": "private"})).json()
@@ -182,6 +186,7 @@ async def test_isolated_workspaces(monkeypatch):
         # another limit and a successful recheck without real network calls.
         from tasks import retry_scheduler as scheduler
         from models.models import SmtpRetryQueue
+        monkeypatch.setattr(service.settings, "SMTP_CHECKS_PAUSED", False)
         monkeypatch.setattr(service.settings, "SMTP_RETRY_ENABLED", True)
         monkeypatch.setattr(service.settings, "SMTP_RETRY_MAX_ATTEMPTS", 2)
         monkeypatch.setattr(scheduler, "is_disposable", lambda _: False)
@@ -198,6 +203,12 @@ async def test_isolated_workspaces(monkeypatch):
             pending = db.scalars(query).one()
             assert pending.status == "pending" and pending.attempt == 1
         monkeypatch.setattr(scheduler, "async_verify_smtp", AsyncMock(return_value=limited))
+        monkeypatch.setattr(service.settings, "SMTP_CHECKS_PAUSED", True)
+        await scheduler._retry_one(pending)
+        scheduler.async_verify_smtp.assert_not_awaited()
+        with SyncSessionLocal() as db:
+            assert db.scalars(query).one().attempt == 1
+        monkeypatch.setattr(service.settings, "SMTP_CHECKS_PAUSED", False)
         await scheduler._retry_one(pending)
         with SyncSessionLocal() as db:
             second = db.scalars(query).one()

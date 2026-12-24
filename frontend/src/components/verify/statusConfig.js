@@ -46,7 +46,14 @@ export function resolveCheckStatus(key, row){
   return {status:ok?'verified':'issue', label:value?def.yes:def.no}
 }
 
+const policyLabels = {
+  spamhaus:'Server IP blocked by Spamhaus', ip_reputation:'Sending IP blocked',
+  sender_auth:'Sender authentication issue', server_identity:'Mail server identity issue',
+  policy:'Mail policy blocked this check',
+}
 const failureLabels = {
+  checks_paused:'Mailbox checks paused', provider_paused:'Provider checks paused',
+  non_public_mx:'Mail server address unavailable',
   local_capacity:'Provider check deferred', timeout:'Mail server timed out', disconnected:'Connection closed',
   connection_refused:'Connection refused', mx_resolution_failed:'Mail server lookup failed',
   network_unreachable:'Mail server unreachable', network_error:'Network error',
@@ -74,6 +81,10 @@ export function guidance(row){
     if(row.sub_status==='smtp_gateway_accepted' || row.sub_status==='smtp_mailbox_disabled')
       return SUB_STATUS_LABELS[row.sub_status].summary
     const trace = row.smtp_diagnostics
+    if(trace?.reason==='checks_paused') return 'The operator paused SMTP checks. This mailbox has not been checked.'
+    if(trace?.reason==='provider_paused') return 'Checks for this provider paused after a policy block. Review SMTP health before retrying.'
+    if(trace?.reason==='non_public_mx') return 'No public mail server address was available for this check.'
+    if(policyLabels[trace?.policy_detail]) return 'The receiving server blocked verification. Mailbox existence remains unknown.'
     if(failureLabels[trace?.reason]){
       const accepted = trace.replies?.some(r=>r.stage==='target' && r.code===250)
       return (accepted ? 'Recipient accepted. The catch-all check was interrupted.' : 'The mailbox could not be checked.') + ' Try again later.'
@@ -104,6 +115,8 @@ export function reasonLabel(row){
   if(recipientLimit(row)) return SUB_STATUS_LABELS.smtp_recipient_limit.label
   if(row.disposable) return 'Temporary email address'
   if(row.catch_all) return 'Accept-all response observed'
+  if(getStatusBucket(row)==='unknown' && policyLabels[row.smtp_diagnostics?.policy_detail])
+    return policyLabels[row.smtp_diagnostics.policy_detail]
   if(getStatusBucket(row)==='unknown' && failureLabels[row.smtp_diagnostics?.reason])
     return failureLabels[row.smtp_diagnostics.reason]
   if(getStatusBucket(row)==='unknown' && row.sub_status==='unknown_error') return 'Verification inconclusive'

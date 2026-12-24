@@ -6,7 +6,7 @@ import { statuses, indicators } from './EmailInsights'
 import { formatDateTimeShortIST } from '@/utils/dateUtils'
 import { getVerificationReason } from '@/utils/verificationReason'
 import { getStatusBucket } from '@/utils/statusBucket'
-import { CHECK_DEFS, resolveCheckStatus } from '@/components/verify/statusConfig'
+import { CHECK_DEFS, resolveCheckStatus, reasonLabel, guidance } from '@/components/verify/statusConfig'
 import { DeliveryHistory } from './DeliveryHistory'
 import SortHeader from './SortHeader'
 
@@ -91,7 +91,9 @@ export default function EmailResults({jobId,rows,selected=[],setSelected,byDomai
       <tbody>{rows.map(row=>{
         const name = row.email
         const expanded = open===name
-        const reason = getVerificationReason(row)
+        const trace = row.smtp_diagnostics
+        const reason = getStatusBucket(row)==='unknown' && (trace?.policy_detail || ['checks_paused','provider_paused','non_public_mx'].includes(trace?.reason))
+          ? {shortReason:reasonLabel(row),fullReason:guidance(row)} : getVerificationReason(row)
         return <Fragment key={name}>
           <tr className={'email-result border-t hover:bg-[var(--card-hover)] '+(selected.includes(name)||expanded?'bg-[var(--card-hover)]':'')}>
             <td className={setSelected?"pl-4":""}>{setSelected && <input type="checkbox" checked={selected.includes(name)} aria-label={'Select '+name}

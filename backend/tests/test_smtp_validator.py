@@ -11,6 +11,14 @@ MISSING = (550, b"5.1.1 No such user")
 BLOCKED = (550, b"5.7.1 Policy denied")
 
 
+@pytest.fixture(autouse=True)
+def isolated_policy(monkeypatch):
+    from validators import smtp_policy
+    monkeypatch.setattr(smtp.settings, "SMTP_CHECKS_PAUSED", False)
+    monkeypatch.setattr(smtp_policy, "_budgets", {})
+    monkeypatch.setattr(smtp, "_public_mx", lambda host: ["192.0.2.1"])
+
+
 def run_session(monkeypatch, replies, sender=OK, mx="mx.example.test"):
     client = MagicMock()
     client.__enter__.return_value = client
@@ -314,3 +322,21 @@ def test_idn_control_disconnect_keeps_target(monkeypatch):
     assert result.diagnostics["reason"] == "disconnected"
     assert all(c.args[0].endswith("@xn--bcher-kva.example.net") for c in client.rcpt.call_args_list)
     client.data.assert_not_called()
+
+
+def test_spamhaus_pauses_before_next_connection(monkeypatch):
+    reply = (550, b"5.7.1 Client host [192.0.2.1] blocked using Spamhaus private@sample.org")
+    result, _ = run_session(monkeypatch, [reply], mx=MS_MX)
+    assert result.diagnostics["policy_detail"] == "spamhaus"
+    assert "private" not in str(result) and "192.0.2" not in str(result)
+    monkeypatch.setattr(smtp, "_smtp_check", lambda *args: pytest.fail("paused"))
+    paused = smtp.verify_smtp("qa@example.org", [MS_MX, "other.example.net"])
+    assert paused.diagnostics["reason"] == "provider_paused"
+    assert paused.smtp_code == 0 and paused.diagnostics["replies"] == []
+
+
+def test_policy_block_on_control_does_not_confirm_recipient(monkeypatch):
+    result, _ = run_session(monkeypatch, [OK, (550, b"5.7.1 blocked using Spamhaus")], mx=MS_MX)
+    assert result.outcome.value == "unknown"
+    assert result.diagnostics["policy_detail"] == "spamhaus"
+    assert result.diagnostics["remaining_seconds"] > 0
