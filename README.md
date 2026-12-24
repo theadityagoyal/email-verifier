@@ -260,11 +260,18 @@ docker compose exec backend python scripts/manage_api_keys.py --organization nor
 1. **Syntax validation** — RFC-style rules + emoji/space/consecutive-dot checks (`email-validator` + custom rules)
 2. **Role-based detection** — checks against a large list of generic prefixes (admin@, support@, etc.)
 3. **Disposable-domain check** — hardcoded fallback + a live-fetched list (refreshed every 24h in the background)
-4. **Trusted-domain fast path** — known-good domains (Gmail, Outlook, major companies, etc.) skip DNS/SMTP and get a reputation bonus + score floor
-5. **Domain DNS existence** — A/MX record lookup with timeout + one patient retry before assuming existence
-6. **MX record lookup** — sorted by priority, falls back to the A record if no MX
-7. **SMTP verification** — live RCPT probe + a random-address probe on the same domain to detect catch-all
-8. **Scoring** — combines all signals + username-quality heuristics (keyboard walks, entropy, vowel ratio, char repetition) into a 0–100 score, then maps to a status (`invalid` → `undeliverable` → `uncertain` → `unconfirmed` → `probably_valid` → `trusted` → `deliverable`)
+4. **DNS** checks domain existence, MX priority and explicit null MX. If no MX is published, the verifier checks for an A record.
+5. **Provider detection** matches the connected MX hostname. Cached SMTP evidence must match the rule version and the current DNS snapshot. A fresh check bypasses both caches.
+6. **Recipient checks** interpret SMTP replies by stage. Only explicit missing-recipient evidence counts as a negative control. Sender failures, throttling and disabled accounts cannot prove a missing recipient.
+7. **Scoring** keeps role and username flags separate. Inconclusive checks return `result=unknown`, `status=uncertain` and a null score. Even a confirmed SMTP recipient can bounce later.
+
+### Provider rules
+
+- Microsoft 365 and Outlook.com use separate envelopes. Only the Exchange Online route receives the [directory rejection rule](https://learn.microsoft.com/en-us/troubleshoot/exchange/email-delivery/ndr/fix-error-code-550-5-4-1).
+- [Google](https://support.google.com/mail/answer/3726730?hl=en) can report both inactivity and rate limits under 5.2.1. [Yahoo](https://senders.yahooinc.com/smtp-error-codes/) can return permanent errors for multiple reasons. Interpret the status and the reply together.
+- [Zoho](https://www.zoho.com/campaigns/help/emailapi/events/bounce.html), [Proton Mail](https://proton.me/support/smtp-errors), [iCloud](https://support.apple.com/en-by/102322) and [GoDaddy](https://www.godaddy.com/help/fix-rejected-email-with-a-bounce-error-40685) share conservative rules requiring explicit enhanced recipient codes for missing mailboxes.
+- For [Mimecast](https://mimecastsupport.zendesk.com/hc/en-us/articles/34000709564691-Policies-Mimecast-SMTP-Error-Codes), [Proofpoint](https://www.proofpoint.com/us/support-services/ip-blocked-faq) and [Amazon SES](https://docs.aws.amazon.com/ses/latest/dg/receiving-email-concepts.html), this application treats acceptance as gateway evidence only. It skips further control checks and returns `smtp_gateway_accepted`. This is a conservative application choice.
+- Unknown MX routes retain generic SMTP checks. Provider names describe the mail route and may differ from the company selling the mailbox.
 
 ## Background Processing
 

@@ -77,7 +77,7 @@ REASON_FILTER_MAP = {
     # ever included it — those emails had no matching "Reason" filter option.
     "mailbox_full": ["SMTP_MAILBOX_FULL"],
     "unknown": ["UNKNOWN_ERROR", "SMTP_INCONCLUSIVE"],
-    "unconfirmed": ["MAILBOX_ACCEPTED_UNVERIFIED"],
+    "unconfirmed": ["MAILBOX_ACCEPTED_UNVERIFIED", "SMTP_GATEWAY_ACCEPTED", "SMTP_MAILBOX_DISABLED"],
     "provider_risk": ["MAILBOX_CONFIRMED_HIGH_RISK_PROVIDER"],
 }
 

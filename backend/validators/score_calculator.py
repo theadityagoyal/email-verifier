@@ -350,6 +350,8 @@ def determine_sub_status(
     if smtp_valid and smtp_outcome in ("valid", None):
         return "mailbox_confirmed"
     return {
+        "mailbox_disabled": "smtp_mailbox_disabled",
+        "gateway_accepted": "smtp_gateway_accepted",
         "greylisted": "greylisted_unconfirmed",
         "rate_limited": "smtp_rate_limited",
         "recipient_limit": "smtp_recipient_limit",

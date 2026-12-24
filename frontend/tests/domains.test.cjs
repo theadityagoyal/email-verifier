@@ -70,6 +70,14 @@ test('domain and email reports render scoped counts, reasons and exact address l
       smtp_diagnostics:{provider:'Microsoft 365',replies:[{stage:'target',code:250},{stage:'control_a',code:550,enhanced:'5.7.1'}]}})
     assert.match(unknown,/Unknown/)
     assert.match(unknown,/Microsoft 365/)
+    const gateway = report({status:'uncertain',score:null,sub_status:'smtp_gateway_accepted',smtp_valid:null,
+      smtp_diagnostics:{gateway:true,provider:'Amazon SES',replies:[{stage:'target',code:250}]}})
+    assert.match(gateway,/Gateway accepted recipient/)
+    assert.match(gateway,/Mail gateway/)
+    assert.doesNotMatch(gateway,/catch-all check was inconclusive|\/100/)
+    assert.match(report({status:'uncertain',score:null,sub_status:'smtp_mailbox_disabled',smtp_valid:null}),/Mailbox inactive or disabled/)
+    assert.match(report({status:'uncertain',score:null,sub_status:'smtp_inconclusive',smtp_valid:null,
+      smtp_diagnostics:{provider:'Yahoo',replies:[{stage:'target',code:250},{stage:'control_a',code:554,signal:'blocked'}]}}),/policy blocked/)
     for (const sub_status of ['smtp_inconclusive','smtp_recipient_limit']) {
       const limited = report({status:'uncertain',score:null,sub_status,smtp_valid:null,
         smtp_diagnostics:{provider:'Microsoft 365',replies:[{stage:'target',code:250},{stage:'control_a',code:452,enhanced:'4.5.3'}]}})

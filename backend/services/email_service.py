@@ -6,6 +6,7 @@ from services.job_activity import set_stage
 
 from validators.syntax_validator import validate_syntax, is_role_based
 from validators.dns_validator import async_check_domain_exists, async_get_mx_records, async_get_spf_record, async_get_dmarc_record
+from validators.smtp_providers import SMTP_EVIDENCE_VERSION, mx_route
 from validators.smtp_validator import async_verify_smtp, SmtpResult, SmtpOutcome
 from validators.disposable_checker import is_disposable
 from validators.score_calculator import calculate_score, determine_status, determine_sub_status, determine_confidence, determine_reason_code, TRUSTED_DOMAINS
@@ -217,11 +218,12 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
             dns_fresh = (
                 reuse_enabled and existing is not None
+                and bool(existing.mx_found) == bool(cached_mx)
                 and _is_fresh(existing.dns_checked_at, dns_mx_ttl_days, now)
             )
             smtp_fresh = (
                 reuse_enabled and existing is not None
-                and (existing.smtp_diagnostics or {}).get("version") == 2
+                and (existing.smtp_diagnostics or {}).get("version") == SMTP_EVIDENCE_VERSION
                 and existing.smtp_outcome in ("valid", "invalid", "catch_all")
                 and _is_fresh(existing.smtp_checked_at, smtp_ttl_days, now)
             )
@@ -282,7 +284,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 catch_all = False
                 # Not applicable (disposable / no MX) — leave
                 # smtp_checked_at untouched.
-            elif smtp_fresh:
+            elif smtp_fresh and existing.smtp_diagnostics.get("mx_route") == mx_route(mx_records_for_smtp):
                 smtp_valid = bool(existing.smtp_valid)
                 catch_all = bool(existing.catch_all)
                 smtp_outcome = existing.smtp_outcome

@@ -26,7 +26,7 @@ code,b{color:#4338ca;overflow-wrap:anywhere}p:last-child{margin-bottom:0}a{color
 <pre>{"success":true,"data":{"email":"person@example.com",
   "status":"deliverable","result":"safe","score":100,"mx_found":true,"smtp_valid":true}}</pre>
 <p>Use <code>data.result</code> to distinguish safe, risky, unsafe, unknown and error outcomes. An inconclusive check returns <code>status="uncertain"</code>, <code>result="unknown"</code> and a null score. A score describes verification evidence and does not predict a delivery percentage. Role accounts have a separate flag.</p>
-<p>When available, <code>smtp_diagnostics</code> includes the MX provider, elapsed milliseconds and numeric replies for each SMTP stage. A recipient acceptance alone does not prove delivery.</p>
+<p>When available, <code>smtp_diagnostics</code> includes the MX provider, elapsed milliseconds and numeric replies for each SMTP stage. A recipient acceptance alone does not prove delivery. <code>smtp_gateway_accepted</code> means a routing service accepted the recipient without confirming the final inbox. <code>smtp_mailbox_disabled</code> means the provider reported an inactive account. Both return <code>unknown</code> with a null score. Provider names identify the responding MX. Per-recipient diagnostic entries may include a normalized <code>signal</code> without raw server text.</p>
 <p>Inspect <code>data.reason_code</code>, <code>confidence</code>, <code>smtp_outcome</code> and <code>reuse</code> for more detail. A null check means no result is available.</p></section>
 <section><h2><b>POST</b> /bulk</h2>
 <p>Send a multipart field named <code>file</code>. Use CSV, XLS or XLSX up to 50 MB with an <code>email</code> column. Duplicate addresses are removed.</p>

@@ -95,6 +95,7 @@ async def test_isolated_workspaces(monkeypatch):
     from unittest.mock import AsyncMock
     from services import email_service as service
     from validators.smtp_validator import SmtpOutcome, SmtpResult
+    from validators.smtp_providers import SMTP_EVIDENCE_VERSION
 
     mx = "tenant.mail.protection.outlook.com"
     monkeypatch.setattr(service, "is_disposable", lambda _: False)
@@ -102,8 +103,13 @@ async def test_isolated_workspaces(monkeypatch):
                         ("async_get_spf_record", None), ("async_get_dmarc_record", None)):
         monkeypatch.setattr(service, name, AsyncMock(return_value=value))
     with organization_scope(a["organization_id"]):
-        for outcome, expected in [(SmtpOutcome.UNKNOWN, "unknown"), (SmtpOutcome.VALID, "safe")]:
-            trace = {"provider": "Microsoft 365", "version": 2, "replies": [{"stage": "target", "code": 250}]}
+        for outcome, expected in [
+            (SmtpOutcome.UNKNOWN, "unknown"),
+            (SmtpOutcome.GATEWAY_ACCEPTED, "unknown"),
+            (SmtpOutcome.MAILBOX_DISABLED, "unknown"),
+            (SmtpOutcome.VALID, "safe"),
+        ]:
+            trace = {"provider": "Microsoft 365", "version": SMTP_EVIDENCE_VERSION, "mx_route": [mx], "replies": [{"stage": "target", "code": 250}]}
             smtp = SmtpResult(outcome, 250, "", False, False, trace)
             monkeypatch.setattr(service, "async_verify_smtp", AsyncMock(return_value=smtp))
             result = await service.verify_email("it@example.org", force_fresh=True)
@@ -112,6 +118,22 @@ async def test_isolated_workspaces(monkeypatch):
                 row = db.execute(select(Email.verdict, Email.score, Email.smtp_diagnostics)
                                  .where(Email.email == "it@example.org")).one()
                 assert row == (expected, None if expected == "unknown" else 100, trace)
+
+        monkeypatch.setattr(service.settings, "RESULT_REUSE_ENABLED", True)
+        monkeypatch.setattr(service.settings, "DNS_MX_TTL_DAYS", 1)
+        monkeypatch.setattr(service.settings, "SMTP_TTL_DAYS", 1)
+        cached = await service.verify_email("it@example.org")
+        assert cached.smtp_reused and cached.result == "safe"
+        # A different address can refresh the shared domain MX before this
+        # address expires. Never reuse the old provider's confirmation.
+        async with service.verification_session() as session:
+            await async_upsert_domain(session, "example.org", ["new.pphosted.com"], utc_now_naive())
+            await session.commit()
+        gateway = SmtpResult(SmtpOutcome.GATEWAY_ACCEPTED, 250, "", False, False,
+                             {"provider": "Proofpoint", "gateway": True})
+        monkeypatch.setattr(service, "async_verify_smtp", AsyncMock(return_value=gateway))
+        changed = await service.verify_email("it@example.org")
+        assert not changed.smtp_reused and changed.result == "unknown"
 
         # Same address checked twice should retain one pending retry. Simulate
         # another limit and a successful recheck without real network calls.

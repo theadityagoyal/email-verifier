@@ -16,7 +16,7 @@ export const CHECK_DEFS = [
 
 const uncertain = new Set([
   'greylisted_unconfirmed','dns_timeout_assumed','smtp_timeout','smtp_blocked',
-  'smtp_recipient_limit','smtp_rate_limited','smtp_temp_failure','smtp_inconclusive','unknown_error','smtp_ambiguous_trusted',
+  'smtp_gateway_accepted','smtp_mailbox_disabled','smtp_recipient_limit','smtp_rate_limited','smtp_temp_failure','smtp_inconclusive','unknown_error','smtp_ambiguous_trusted',
   'mailbox_accepted_unverified','mailbox_confirmed_high_risk_provider','catch_all_masked',
 ])
 const unknown = {status:'couldnt_verify', label:'Unconfirmed'}
@@ -34,6 +34,7 @@ export function resolveCheckStatus(key, row){
   if(mailbox){
     if(row.mx_found===false || row.disposable || row.smtp_check_applicable===false ||
        row.sub_status==='smtp_skipped_trusted') return skipped
+    if(key==='catch_all' && row.sub_status==='smtp_gateway_accepted') return skipped
     if(key==='catch_all' && row.catch_all) return {status:'issue',label:'Detected'}
     if(key==='smtp' && row.sub_status==='smtp_mailbox_full') return {status:'issue',label:'Mailbox full'}
     if(uncertain.has(row.sub_status) || row.catch_all || row.smtp_outcome==='evasion_suspected' ||
@@ -60,6 +61,12 @@ export function guidance(row){
       : 'The server temporarily limited recipient checks (452 4.5.3). Try again later.'
   }
   if(bucket==='unknown'){
+    if(row.sub_status==='smtp_gateway_accepted' || row.sub_status==='smtp_mailbox_disabled')
+      return SUB_STATUS_LABELS[row.sub_status].summary
+    const control = row.smtp_diagnostics?.replies?.find(r=>r.stage?.startsWith('control_') && ['blocked','rate_limited','temp_failure','greylisted'].includes(r.signal))
+    if(control) return control.signal==='blocked'
+      ? 'The recipient was accepted, but a mail policy blocked the catch-all check. The mailbox remains unconfirmed.'
+      : 'The recipient was accepted, but the server deferred the catch-all check. Try again later.'
     if(row.smtp_diagnostics?.replies?.some(r=>r.stage==='target' && r.code===250))
       return 'The server accepted this recipient, but the catch-all check was inconclusive. Try again later.'
     if(row.smtp_diagnostics?.reason==='forwarding') return 'The server offered to forward mail. The destination mailbox is unconfirmed.'

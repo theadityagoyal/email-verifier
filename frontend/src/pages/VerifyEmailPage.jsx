@@ -65,7 +65,7 @@ export function VerificationReport({row,saved,onReset}){
       </div>
       {row.smtp_diagnostics && <div className="rounded-lg border px-3 py-2 text-sm">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
-          <span>Mail provider <strong>{row.smtp_diagnostics.provider}</strong></span>
+          <span>{row.smtp_diagnostics.gateway?'Mail gateway':'Mail provider'} <strong>{row.smtp_diagnostics.provider}</strong></span>
           {row.smtp_diagnostics.replies?.filter(r=>r.stage==='target').map(r=>
             <span key={r.stage}>Recipient response <strong>{r.code}{r.code===250?' Accepted':''}</strong></span>)}
         </div>

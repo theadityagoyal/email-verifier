@@ -167,3 +167,92 @@ def test_control_envelope_failure_is_not_missing(monkeypatch, failed):
     assert result.diagnostics["replies"][-1]["stage"] == failed
     client.rcpt.assert_called_once_with("person@example.test")
     client.data.assert_not_called()
+
+
+@pytest.mark.parametrize("host,expected", [
+    ("alt4.gmail-smtp-in.l.google.com", "Google"),
+    ("outlook-com.olc.protection.outlook.com", "Outlook.com"),
+    ("mta5.am0.yahoodns.net", "Yahoo"),
+    ("mx-aol.mail.gm0.yahoodns.net", "Yahoo"),
+    ("yahoo.mta.mail.yahoo.com", "Yahoo"),
+    ("MX01.mail.icloud.com.", "iCloud"),
+    ("mail.protonmail.ch", "Proton Mail"),
+    ("mailsec.protonmail.ch", "Proton Mail"),
+    ("inbound-smtp.us-west-2.amazonaws.com", "Amazon SES"),
+    ("inbound-smtp.ap-southeast-1.amazonaws.com", "Amazon SES"),
+    ("feedback-smtp.us-west-2.amazonses.com", "Other"),
+    ("smtp.secureserver.net", "GoDaddy"),
+    ("mailstore1.secureserver.net", "GoDaddy"),
+    ("mx2.zoho.in", "Zoho"), ("smtpin3.zoho.com", "Zoho"),
+    ("mx1-us1.ppe-hosted.com", "Proofpoint"),
+    ("mx01.mail.icloud.com.example.org", "Other"),
+    ("inbound-smtp.us-east-1.amazonaws.com.example.org", "Other"),
+    ("notzoho.com", "Other"), ("blog.zoho.com", "Other"),
+    ("fakeyahoodns.net", "Other"), ("unknown.secureserver.net", "Other"),
+])
+def test_provider_routes(host, expected):
+    assert smtp.detect_provider(host) == expected
+
+
+@pytest.mark.parametrize("mx,code,text,outcome", [
+    ("smtp.google.com", 550, "5.2.1 The email account is inactive", "mailbox_disabled"),
+    ("gmail-smtp-in.l.google.com", 550, "5.2.1 Receiving mail at a rate exceeding limits", "rate_limited"),
+    ("smtp.google.com", 550, "5.2.1 Unspecified problem", "unknown"),
+    ("smtp.google.com", 421, "4.7.28 unusual sending rate", "rate_limited"),
+    ("smtp.google.com", 451, "4.7.26 DMARC check failed", "blocked"),
+    ("smtp.google.com", 450, "4.2.1 Too fast", "rate_limited"),
+    ("smtp.google.com", 452, "4.2.2 storage", "mailbox_full"),
+    ("mx.zoho.eu", 550, "5.1.1 User unknown", "invalid"),
+    ("mx.zoho.eu", 553, "Relaying disallowed", "blocked"),
+    ("mx.zoho.eu", 550, "user unknown", "unknown"),
+    ("mta5.am0.yahoodns.net", 554, "This user doesn't have a yahoo.com account", "invalid"),
+    ("mta5.am0.yahoodns.net", 554, "Transaction failed", "unknown"),
+    ("mta5.am0.yahoodns.net", 451, "deferred", "temp_failure"),
+    ("mta5.am0.yahoodns.net", 421, "4.7.0 [TSS04] deferred", "rate_limited"),
+    ("mta5.am0.yahoodns.net", 554, "5.7.1 User unknown", "blocked"),
+    ("mx01.mail.icloud.com", 550, "5.1.1 unknown recipient", "invalid"),
+    ("mx01.mail.icloud.com", 550, "5.7.1 policy", "blocked"),
+    ("mail.protonmail.ch", 550, "5.2.1 Account disabled", "mailbox_disabled"),
+    ("mail.protonmail.ch", 552, "5.2.2 no space", "mailbox_full"),
+    ("smtp.secureserver.net", 550, "#5.7.1 Sender address rejected", "blocked"),
+    ("smtp.secureserver.net", 550, "5.1.1 Bad destination", "invalid"),
+    ("eu.mimecast.com", 451, "Internal resources are temporarily unavailable", "greylisted"),
+    ("eu.mimecast.com", 451, "Unable to process connection", "temp_failure"),
+    ("eu.mimecast.com", 550, "SPF Sender Invalid", "blocked"),
+    ("eu.mimecast.com", 550, "Invalid Recipient.", "invalid"),
+    ("mx.pphosted.com", 550, "5.7.1 IP listed", "blocked"),
+    ("mx.pphosted.com", 550, "user unknown", "unknown"),
+    ("mx.example.org", 550, "Quoted 5.1.1 from a relay", "unknown"),
+    ("mx.example.org", 550, "5.1.1 sender address rejected", "blocked"),
+    ("mx.example.org", 554, "This user doesn't have a yahoo.com account", "unknown"),
+    ("outlook-com.olc.protection.outlook.com", 550, DBEB[1].decode(), "blocked"),
+])
+def test_provider_reply(monkeypatch, mx, code, text, outcome):
+    result, _ = run_session(monkeypatch, [(code, text.encode())], mx=mx)
+    assert result.outcome.value == outcome
+    assert result.diagnostics["replies"][-1]["signal"] == outcome
+    assert text not in result.raw_response
+
+
+@pytest.mark.parametrize("mx", ["mx.pphosted.com", "us.mimecast.com", "inbound-smtp.us-west-2.amazonaws.com"])
+def test_gateway_is_not_a_mailbox(monkeypatch, mx):
+    from validators.score_calculator import determine_sub_status, determine_status
+    result, _ = run_session(monkeypatch, [OK], mx=mx)
+    assert result.outcome == smtp.SmtpOutcome.GATEWAY_ACCEPTED
+    assert result.diagnostics["gateway"]
+    facts = (True, True, True, None, False, None)
+    score, _ = calculate_score(*facts, smtp_outcome=result.outcome.value)
+    assert score is None
+    assert determine_status(*facts, score).value == "uncertain"
+    assert determine_sub_status(*facts, score, smtp_outcome=result.outcome.value) == "smtp_gateway_accepted"
+
+
+def test_control_policy_and_sender_stage_never_prove_mailbox(monkeypatch):
+    mx = "mx.zoho.in"
+    result, _ = run_session(monkeypatch, [OK, MISSING, BLOCKED], mx=mx)
+    assert result.outcome == smtp.SmtpOutcome.UNKNOWN
+    assert result.diagnostics["replies"][-1]["signal"] == "blocked"
+    result, _ = run_session(monkeypatch, [], sender=BLOCKED, mx=mx)
+    assert result.outcome == smtp.SmtpOutcome.BLOCKED
+    result, _ = run_session(monkeypatch, [], sender=MISSING, mx=mx)
+    assert result.outcome == smtp.SmtpOutcome.UNKNOWN
