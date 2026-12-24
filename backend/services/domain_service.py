@@ -247,6 +247,12 @@ def _domain_params(domain: str, mx_records: Optional[list[str]], now: datetime) 
 
 # ── Async (FastAPI request handlers) ────────────────────────────────────────
 
+def _track_result(db, domain):
+    # SQL text upserts bypass the ORM flush / bulk-change events.
+    db.info["dashboard_changed"] = True
+    db.info.setdefault("changed_domains", set()).add(domain)
+
+
 async def async_upsert_email(
     db: AsyncSession, result: EmailVerifyResponse, job_id: Optional[str], now: datetime
 ) -> None:
@@ -254,6 +260,7 @@ async def async_upsert_email(
     Race-safe under concurrent requests for the same address (no
     check-then-insert window)."""
     await db.execute(_EMAIL_UPSERT_SQL, _email_params(result, job_id, now))
+    _track_result(db, result.domain)
 
 
 async def async_upsert_email_processing(
@@ -264,6 +271,7 @@ async def async_upsert_email_processing(
     immediately. Does NOT wipe any existing verification result — see
     module docstring BUGFIX note."""
     await db.execute(_EMAIL_MARK_PROCESSING_SQL, _email_params_processing(email, domain, job_id, now))
+    _track_result(db, domain)
 
 
 async def async_upsert_email_error_terminal(
@@ -278,6 +286,7 @@ async def async_upsert_email_error_terminal(
     await db.execute(_EMAIL_ERROR_TERMINAL_SQL, _email_params_error_terminal(
         email, domain, syntax_valid, job_id, verification_error, now
     ))
+    _track_result(db, domain)
 
 
 async def async_upsert_domain(
@@ -293,21 +302,6 @@ async def async_upsert_domain(
 
 
 # ── Sync (bulk / background thread pool processing) ─────────────────────────
-# NOTE: these sync helpers are still used for the "mark processing" pre-step
-# in tasks/bulk_processor.py (kept on the sync session for consistency with
-# the rest of that module's DB access). The FINAL result upsert for bulk
-# jobs now happens inside services/email_service.py (async, shared with the
-# single-verify / external API paths) — see verify_single_email_sync() in
-# bulk_processor.py, which no longer calls sync_upsert_email/sync_upsert_domain.
-
-def sync_upsert_email(
-    db: Session, result: EmailVerifyResponse, job_id: Optional[str], now: datetime
-) -> None:
-    """Atomically insert-or-update an Email row with the FINAL result (sync
-    session variant)."""
-    db.execute(_EMAIL_UPSERT_SQL, _email_params(result, job_id, now))
-
-
 def sync_upsert_email_processing(
     db: Session, email: str, domain: str, job_id: Optional[str], now: datetime
 ) -> None:
@@ -315,13 +309,4 @@ def sync_upsert_email_processing(
     (sync variant). Does NOT wipe any existing verification result — see
     module docstring BUGFIX note."""
     db.execute(_EMAIL_MARK_PROCESSING_SQL, _email_params_processing(email, domain, job_id, now))
-
-
-def sync_upsert_domain(
-    db: Session, domain: str, mx_records: Optional[list[str]], now: datetime
-) -> None:
-    """Atomically insert-or-update a Domain row's total_emails + mx_records (sync session variant)."""
-    try:
-        db.execute(_DOMAIN_UPSERT_SQL, _domain_params(domain, mx_records, now))
-    except Exception as exc:
-        logger.warning("domain_upsert_failed", domain=domain, error=str(exc))
+    _track_result(db, domain)

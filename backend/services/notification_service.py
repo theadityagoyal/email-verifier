@@ -21,7 +21,6 @@ bookkeeping in services/domain_service.py and usage logging in
 utils/usage_logger.py.
 """
 from typing import Optional
-from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session

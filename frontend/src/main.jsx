@@ -1,26 +1,33 @@
 import React, { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Toaster } from 'react-hot-toast'
 import App from './App'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 
-// Load status bucket config from backend at startup (before first render that may call getStatusBucket)
-// FIX (audit #1.1): ensureConfigLoaded() MUST be called at bootstrap so backend config loads.
-// Falls back to embedded defaults on failure (handled inside loadConfig).
 import { ensureConfigLoaded } from '@/utils/statusBucket'
 
-const queryClient = new QueryClient()
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 20000,
+      retry: (count, error) => count < 1 && (!error.status || error.status >= 500),
+      retryDelay: 2000,
+    },
+  },
+})
 
-// Bootstrap: load backend config before rendering
-async function bootstrap() {
-  await ensureConfigLoaded()
+// Begin loading mapping while the shell mounts.
+function bootstrap() {
+  ensureConfigLoaded()
   createRoot(document.getElementById('root')).render(
     <React.StrictMode>
       <BrowserRouter>
         <QueryClientProvider client={queryClient}>
           <ErrorBoundary>
             <App />
+            <Toaster position="bottom-right" />
             {/* React Query Devtools - only in development */}
             {process.env.NODE_ENV === 'development' && (
               <Suspense fallback={null}>
@@ -59,11 +66,11 @@ class ErrorBoundary extends React.Component {
             <h2 className="text-2xl font-bold text-[var(--error)] mb-4">
               Something went wrong
             </h2>
-            <p className="text-[var(--foreground)]/70 mb-6">
+            <p className="text-[var(--foreground-secondary)] mb-6">
               We're sorry, but an unexpected error occurred. Please try refreshing the page.
               {process.env.NODE_ENV === 'development' && (
-                <div className="mt-4 p-4 bg-[var(--muted)]/50 rounded-lg text-sm">
-                  <code className="bg-[var(--card)]/50 px-2 py-1 rounded">
+                <div className="mt-4 p-4 bg-[color:color-mix(in_srgb,var(--muted)_50%,transparent)] rounded-lg text-sm">
+                  <code className="bg-[color:color-mix(in_srgb,var(--card)_50%,transparent)] px-2 py-1 rounded">
                     {this.state.error?.toString()}
                   </code>
                 </div>

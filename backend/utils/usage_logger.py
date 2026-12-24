@@ -7,9 +7,8 @@ Logging failures must never break the actual API response — insert
 is wrapped in try/except, same pattern as domain_service.py's
 best-effort domain bookkeeping.
 """
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.database import AsyncSessionLocal
+from models.database import ApiSession
 from models.models import ApiKeyUsageLog
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
@@ -21,7 +20,7 @@ async def log_api_usage(api_key_id: int, endpoint: str, status_code: int) -> Non
     """Insert one usage row. Uses own short-lived session so
     the log survives even if the caller's request subsequently
     raises (and its session rolls back)."""
-    async with AsyncSessionLocal() as db:
+    async with ApiSession() as db:
         try:
             db.add(ApiKeyUsageLog(api_key_id=api_key_id, endpoint=endpoint, status_code=status_code, created_at=utc_now_naive()))
             await db.commit()

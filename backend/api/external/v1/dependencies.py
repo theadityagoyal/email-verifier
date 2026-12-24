@@ -3,13 +3,11 @@ Shared FastAPI dependencies for the external developer API:
 - get_api_key: validates the X-API-Key header against the api_keys table
 - rate_limit_verify / rate_limit_bulk: per-key rate limiting on top of auth
 """
-from datetime import datetime, timezone
 
 from fastapi import Header, HTTPException, Depends, status, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from models.database import AsyncSessionLocal
+from models.database import ApiSession
 from models.models import ApiKey
 from utils.api_key import hash_api_key
 from utils.rate_limiter import verify_rate_limiter, bulk_rate_limiter
@@ -28,7 +26,7 @@ def _endpoint_from_path(request: Request) -> str:
 
 async def _get_api_key_from_db(x_api_key: str) -> ApiKey | None:
     """Fetch API key by hash using a short-lived session."""
-    async with AsyncSessionLocal() as session:
+    async with ApiSession() as session:
         key_hash = hash_api_key(x_api_key)
         result = await session.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
         return result.scalar_one_or_none()
@@ -36,13 +34,11 @@ async def _get_api_key_from_db(x_api_key: str) -> ApiKey | None:
 
 async def _update_last_used(api_key_id: int) -> None:
     """Update last_used_at using a short-lived session."""
-    async with AsyncSessionLocal() as session:
+    async with ApiSession() as session:
         try:
-            result = await session.execute(select(ApiKey).where(ApiKey.id == api_key_id))
-            api_key = result.scalar_one_or_none()
-            if api_key:
-                api_key.last_used_at = utc_now_naive()
-                await session.commit()
+            await session.execute(update(ApiKey).where(ApiKey.id == api_key_id)
+                                  .values(last_used_at=utc_now_naive()))
+            await session.commit()
         except Exception as e:
             logger.warning("update_last_used_failed", api_key_id=api_key_id, error=str(e))
             await session.rollback()
@@ -78,7 +74,7 @@ async def get_api_key(
             detail={"code": "revoked_api_key", "message": "This API key has been revoked"},
         )
 
-    # Update last_used_at in background (short-lived session)
+    # Update last_used_at (short-lived session)
     await _update_last_used(api_key.id)
 
     return api_key

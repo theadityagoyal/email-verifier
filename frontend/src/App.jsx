@@ -1,3 +1,4 @@
+import RouteFallback from '@/components/ui/RouteFallback';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import { useEffect, lazy, Suspense } from 'react';
 import Layout from './layouts/Layout';
@@ -18,14 +19,6 @@ const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'));
 // plus a catch-all 404 for any other unmatched path.
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
-
-function RouteFallback() {
-  return (
-    <div className="flex items-center justify-center min-h-[40vh]">
-      <div className="animate-spin h-8 w-8 border-3 border-[var(--accent)] border-t-transparent rounded-full" />
-    </div>
-  );
-}
 
 function App() {
   const location = useLocation();

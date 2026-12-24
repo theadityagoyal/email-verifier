@@ -1,118 +1,86 @@
-import { motion } from 'framer-motion';
-import {
-  Search,
-  Filter,
-  ChevronDown,
-  ChevronUp,
-} from 'lucide-react';
+import { Search, X, SlidersHorizontal } from 'lucide-react'
+import { useState } from 'react'
+import toast from 'react-hot-toast'
 
-export default function DomainFilters({
-  search,
-  setSearch,
-  riskFilter,
-  setRiskFilter,
-  mxFilter,
-  setMxFilter,
-  flagsFilter,
-  setFlagsFilter,
-  minEmails,
-  setMinEmails,
-  showFilters,
-  setShowFilters,
-  clearFilters,
-}) {
-  return (
-    <motion.div
-      initial={{ opacity: 0, height: 0 }}
-      animate={{ opacity: 1, height: 'auto' }}
-      className="card overflow-hidden !p-0"
-    >
-      <div className="p-4 flex flex-wrap gap-3 items-center">
-        <div className="relative flex-1 min-w-[220px] max-w-sm">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--foreground)]/40" />
-          {/* FIX (audit #30): htmlFor/id pairing added throughout this form —
-              previously labels were visually placed but not programmatically
-              linked, so screen readers announced them as unrelated elements. */}
-          <label htmlFor="domain-search-input" className="sr-only">Search domains</label>
-          <input
-            id="domain-search-input"
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search domains..."
-            className="input pl-10 w-full"
-          />
+const field = 'mt-1 block w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] px-2 h-10 text-sm'
+const definitions = {
+  risk_filter:['Risk level','All levels',{'Healthy':'Low (under 10%)','Watch':'Review (10% to <30%)','High Risk':'High (30% or more)','Low Sample':'Under 5 results'}],
+  quality:['Email quality','All results',{Unsafe:'Has unsafe',Risky:'Has risky',Safe:'All safe'}],
+  mx_status:['Mail servers','Any MX status',{Valid:'MX found','No MX':'No MX found',Unknown:'Unknown'}],
+  provider:['Domain type','All types',{Public:'Public provider',Custom:'Custom / other',Disposable:'Disposable'}],
+  flags:['Address flags','Any flag',{'Role Based':'Role accounts','Catch All':'Catch-all',Disposable:'Disposable'}],
+  volume:['Email volume','Any volume',{'1-10':'1 to 10','11-50':'11 to 50','51-100':'51 to 100','101+':'101 or more'}],
+  age:['Contains checks from','Any time',{recent:'Last 7 days',month_count:'Last 30 days',stale:'Over 90 days ago'}],
+}
+export const options = Object.fromEntries(Object.entries(definitions).map(([key,d])=>[key,Object.keys(d[2])]))
+const storage = 'domains.saved.v1'
+function loadViews(){
+  try {
+    const items = JSON.parse(localStorage.getItem(storage))
+    return Array.isArray(items) ? items.filter(v=>typeof v?.name==='string' && v.query) : []
+  } catch { return [] }
+}
+
+export default function DomainFilters({ filters, query, change, choose, search, setSearch, minimum, setMinimum, reset, dirty, pending }) {
+  const [expanded,setExpanded] = useState(false)
+  const [saved,setSaved] = useState(loadViews)
+  function store(items){
+    try { localStorage.setItem(storage, JSON.stringify(items)); setSaved(items) }
+    catch { toast.error('Cannot save views on this device') }
+  }
+  function save(){
+    const name = window.prompt('Name this view. Filters and sorting will be saved in this browser.')?.trim()
+    if (!name) return
+    if (saved.some(v=>v.name===name)) return toast.error('Choose a different name')
+    store([...saved,{name,query}])
+  }
+  function select(key){
+    const [label,all,values] = definitions[key]
+    return <label key={key}>{label}
+      <select className={field} value={filters[key] || ''} onChange={e=>{
+        if(key==='volume') {setMinimum(''); change({volume:e.target.value,min_emails:''})}
+        else change({[key]:e.target.value})
+      }}>
+        <option value="">{all}</option>
+        {Object.entries(values).map(([value,name])=><option key={value} value={value}>{name}</option>)}
+      </select>
+    </label>
+  }
+  function clear(key){
+    if (key==='search') setSearch('')
+    if (key==='min_emails') setMinimum('')
+    change({[key]:''})
+  }
+  return <div className="space-y-3 text-xs font-medium">
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-[1.5fr_1fr_1fr_1fr_auto] items-end">
+      <label className="col-span-2 lg:col-span-1">Search domains
+        <div className="relative"><Search size={16} className="absolute top-3 left-3 text-[var(--foreground-muted)]"/>
+          <input type="search" className={field+' !pl-9'} placeholder="example.com" value={search} onChange={e=>setSearch(e.target.value)}/>
         </div>
-
-        <button
-          onClick={() => setShowFilters(!showFilters)}
-          className="flex items-center gap-1.5 rounded-full border border-[var(--muted)] px-3 py-1.5 text-sm font-medium text-[var(--foreground)]/70 hover:bg-[var(--muted)]/40 transition-colors"
-        >
-          <Filter className="h-3.5 w-3.5" />
-          Filters
-          {showFilters ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-        </button>
-
-        <label htmlFor="domain-risk-filter" className="sr-only">Risk level</label>
-        <select
-          id="domain-risk-filter"
-          value={riskFilter}
-          onChange={(e) => setRiskFilter(e.target.value)}
-          className="rounded-full border border-[var(--muted)] bg-[var(--background)] px-3 py-1.5 text-sm text-[var(--foreground)]/70"
-        >
-          <option value="All">Risk Level: All</option>
-          <option value="Healthy">Healthy</option>
-          <option value="Watch">Watch</option>
-          <option value="High Risk">High Risk</option>
-          <option value="Low Sample">Low Sample</option>
-        </select>
-
-        <label htmlFor="domain-flags-filter" className="sr-only">Has flags</label>
-        <select
-          id="domain-flags-filter"
-          value={flagsFilter}
-          onChange={(e) => setFlagsFilter(e.target.value)}
-          className="rounded-full border border-[var(--muted)] bg-[var(--background)] px-3 py-1.5 text-sm text-[var(--foreground)]/70"
-        >
-          <option value="All">Has Flags: All</option>
-          <option value="Disposable">Disposable</option>
-          <option value="Role Based">Role Based</option>
-          <option value="Catch All">Catch All</option>
-        </select>
-
-        <label htmlFor="domain-mx-filter" className="sr-only">MX status</label>
-        <select
-          id="domain-mx-filter"
-          value={mxFilter}
-          onChange={(e) => setMxFilter(e.target.value)}
-          className="rounded-full border border-[var(--muted)] bg-[var(--background)] px-3 py-1.5 text-sm text-[var(--foreground)]/70"
-        >
-          <option value="All">MX Status: All</option>
-          <option value="Valid">Valid</option>
-          <option value="No MX">No MX</option>
-          <option value="Unknown">Unknown</option>
-        </select>
-
-        <label htmlFor="domain-min-emails" className="sr-only">Minimum emails</label>
-        <input
-          id="domain-min-emails"
-          type="number"
-          min="0"
-          value={minEmails}
-          onChange={(e) => setMinEmails(e.target.value)}
-          placeholder="Min Emails"
-          className="w-32 rounded-full border border-[var(--muted)] bg-[var(--background)] px-3 py-1.5 text-sm text-[var(--foreground)]/70"
-        />
-
-        <div className="ml-auto">
-          <button
-            onClick={clearFilters}
-            className="rounded-full px-3 py-1.5 text-sm font-medium text-[var(--foreground)]/50 hover:text-[var(--foreground)] transition-colors"
-          >
-            Clear
-          </button>
-        </div>
-      </div>
-    </motion.div>
-  );
+      </label>
+      {['risk_filter','quality','mx_status'].map(select)}
+      <button aria-expanded={expanded} className="flex items-center justify-center gap-2 border rounded-lg px-3 h-10 text-sm" onClick={()=>setExpanded(!expanded)}>
+        <SlidersHorizontal size={15}/>{expanded?'Fewer filters':'More filters'}
+      </button>
+    </div>
+    {expanded && <div className="grid gap-3 grid-cols-2 lg:grid-cols-5">
+      {['provider','flags','volume','age'].map(select)}
+      <label>Min. emails
+        <input className={field} inputMode="numeric" placeholder="Any" value={minimum}
+          onChange={e=>{if (/^\d{0,9}$/.test(e.target.value)) {if(filters.volume) change({volume:''}); setMinimum(e.target.value)}}}/>
+      </label>
+    </div>}
+    {(dirty || saved.length>0) && <div className="flex flex-wrap gap-2 items-center">
+      {Object.entries(filters).filter(([key])=>key!=="job_id").map(([key,v])=><button key={key} className="inline-flex gap-1 items-center rounded-full border px-3 py-1 break-all" onClick={()=>clear(key)}>
+        {definitions[key]?.[2][v] || (key==='search'?'Search ':'Minimum ')+v}<X size={13}/>
+      </button>)}
+      {dirty && <><button className="text-[var(--primary)] p-1" onClick={reset}>Clear all</button>
+        <button disabled={pending} className="underline p-1" onClick={save}>Save view</button></>}
+      {saved.length>0 && <span className="text-[var(--foreground-muted)]">Saved views</span>}
+      {saved.map((v,i)=><div key={v.name} className="inline-flex gap-2 border rounded-lg px-2 py-1">
+        <button className="max-w-40 truncate" onClick={()=>choose(v.query)}>{v.name}</button>
+        <button aria-label={'Remove view '+v.name} onClick={()=>store(saved.filter((_,j)=>j!==i))}><X size={14}/></button>
+      </div>)}
+    </div>}
+  </div>
 }

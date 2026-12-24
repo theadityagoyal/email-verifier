@@ -20,7 +20,7 @@ export default function JobActionsMenu({ jobId, onCopyId, onDelete }) {
     if (!triggerRef.current) return;
     const rect = triggerRef.current.getBoundingClientRect();
     setCoords({
-      top: rect.bottom + 4,
+      top: rect.bottom + 125 > window.innerHeight ? Math.max(8, rect.top - 125) : rect.bottom + 5,
       left: Math.max(8, rect.right - MENU_WIDTH),
     });
   }, []);
@@ -53,7 +53,7 @@ export default function JobActionsMenu({ jobId, onCopyId, onDelete }) {
         ref={triggerRef}
         type="button"
         onClick={toggleOpen}
-        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--foreground)]/50 hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors"
+        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--foreground-muted)] hover:bg-[var(--muted)] hover:text-[var(--foreground)] transition-colors"
         aria-label="More actions"
         aria-haspopup="true"
         aria-expanded={open}
@@ -72,13 +72,13 @@ export default function JobActionsMenu({ jobId, onCopyId, onDelete }) {
             >
               <button
                 onClick={() => { onCopyId(jobId); setOpen(false); }}
-                className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground)]/80 hover:bg-[var(--card-hover)] transition-colors"
+                className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] transition-colors"
               >
                 <Copy className="h-3.5 w-3.5" /> Copy Job ID
               </button>
               <button
                 onClick={() => { onDelete(jobId); setOpen(false); }}
-                className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-error/10 transition-colors"
+                className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] transition-colors"
               >
                 <Trash2 className="h-3.5 w-3.5" /> Delete Upload
               </button>

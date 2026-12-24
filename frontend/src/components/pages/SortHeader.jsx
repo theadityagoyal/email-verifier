@@ -60,7 +60,7 @@ export default function SortHeader({
           focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-1
           ${isActive
             ? 'text-[var(--accent)]'
-            : 'text-[var(--foreground)]/50 hover:text-[var(--foreground)]/80'}`}
+            : 'text-[var(--foreground-muted)] hover:text-[var(--foreground-secondary)]'}`}
       >
         {label}
         <Icon

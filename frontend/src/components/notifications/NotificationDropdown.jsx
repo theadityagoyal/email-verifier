@@ -19,7 +19,7 @@ function LoadingSkeleton() {
 }
 
 export default function NotificationDropdown({
-  notifications,
+  notifications, page, pages, setPage,
   isLoading,
   isError,
   unreadCount,
@@ -33,13 +33,13 @@ export default function NotificationDropdown({
     <div
       role="menu"
       aria-label="Notifications"
-      className="absolute right-0 top-full z-50 mt-2 w-80 sm:w-96 max-h-[28rem] flex flex-col rounded-xl border border-[var(--muted)] bg-[var(--card)] shadow-xl overflow-hidden"
+      className="fixed inset-x-2 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-full z-50 mt-2 sm:w-96 max-h-[min(28rem,calc(100dvh-5rem))] flex flex-col rounded-xl border border-[var(--muted)] bg-[var(--card)] shadow-xl overflow-hidden"
     >
       <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[var(--muted)]">
         <p className="text-sm font-semibold text-[var(--foreground)]">
           Notifications
           {unreadCount > 0 && (
-            <span className="ml-1.5 text-[var(--foreground)]/40 font-normal">({unreadCount} unread)</span>
+            <span className="ml-1.5 text-[var(--foreground-muted)] font-normal">({unreadCount} unread)</span>
           )}
         </p>
         <div className="flex items-center gap-1">
@@ -58,7 +58,7 @@ export default function NotificationDropdown({
               type="button"
               onClick={() => onClearAll()}
               disabled={isMutating}
-              className="p-1.5 rounded-md text-[var(--foreground)]/40 hover:text-error hover:bg-error/10 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="p-1.5 rounded-md text-[var(--foreground-muted)] hover:text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               aria-label="Clear all notifications"
               title="Clear all"
             >
@@ -71,25 +71,32 @@ export default function NotificationDropdown({
       <div className="overflow-y-auto flex-1">
         {isLoading ? (
           <LoadingSkeleton />
-        ) : isError ? (
+        ) : isError && !notifications.length ? (
           <div className="px-3.5 py-8 text-center">
             <p className="text-sm text-error">Couldn't load notifications</p>
-            <p className="text-xs text-[var(--foreground)]/40 mt-1">Will retry automatically</p>
+            <p className="text-xs text-[var(--foreground-muted)] mt-1">Will retry automatically</p>
           </div>
         ) : notifications.length === 0 ? (
           <div className="px-3.5 py-10 text-center">
-            <Inbox className="h-8 w-8 text-[var(--foreground)]/20 mx-auto mb-2" aria-hidden="true" />
-            <p className="text-sm text-[var(--foreground)]/50">No notifications yet</p>
-            <p className="text-xs text-[var(--foreground)]/30 mt-1">You're all caught up</p>
+            <Inbox className="h-8 w-8 text-[var(--foreground-muted)] mx-auto mb-2" aria-hidden="true" />
+            <p className="text-sm text-[var(--foreground-muted)]">No notifications yet</p>
+            <p className="text-xs text-[var(--foreground-muted)] mt-1">You're all caught up</p>
           </div>
         ) : (
           <ul>
             {notifications.map((n) => (
-              <NotificationItem key={n.id} notification={n} onMarkRead={onMarkRead} onDelete={onDelete} />
+              <NotificationItem key={n.id} disabled={isMutating} notification={n} onMarkRead={onMarkRead} onDelete={onDelete} />
             ))}
           </ul>
         )}
       </div>
+      {pages > 1 && (
+        <div className="flex justify-between border-t px-4 py-2 text-sm">
+          <button disabled={page === 1} className="disabled:opacity-40" onClick={() => setPage(page - 1)}>Newer</button>
+          <span>{page} / {pages}</span>
+          <button disabled={page >= pages} className="disabled:opacity-40" onClick={() => setPage(page + 1)}>Older</button>
+        </div>
+      )}
     </div>
   );
 }

@@ -7,7 +7,7 @@ MX records, SPF records, and DMARC records.
 import asyncio
 import dns.resolver
 import dns.exception
-from typing import List, Optional
+from typing import Optional
 from utils.config import settings
 from utils.logging import get_logger
 
@@ -84,7 +84,7 @@ def check_domain_exists(domain: str) -> bool:
         except dns.exception.Timeout:
             saw_timeout = True
             continue
-        except (dns.resolver.NoAnswer, Exception) as exc:
+        except dns.resolver.NoAnswer as exc:
             logger.debug("dns_query_failed", domain=domain, record_type=rtype, error=str(exc))
             continue
 
@@ -101,8 +101,7 @@ def check_domain_exists(domain: str) -> bool:
                 logger.debug("dns_retry_query_failed", domain=domain, record_type=rtype, error=str(exc))
                 continue
 
-        logger.warning("dns_persistent_timeout_assumed_exists", domain=domain)
-        return True
+        raise TimeoutError("Domain lookup inconclusive")
 
     logger.debug("dns_no_records_found", domain=domain)
     return False
@@ -130,6 +129,8 @@ def get_mx_records(domain: str) -> list[str]:
     try:
         answers = _resolver.resolve(domain, "MX")
         records = sorted(answers, key=lambda r: r.preference)
+        if any(str(r.exchange) == "." for r in records):
+            return []  # Explicit null MX forbids address-record fallback.
         mx_list = [str(r.exchange).rstrip(".") for r in records]
         mx_list = [mx for mx in mx_list if mx and "." in mx]
         if mx_list:
@@ -140,13 +141,17 @@ def get_mx_records(domain: str) -> list[str]:
         return []
     except dns.exception.Timeout:
         mx_timed_out = True
-    except (dns.resolver.NoAnswer, Exception) as exc:
-        logger.debug("dns_mx_query_failed", domain=domain, error=str(exc))
+    except dns.resolver.NoAnswer:
+        pass
+    except dns.exception.DNSException as exc:
+        raise RuntimeError("MX lookup unavailable") from exc
 
     if mx_timed_out:
         try:
             answers = _retry_resolver.resolve(domain, "MX")
             records = sorted(answers, key=lambda r: r.preference)
+            if any(str(r.exchange) == "." for r in records):
+                return []
             mx_list = [str(r.exchange).rstrip(".") for r in records]
             mx_list = [mx for mx in mx_list if mx and "." in mx]
             if mx_list:
@@ -154,16 +159,20 @@ def get_mx_records(domain: str) -> list[str]:
                 return mx_list
         except dns.resolver.NXDOMAIN:
             return []
+        except dns.resolver.NoAnswer:
+            pass
         except Exception as exc:
-            logger.debug("dns_mx_retry_query_failed", domain=domain, error=str(exc))
+            raise TimeoutError("MX lookup unavailable") from exc
 
     # Fallback to A record if no MX records found
     try:
         _resolver.resolve(domain, "A")
         logger.debug("dns_mx_fallback_to_a", domain=domain)
         return [domain]
-    except Exception as exc:
-        logger.debug("dns_a_record_failed_for_mx_fallback", domain=domain, error=str(exc))
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        pass
+    except dns.exception.DNSException as exc:
+        raise RuntimeError("Address lookup unavailable") from exc
 
     logger.debug("dns_no_mx_or_a_records", domain=domain)
     return []
@@ -182,13 +191,12 @@ def get_spf_record(domain: str) -> Optional[str]:
     try:
         answers = _resolver.resolve(domain, "TXT")
         for record in answers:
-            txt = str(record).strip('"')
-            if txt.startswith("v=spf1"):
+            txt = b''.join(record.strings).decode('utf-8', errors='replace').strip()
+            if txt.lower().split()[:1] == ['v=spf1']:
                 logger.debug("dns_spf_record_found", domain=domain)
                 return txt
-    except Exception as exc:
-        logger.debug("dns_spf_query_failed", domain=domain, error=str(exc))
-        pass
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return None
 
     logger.debug("dns_no_spf_record", domain=domain)
     return None
@@ -207,13 +215,12 @@ def get_dmarc_record(domain: str) -> Optional[str]:
     try:
         answers = _resolver.resolve(f"_dmarc.{domain}", "TXT")
         for record in answers:
-            txt = str(record).strip('"')
-            if txt.startswith("v=DMARC1"):
+            txt = b''.join(record.strings).decode('utf-8', errors='replace').strip()
+            if txt.split(';', 1)[0].strip().lower() == 'v=dmarc1':
                 logger.debug("dns_dmarc_record_found", domain=domain)
                 return txt
-    except Exception as exc:
-        logger.debug("dns_dmarc_query_failed", domain=domain, error=str(exc))
-        pass
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        return None
 
     logger.debug("dns_no_dmarc_record", domain=domain)
     return None

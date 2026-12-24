@@ -56,16 +56,6 @@ def get_executor() -> ThreadPoolExecutor:
     return _executor
 
 
-def is_executor_initialized() -> bool:
-    """
-    Check if the global executor has been initialized.
-
-    Returns:
-        bool: True if executor is initialized, False otherwise
-    """
-    return _executor is not None
-
-
 def shutdown_executor(wait: bool = True) -> None:
     """
     Shutdown the global executor gracefully.

@@ -1,3 +1,4 @@
+import asyncio
 """
 Admin endpoints for the API Keys management dashboard.
 
@@ -6,7 +7,7 @@ signed token (see utils/admin_auth.py), valid 24 hours. Every other endpoint
 here requires that token via the X-Admin-Token header (`require_admin`).
 """
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
 from sqlalchemy import select, func
@@ -255,5 +256,5 @@ async def disposable_list_health():
 @router.post("/disposable-list/refresh", dependencies=[Depends(require_admin)])
 async def disposable_list_refresh():
     """Manually trigger a refresh of the disposable domain list from upstream sources."""
-    success = refresh_disposable_list()
+    success = await asyncio.to_thread(refresh_disposable_list())
     return {"message": "refreshed", "success": success}

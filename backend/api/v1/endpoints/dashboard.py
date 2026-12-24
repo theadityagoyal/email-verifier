@@ -1,20 +1,22 @@
-import io
-from datetime import datetime, timedelta, timezone
+import asyncio
+from services import domain_report as report
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import and_, case, cast, Date, delete, func, Integer, or_, select, text
+from sqlalchemy import and_, case, cast, delete, func, Integer, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-import pandas as pd
+import csv
+from tempfile import SpooledTemporaryFile
+from services.dashboard_cache import cached_read
 from models.database import get_db
 from models.models import Email, Domain, Job, EmailStatus, JobStatus
 from schemas.schemas import (
     DashboardStats, PaginatedEmailsResponse, DomainStats,
     EmailVerifyResponse,
-    ActiveJob, DomainOverview, PaginatedDomainsResponse,
+    DomainOverview, PaginatedDomainsResponse,
     FlaggedOverview, DomainSummary,
 )
-from utils.config import settings
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
 
@@ -39,7 +41,6 @@ PROCESSING_TIME_WINDOW_HOURS = 24
 
 MAX_REASONABLE_PROCESSING_SECONDS = 300
 
-DOMAIN_SORT_OPTIONS = {"risk", "total", "trust", "domain", "newest"}
 LEGACY_SORT_MAP = {
     "risk": ("risk_percent", "desc"),
     "total": ("total_emails", "desc"),
@@ -59,19 +60,21 @@ FLAGGED_FILTER_OPTIONS = {"any", "disposable", "role_based", "catch_all"}
 
 # Reason filter options (map to backend reason_code values)
 REASON_FILTER_MAP = {
-    "smtp_rejected": ["SMTP_REJECTED", "SMTP_BLOCKED"],
+    "smtp_rejected": ["SMTP_REJECTED"],
     "catch_all": ["CATCH_ALL_MASKED"],
     "disposable": ["DISPOSABLE_DOMAIN"],
     "role_based": ["ROLE_BASED_ADDRESS"],
     "domain_not_found": ["DOMAIN_NOT_FOUND"],
     "invalid_syntax": ["SYNTAX_INVALID"],
     "mx_missing": ["NO_MX_RECORDS"],
-    "temp_failure": ["SMTP_TEMP_FAILURE", "SMTP_RATE_LIMITED", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
+    "temp_failure": ["SMTP_TIMEOUT", "SMTP_BLOCKED", "SMTP_TEMP_FAILURE", "SMTP_RATE_LIMITED", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
     # FIX: determine_sub_status() can return "smtp_mailbox_full" (reason_code
     # SMTP_MAILBOX_FULL) for SmtpOutcome.MAILBOX_FULL, but no filter group
     # ever included it — those emails had no matching "Reason" filter option.
     "mailbox_full": ["SMTP_MAILBOX_FULL"],
     "unknown": ["UNKNOWN_ERROR"],
+    "unconfirmed": ["MAILBOX_ACCEPTED_UNVERIFIED"],
+    "provider_risk": ["MAILBOX_CONFIRMED_HIGH_RISK_PROVIDER"],
 }
 
 
@@ -87,21 +90,21 @@ DOMAIN_MX_STATUS_OPTIONS = {"Valid", "No MX", "Unknown"}
 DOMAIN_FLAG_OPTIONS = {"Disposable", "Role Based", "Catch All"}
 
 
-def bucket_case():
+def bucket_case(source=Email):
     return case(
-        (Email.disposable.is_(True), "unsafe"),
+        (source.status == EmailStatus.processing, "processing"),
+        (source.status == EmailStatus.error, "error"),
+        (source.disposable.is_(True), "unsafe"),
         (
             and_(
-                Email.status.in_(SAFE_STATUSES),
-                or_(Email.role_based.is_(True), Email.catch_all.is_(True)),
+                source.status.in_(SAFE_STATUSES),
+                or_(source.role_based.is_(True), source.catch_all.is_(True)),
             ),
             "risky",
         ),
-        (Email.status.in_(SAFE_STATUSES), "safe"),
-        (Email.status.in_(RISKY_STATUSES), "risky"),
-        (Email.status.in_(UNSAFE_STATUSES), "unsafe"),
-        (Email.status == EmailStatus.processing, "processing"),
-        (Email.status == EmailStatus.error, "error"),
+        (source.status.in_(SAFE_STATUSES), "safe"),
+        (source.status.in_(RISKY_STATUSES), "risky"),
+        (source.status.in_(UNSAFE_STATUSES), "unsafe"),
         else_="unsafe",
     )
 
@@ -114,17 +117,16 @@ async def _compute_dashboard_trends(db: AsyncSession):
     window_expr = case((Email.created_at >= day_start, "recent"), else_="previous")
     bucket_expr = bucket_case()
 
-    status_rows = (
-        await db.execute(
-            select(Email.status, window_expr.label("window"), func.count(Email.id))
-            .where(Email.created_at >= prev_start)
-            .group_by(Email.status, window_expr)
-        )
-    ).all()
-
-    status_window_map: dict = {}
-    for status, window, count in status_rows:
-        status_window_map.setdefault(status, {})[window] = count
+    rows = (await db.execute(
+        select(Email.status, bucket_expr, window_expr, func.count(Email.id))
+        .where(Email.created_at >= prev_start)
+        .group_by(Email.status, bucket_expr, window_expr)
+    )).all()
+    status_window_map, bucket_window_map = {}, {}
+    for status, bucket, window, count in rows:
+        for mapping, key in ((status_window_map, status), (bucket_window_map, bucket)):
+            counts = mapping.setdefault(key, {})
+            counts[window] = counts.get(window, 0) + count
 
     per_status_trend = {}
     for s in ALL_STATUSES:
@@ -133,18 +135,6 @@ async def _compute_dashboard_trends(db: AsyncSession):
         prev = windows.get("previous", 0)
         per_status_trend[s.value] = recent - prev
 
-    bucket_rows = (
-        await db.execute(
-            select(bucket_expr.label("bucket"), window_expr.label("window"), func.count(Email.id))
-            .where(Email.created_at >= prev_start)
-            .group_by(bucket_expr, window_expr)
-        )
-    ).all()
-
-    bucket_window_map: dict = {}
-    for bucket, window, count in bucket_rows:
-        bucket_window_map.setdefault(bucket, {})[window] = count
-
     bucket_trend_pct = {}
     total_recent = 0
     total_prev = 0
@@ -152,9 +142,8 @@ async def _compute_dashboard_trends(db: AsyncSession):
         windows = bucket_window_map.get(b, {})
         recent = windows.get("recent", 0)
         prev = windows.get("previous", 0)
-        if b in ["safe", "risky", "unsafe", "processing"]:
-            total_recent += recent
-            total_prev += prev
+        total_recent += recent
+        total_prev += prev
         if prev > 0:
             bucket_trend_pct[b] = round(((recent - prev) / prev) * 100, 1)
         else:
@@ -172,50 +161,21 @@ async def _compute_speed_and_processing_time(db: AsyncSession):
     now = utc_now_naive()
 
     speed_start = now - timedelta(minutes=SPEED_WINDOW_MINUTES)
-    speed_count_row = await db.execute(
-        select(func.count(Email.id)).where(
-            Email.verified_at.isnot(None),
-            Email.verified_at >= speed_start
-        )
-    )
-    speed_count = speed_count_row.scalar() or 0
-    verification_speed = round(speed_count / (SPEED_WINDOW_MINUTES * 60), 1)
-
     proc_start = now - timedelta(hours=PROCESSING_TIME_WINDOW_HOURS)
-    diff_expr = func.timestampdiff(text("SECOND"), Email.created_at, Email.verified_at)
-
-    avg_seconds_row = await db.execute(
-        select(func.avg(diff_expr)).where(
-            Email.verified_at.isnot(None),
-            Email.created_at.isnot(None),
-            Email.verified_at >= proc_start,
-            Email.status.in_(ALL_STATUSES),
-            diff_expr.between(0, MAX_REASONABLE_PROCESSING_SECONDS),
-        )
-    )
-    avg_seconds = avg_seconds_row.scalar()
-
-    if avg_seconds is not None and avg_seconds > 0:
-        avg_processing_time_ms = round(float(avg_seconds) * 1000, 1)
-    else:
-        fallback_row = await db.execute(
-            select(func.avg(diff_expr)).where(
-                Email.verified_at.isnot(None),
-                Email.created_at.isnot(None),
-                Email.verified_at >= now - timedelta(hours=48),
-                diff_expr.between(0, MAX_REASONABLE_PROCESSING_SECONDS),
-            )
-        )
-        fallback_seconds = fallback_row.scalar()
-        if fallback_seconds is not None and fallback_seconds > 0:
-            avg_processing_time_ms = round(float(fallback_seconds) * 1000, 1)
-        else:
-            avg_processing_time_ms = 0.0
-
-    return verification_speed, avg_processing_time_ms
+    diff = func.timestampdiff(text("SECOND"), Email.created_at, Email.verified_at)
+    valid = diff.between(0, MAX_REASONABLE_PROCESSING_SECONDS)
+    recent = and_(valid, Email.verified_at >= proc_start, Email.status.in_(ALL_STATUSES))
+    count, average, fallback, latest = (await db.execute(select(
+        func.count(case((Email.verified_at >= speed_start, 1))),
+        func.avg(case((recent, diff))),
+        func.avg(case((and_(valid, Email.verified_at >= now - timedelta(hours=48)), diff))),
+        select(func.max(Email.verified_at)).correlate(None).scalar_subquery(),
+    ).where(Email.verified_at >= now - timedelta(hours=48)))).one()
+    return (round(count / (SPEED_WINDOW_MINUTES * 60), 1),
+            round(float(average if average is not None else (fallback or 0)) * 1000, 1), latest)
 
 
-async def _compute_flagged_overview(db: AsyncSession):
+async def _compute_flagged_overview(db: AsyncSession, total_emails, total_flagged, high_priority):
     now = utc_now_naive()
     day_start = now - timedelta(hours=24)
     prev_start = now - timedelta(hours=48)
@@ -224,61 +184,30 @@ async def _compute_flagged_overview(db: AsyncSession):
 
     flagged_expr = or_(Email.disposable.is_(True), Email.role_based.is_(True), Email.catch_all.is_(True))
 
-    totals_row = (
-        await db.execute(
-            select(
-                func.sum(case((flagged_expr, 1), else_=0)),
-                func.sum(cast(Email.disposable, Integer)),
-            )
-        )
-    ).one()
-    total_flagged = totals_row[0] or 0
-    high_priority = totals_row[1] or 0
+    def count_if(expr):
+        return func.count(case((expr, 1)))
 
-    total_emails = (await db.execute(select(func.count(Email.id)))).scalar() or 0
-    flag_rate = round((total_flagged / total_emails) * 100, 1) if total_emails else 0.0
-
-    last_7_days = (
-        await db.execute(
-            select(func.sum(case((flagged_expr, 1), else_=0))).where(Email.created_at >= week_start)
-        )
-    ).scalar() or 0
+    today = Email.created_at >= day_start
+    previous = and_(Email.created_at >= prev_start, Email.created_at < day_start)
+    disposable = Email.disposable.is_(True)
+    (last_7_days, prev_week_flagged,
+     rt, pt, rf, pf, rd, pd_count) = (await db.execute(select(
+        count_if(and_(flagged_expr, Email.created_at >= week_start)),
+        count_if(and_(flagged_expr, Email.created_at >= prev_week_start, Email.created_at < week_start)),
+        count_if(today), count_if(previous), count_if(and_(today, flagged_expr)),
+        count_if(and_(previous, flagged_expr)), count_if(and_(today, disposable)),
+        count_if(and_(previous, disposable)),
+    ).where(Email.created_at >= prev_week_start))).one()
+    flag_rate = round(total_flagged * 100 / total_emails, 1) if total_emails else 0.0
 
     def pct_delta(recent_val, prev_val):
         if prev_val:
             return round(((recent_val - prev_val) / prev_val) * 100, 1)
         return 100.0 if recent_val else 0.0
 
-    window_expr = case((Email.created_at >= day_start, "recent"), else_="previous")
-    trend_rows = (
-        await db.execute(
-            select(
-                window_expr.label("window"),
-                func.sum(case((flagged_expr, 1), else_=0)).label("flagged"),
-                func.sum(cast(Email.disposable, Integer)).label("disposable"),
-                func.count(Email.id).label("total"),
-            )
-            .where(Email.created_at >= prev_start)
-            .group_by(window_expr)
-        )
-    ).all()
-    tw = {row.window: row for row in trend_rows}
-    recent, prev = tw.get("recent"), tw.get("previous")
-
-    total_flagged_trend_pct = pct_delta(float(recent.flagged) if recent else 0.0, float(prev.flagged) if prev else 0.0)
-    high_priority_trend_pct = pct_delta(float(recent.disposable) if recent else 0.0, float(prev.disposable) if prev else 0.0)
-
-    recent_rate = float(recent.flagged / recent.total * 100) if recent and recent.total else 0.0
-    prev_rate = float(prev.flagged / prev.total * 100) if prev and prev.total else 0.0
-    flag_rate_trend_pct = round(recent_rate - prev_rate, 1)
-
-    prev_week_flagged = (
-        await db.execute(
-            select(func.sum(case((flagged_expr, 1), else_=0))).where(
-                Email.created_at >= prev_week_start, Email.created_at < week_start
-            )
-        )
-    ).scalar() or 0
+    total_flagged_trend_pct = pct_delta(rf, pf)
+    high_priority_trend_pct = pct_delta(rd, pd_count)
+    flag_rate_trend_pct = round((100 * rf / rt if rt else 0) - (100 * pf / pt if pt else 0), 1)
     last_7_days_trend_pct = pct_delta(last_7_days, prev_week_flagged)
 
     return FlaggedOverview(
@@ -293,147 +222,35 @@ async def _compute_flagged_overview(db: AsyncSession):
     )
 
 
-async def _compute_domain_summary(db: AsyncSession, domain_map: dict, bucket_expr):
-    now = utc_now_naive()
-    week_start = now - timedelta(days=TREND_WINDOW_DAYS)
-    prev_week_start = now - timedelta(days=TREND_WINDOW_DAYS * 2)
-    prev_week_start_minus = prev_week_start - timedelta(days=TREND_WINDOW_DAYS)
-
-    all_domains = list(domain_map.values())
-    for d in all_domains:
-        denom_d = d["safe"] + d["risky"] + d["unsafe"]
-        d["risk_pct"] = round(((d["risky"] + d["unsafe"]) / denom_d) * 100) if denom_d > 0 else 0
-
-    sample_domains = [d for d in all_domains if (d["safe"] + d["risky"] + d["unsafe"]) >= LOW_SAMPLE_THRESHOLD]
-    total_domains_count = len(all_domains)
+def _compute_domain_summary(domain_map):
+    sample_domains = [d for d in domain_map.values() if not d["low_sample"]]
+    total_domains_count = len(domain_map)
     avg_reputation = (
-        round(sum(100 - d["risk_pct"] for d in sample_domains) / len(sample_domains))
+        round(sum(100 - d["risk_percent"] for d in sample_domains) / len(sample_domains))
         if sample_domains else 0
     )
-    high_risk_count = sum(1 for d in sample_domains if d["risk_pct"] >= RISK_WATCH_MAX)
+    high_risk_count = sum(d["verdict"] == "High Risk" for d in sample_domains)
 
     def pct_delta(cur, prev):
         if prev:
             return round(((cur - prev) / prev) * 100, 1)
         return 100.0 if cur else 0.0
 
-    # Helper function to compute trend from rows
-    def _compute_trend_from_rows(rows, domain_names, trend_delta_pct):
-        trends = {}
-        for domain, window, bad, total in rows:
-            if domain not in trends:
-                trends[domain] = {}
-            trends[domain][window] = (bad, total)
-        result = {}
-        for domain in domain_names:
-            if domain not in trends:
-                result[domain] = "stable"
-                continue
-            windows = trends[domain]
-            recent = windows.get("recent", (0, 0))
-            previous = windows.get("previous", (0, 0))
-            r_bad_raw, r_tot_raw = recent
-            p_bad_raw, p_tot_raw = previous
-            # Convert to float to avoid Decimal/float incompatibility
-            if r_bad_raw is not None:
-                r_bad = float(r_bad_raw)
-            else:
-                r_bad = 0.0
-            if r_tot_raw is not None:
-                r_tot = float(r_tot_raw)
-            else:
-                r_tot = 0.0
-            if p_bad_raw is not None:
-                p_bad = float(p_bad_raw)
-            else:
-                p_bad = 0.0
-            if p_tot_raw is not None:
-                p_tot = float(p_tot_raw)
-            else:
-                p_tot = 0.0
-            if r_tot == 0 or p_tot == 0:
-                trend = "stable"
-            else:
-                r_pct = (r_bad / r_tot) * 100.0
-                p_pct = (p_bad / p_tot) * 100.0
-                delta = r_pct - p_pct
-                if delta < -trend_delta_pct:
-                    trend = "down"
-                elif delta > trend_delta_pct:
-                    trend = "up"
-                else:
-                    trend = "stable"
-            result[domain] = trend
-        return result
+    def improving(row, window):
+        bad, total = row["_windows"][window]
+        old_bad, old_total = row["_windows"][window + 1]
+        return bool(total and old_total and
+                    (old_bad * total - bad * old_total) * 100 > TREND_DELTA_PCT * total * old_total)
 
-    domain_names = [d["domain"] for d in sample_domains]
-
-    # Compute current trend: recent week [week_start, now) vs previous week [prev_week_start, week_start)
-    current_trend = {}
-    if domain_names:
-        window_expr_current = case(
-            (Email.created_at >= week_start, "recent"),
-            else_="previous"
-        )
-        rows_current = (
-            await db.execute(
-                select(
-                    Email.domain,
-                    window_expr_current.label("window"),
-                    func.sum(case((bucket_expr.in_(["risky", "unsafe"]), 1), else_=0)).label("bad"),
-                    func.count(Email.id).label("total"),
-                )
-                .where(Email.domain.in_(domain_names), Email.created_at >= prev_week_start)
-                .group_by(Email.domain, window_expr_current)
-            )
-        ).all()
-        current_trend = _compute_trend_from_rows(rows_current, domain_names, TREND_DELTA_PCT)
-
-    # Compute prior trend: recent week [prev_week_start, week_start) vs previous week [prev_week_start_minus, prev_week_start)
-    prior_trend = {}
-    if domain_names:
-        window_expr_prior = case(
-            (Email.created_at >= prev_week_start, "recent"),
-            else_="previous"
-        )
-        rows_prior = (
-            await db.execute(
-                select(
-                    Email.domain,
-                    window_expr_prior.label("window"),
-                    func.sum(case((bucket_expr.in_(["risky", "unsafe"]), 1), else_=0)).label("bad"),
-                    func.count(Email.id).label("total"),
-                )
-                .where(Email.domain.in_(domain_names), Email.created_at >= prev_week_start_minus, Email.created_at < week_start)
-                .group_by(Email.domain, window_expr_prior)
-            )
-        ).all()
-        prior_trend = _compute_trend_from_rows(rows_prior, domain_names, TREND_DELTA_PCT)
-
-    improving_count = sum(1 for trend in current_trend.values() if trend == "down")
-    prior_improving_count = sum(1 for trend in prior_trend.values() if trend == "down")
-
-    # Previous week's statistics: [prev_week_start, week_start)
-    prev_week_rows = (
-        await db.execute(
-            select(Email.domain, bucket_expr.label("bucket"), func.count(Email.id))
-            .where(Email.domain.isnot(None), Email.created_at >= prev_week_start, Email.created_at < week_start)
-            .group_by(Email.domain, bucket_expr)
-        )
-    ).all()
-    prev_map = {}
-    for domain, bucket, count in prev_week_rows:
-        entry = prev_map.setdefault(domain, {"safe": 0, "risky": 0, "unsafe": 0})
-        entry[bucket] = entry.get(bucket, 0) + count
-
+    improving_count = sum(improving(d, 0) for d in sample_domains)
+    prior_improving_count = sum(improving(d, 1) for d in sample_domains)
+    prev_total_domains = sum(row["_previous_seen"] for row in domain_map.values())
     prev_sample = []
-    for domain, e in prev_map.items():
-        denom_p = e.get("safe", 0) + e.get("risky", 0) + e.get("unsafe", 0)
-        if denom_p >= LOW_SAMPLE_THRESHOLD:
-            risk_pct_p = round(((e.get("risky", 0) + e.get("unsafe", 0)) / denom_p) * 100)
-            prev_sample.append(risk_pct_p)
+    for row in domain_map.values():
+        bad, total = row["_windows"][1]
+        if total >= LOW_SAMPLE_THRESHOLD:
+            prev_sample.append(bad * 100 / total)
 
-    prev_total_domains = len(prev_map)
     prev_avg_reputation = round(sum(100 - r for r in prev_sample) / len(prev_sample)) if prev_sample else 0
     prev_high_risk_count = sum(1 for r in prev_sample if r >= RISK_WATCH_MAX)
 
@@ -449,83 +266,91 @@ async def _compute_domain_summary(db: AsyncSession, domain_map: dict, bucket_exp
     )
 
 
+@cached_read(15)
+async def _counts(db):
+    # Collapse repeated status/flag combinations before evaluating the verdict.
+    fields = (Email.status, Email.disposable, Email.role_based, Email.catch_all)
+    grouped = select(*fields, func.count().label("n")).group_by(*fields).subquery().c
+    rows = (await db.execute(select(
+        grouped.status, bucket_case(grouped), grouped.n,
+        case((grouped.disposable.is_(True), grouped.n), else_=0),
+        case((grouped.role_based.is_(True), grouped.n), else_=0),
+        case((grouped.catch_all.is_(True), grouped.n), else_=0),
+    ))).all()
+    statuses = {item.value: 0 for item in ALL_STATUSES}
+    buckets = dict.fromkeys(("safe", "risky", "unsafe", "processing", "error"), 0)
+    flags = dict.fromkeys(("disposable", "role_based", "catch_all"), 0)
+    total = flagged = 0
+    for status, name, count, *sums in rows:
+        if any(sums):
+            flagged += count
+        total += count
+        if status in statuses:
+            statuses[status.value] += count
+        buckets[name] += count
+        for key, value in zip(flags, sums):
+            flags[key] += int(value or 0)
+    checked = buckets["safe"] + buckets["risky"] + buckets["unsafe"]
+    trust = round(100 * buckets["safe"] / checked) if checked else 0
+    return total, statuses, buckets, trust, flags, flagged
+
+
+@router.get("/dashboard/summary")
+@cached_read()
+async def verification_summary(db: AsyncSession = Depends(get_db)):
+    total, _, _, trust, _, _ = await _counts(db=db)
+    _, average, _ = await _compute_speed_and_processing_time(db)
+    return {"total_emails": total, "trust_score": trust, "avg_processing_time_ms": average}
+
+
+IST_OFFSET = timedelta(hours=5, minutes=30)
+
+
+def _day_start(days, now):
+    return (now + IST_OFFSET).replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+
+
+@router.get("/dashboard/activity")
+@cached_read()
+async def _activity(days: int = Query(7, ge=1, le=365), db: AsyncSession = Depends(get_db)):
+    """Current classifications grouped by the date each address was added."""
+    start = _day_start(days, utc_now_naive())
+    day = func.date(func.timestampadd(text("MINUTE"), 330, Email.created_at))
+    bucket = bucket_case()
+    rows = (await db.execute(
+        select(day, bucket, func.count(Email.id))
+        .where(Email.created_at >= start - IST_OFFSET,
+               Email.created_at < start + timedelta(days=days) - IST_OFFSET)
+        .group_by(day, bucket)
+    )).all()
+    daily = {}
+    for offset in range(days):
+        date = (start + timedelta(days=offset)).date().isoformat()
+        daily[date] = dict(date=date, safe=0, risky=0, unsafe=0, processing=0, error=0)
+    for date, name, count in rows:
+        daily[str(date)][name] = count
+    return list(daily.values())
+
+
+@router.get("/dashboard/overview")
+@cached_read()
+async def dashboard_overview(db: AsyncSession = Depends(get_db)):
+    total, _, buckets, _, flags, flagged = await _counts(db=db)
+    job = (await db.execute(
+        select(Job.job_id, Job.file_name, Job.processed, Job.total)
+        .where(Job.status == JobStatus.processing)
+        .order_by(Job.started_at.desc(), Job.job_id).limit(1)
+    )).mappings().first()
+    return {"total": total, "buckets": buckets, "flags": flags, "flagged": flagged,
+            "active_job": dict(job) if job else None}
+
+
 @router.get("/dashboard/stats", response_model=DashboardStats)
+@cached_read()
 async def get_dashboard_stats(days: int = Query(7, ge=1, le=365), db: AsyncSession = Depends(get_db)):
-    total_result = await db.execute(select(func.count(Email.id)))
-    total_emails = total_result.scalar() or 0
-
-    status_rows = (
-        await db.execute(select(Email.status, func.count(Email.id)).group_by(Email.status))
-    ).all()
-    raw_status_counts = {row[0]: row[1] for row in status_rows}
-    per_status_counts = {s.value: raw_status_counts.get(s, 0) for s in ALL_STATUSES}
-
-    bucket_expr = bucket_case()
-    bucket_rows = (
-        await db.execute(select(bucket_expr.label("bucket"), func.count(Email.id)).group_by(bucket_expr))
-    ).all()
-    raw_bucket_counts = {row[0]: row[1] for row in bucket_rows}
-    bucket_counts = {
-        "safe": raw_bucket_counts.get("safe", 0),
-        "risky": raw_bucket_counts.get("risky", 0),
-        "unsafe": raw_bucket_counts.get("unsafe", 0),
-        "processing": raw_bucket_counts.get("processing", 0),
-        "error": raw_bucket_counts.get("error", 0),
-    }
-
-    denom = bucket_counts["safe"] + bucket_counts["risky"] + bucket_counts["unsafe"]
-    trust_score = round((bucket_counts["safe"] / denom) * 100) if denom > 0 else 0
-
-    flag_row = (
-        await db.execute(
-            select(
-                func.sum(cast(Email.disposable, Integer)),
-                func.sum(cast(Email.role_based, Integer)),
-                func.sum(cast(Email.catch_all, Integer)),
-            )
-        )
-    ).one()
-    flagged_counts = {
-        "disposable": flag_row[0] or 0,
-        "role_based": flag_row[1] or 0,
-        "catch_all": flag_row[2] or 0,
-    }
-
-    # Build domain_map for _compute_domain_summary (used by domain_summary field)
-    domain_bucket_rows = (
-        await db.execute(
-            select(Email.domain, bucket_expr.label("bucket"), func.count(Email.id))
-            .where(Email.domain.isnot(None))
-            .group_by(Email.domain, bucket_expr)
-        )
-    ).all()
-
-    domain_map = {}
-    for domain, bucket, count in domain_bucket_rows:
-        entry = domain_map.setdefault(
-            domain, {"domain": domain, "safe": 0, "risky": 0, "unsafe": 0, "processing": 0, "total": 0}
-        )
-        entry[bucket] = count
-        entry["total"] += count
-
-    start_date = utc_now_naive() - timedelta(days=days)
-    daily_rows = (
-        await db.execute(
-            select(func.date(Email.created_at).label("day"), bucket_expr.label("bucket"), func.count(Email.id))
-            .where(Email.created_at >= start_date)
-            .group_by("day", bucket_expr)
-            .order_by("day")
-        )
-    ).all()
-
-    daily_map = {}
-    for day, bucket, count in daily_rows:
-        day_str = str(day)
-        entry = daily_map.setdefault(
-            day_str, {"date": day_str, "safe": 0, "risky": 0, "unsafe": 0, "processing": 0}
-        )
-        entry[bucket] = count
-    daily_volume = sorted(daily_map.values(), key=lambda d: d["date"])
+    domain_map = await report.snapshot(_report_rows)
+    total_emails, per_status_counts, bucket_counts, trust_score, flagged_counts, flagged = await _counts(db=db)
+    daily_volume = await _activity(db=db, days=days)
 
     active_job_row = (
         await db.execute(
@@ -544,15 +369,9 @@ async def get_dashboard_stats(days: int = Query(7, ge=1, le=365), db: AsyncSessi
         }
 
     per_status_trend, bucket_trend_pct, total_emails_trend_pct = await _compute_dashboard_trends(db)
-    verification_speed, avg_processing_time_ms = await _compute_speed_and_processing_time(db)
-    flagged_overview = await _compute_flagged_overview(db)
-    domain_summary = await _compute_domain_summary(db, domain_map, bucket_expr)
-
-    # Query actual last successful verification time from database
-    last_sync_result = await db.execute(
-        select(func.max(Email.verified_at)).where(Email.verified_at.isnot(None))
-    )
-    last_sync_at = last_sync_result.scalar()
+    verification_speed, avg_processing_time_ms, last_sync_at = await _compute_speed_and_processing_time(db)
+    flagged_overview = await _compute_flagged_overview(db, total_emails, flagged, flagged_counts["disposable"])
+    domain_summary = await asyncio.to_thread(_compute_domain_summary, domain_map)
 
     return DashboardStats(
         total_emails=total_emails,
@@ -574,40 +393,225 @@ async def get_dashboard_stats(days: int = Query(7, ge=1, le=365), db: AsyncSessi
     )
 
 @router.get("/dashboard/domains/new-per-day")
+@cached_read()
 async def get_new_domains_per_day(
     days: int = Query(default=7, ge=1, le=90),
     db: AsyncSession = Depends(get_db),
 ):
     """Return count of domains first seen per day for the last N days."""
-    from models.models import Email
-    from sqlalchemy import cast, Date, func, select
+    data = await report.snapshot(_report_rows)
+    start_date = _day_start(days, utc_now_naive()) - IST_OFFSET
+    counts = {}
+    for row in data.values():
+        first = row["first_seen"]
+        if first is not None and first >= start_date:
+            key = (first + IST_OFFSET).date().isoformat()
+            counts[key] = counts.get(key, 0) + 1
+    dates = [(start_date + IST_OFFSET + timedelta(days=i)).date().isoformat() for i in range(days)]
+    return [{"date": day, "count": counts.get(day, 0)} for day in dates]
 
-    # Use the domain aggregate subquery approach - get first_seen per domain
-    domain_subq = (
-        select(
-            Email.domain.label("domain"),
-            func.min(Email.created_at).label("first_seen"),
-        )
-        .where(Email.domain.isnot(None))
-        .group_by(Email.domain)
-        .subquery()
+
+def _display_reason():
+    # Older inconclusive SMTP outcomes were saved as hard rejections.
+    return case(
+        (and_(Email.reason_code == "SMTP_REJECTED",
+              Email.smtp_outcome == "evasion_suspected"), "MAILBOX_ACCEPTED_UNVERIFIED"),
+        else_=Email.reason_code,
     )
 
-    start_date = utc_now_naive() - timedelta(days=days)
 
-    rows = (
-        await db.execute(
-            select(
-                cast(domain_subq.c.first_seen, Date).label("date"),
-                func.count(domain_subq.c.domain).label("count"),
-            )
-            .where(domain_subq.c.first_seen >= start_date)
-            .group_by(cast(domain_subq.c.first_seen, Date))
-            .order_by(cast(domain_subq.c.first_seen, Date))
+def _email_row(row):
+    item = EmailVerifyResponse.model_validate(row)
+    if item.reason_code == "SMTP_REJECTED" and (item.smtp_outcome or "").lower() == "evasion_suspected":
+        item.reason_code = "MAILBOX_ACCEPTED_UNVERIFIED"
+        item.sub_status = "mailbox_accepted_unverified"
+        item.smtp_valid = None
+    if item.sub_status == "smtp_ambiguous_trusted":
+        item.smtp_valid = None
+    return item
+
+
+def _upload_addresses(key, filename):
+    from api.v1.endpoints.bulk import _original_sheet
+    _, column, rows = _original_sheet(key, filename)
+    return {row[column].strip().lower() for row in rows
+            if column < len(row) and "@" in row[column]}
+
+
+@cached_read(60)
+async def _upload_scope(job_id, db):
+    """Keep original membership when re-verification moves the unique email row."""
+    if not job_id:
+        return None
+    job = await db.scalar(select(Job).where(Job.job_id == job_id))
+    if not job:
+        raise HTTPException(404, "Upload not found")
+    linked = Email.job_id == job_id
+    if job.status != JobStatus.completed or not job.s3_key:
+        return linked
+    # Most files still have all their addresses. Prefer the indexed job_id
+    # lookup and only open the sheet when some links have moved.
+    if job.total and await db.scalar(select(func.count(Email.id)).where(linked)) == job.total:
+        return linked
+    try:
+        addresses = await asyncio.to_thread(_upload_addresses, job.s3_key, job.file_name)
+    except FileNotFoundError:
+        return linked
+    except Exception as exc:
+        raise HTTPException(422, "Could not read the original upload") from exc
+    match = Email.email.in_(addresses)
+    if job.created_at:
+        match = and_(match, Email.verified_at >= job.created_at)
+    return or_(linked, match)
+
+
+def _email_query(search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, scope=None):
+    query = select(Email)
+    if scope is not None:
+        query = query.where(scope)
+
+    if search:
+        query = query.where(Email.email.contains(search.strip(), autoescape=True))
+
+    BUCKET_NAMES = {"safe", "risky", "unsafe", "processing", "error"}
+    if status:
+        if status in {"processing", "error"}:
+            query = query.where(Email.status == EmailStatus(status))
+        elif status in BUCKET_NAMES:
+            query = query.where(Email.verdict == status)
+        else:
+            try:
+                query = query.where(Email.status == EmailStatus(status))
+            except ValueError:
+                raise HTTPException(422, "Unknown status")
+
+    if domain:
+        if domain_exact:
+            query = query.where(Email.domain == domain.strip().lower())
+        else:
+            query = query.where(Email.domain.contains(domain.strip().lower(), autoescape=True))
+
+    if score_min is not None:
+        query = query.where(Email.score >= score_min)
+    if score_max is not None:
+        query = query.where(Email.score <= score_max)
+
+    if score_min is not None and score_max is not None and score_min > score_max:
+        raise HTTPException(422, "Minimum score exceeds maximum")
+    try:
+        start = datetime.strptime(date_from, "%Y-%m-%d") - IST_OFFSET if date_from else None
+        end = datetime.strptime(date_to, "%Y-%m-%d") - IST_OFFSET + timedelta(days=1) if date_to else None
+    except ValueError:
+        raise HTTPException(422, "Use YYYY-MM-DD for verification dates")
+    if start and end and start >= end:
+        raise HTTPException(422, "Start date must not follow end date")
+    if start:
+        query = query.where(Email.verified_at >= start)
+    if end:
+        query = query.where(Email.verified_at < end)
+
+    if flagged and flagged not in FLAGGED_FILTER_OPTIONS:
+        raise HTTPException(422, "Unknown address flag")
+    if reason and reason not in REASON_FILTER_MAP:
+        raise HTTPException(422, "Unknown reason")
+    if flagged == "any":
+        query = query.where(
+            or_(Email.disposable.is_(True), Email.role_based.is_(True), Email.catch_all.is_(True))
         )
-    ).all()
+    elif flagged in FLAGGED_FILTER_OPTIONS:
+        query = query.where(getattr(Email, flagged).is_(True))
 
-    return [{"date": str(r.date), "count": r.count} for r in rows]
+    # Reason filter (maps to reason_code)
+    if reason and reason in REASON_FILTER_MAP:
+        reason_codes = REASON_FILTER_MAP[reason]
+        if reason in {"smtp_rejected", "unconfirmed"}:
+            query = query.where(Email.reason_code.in_(["SMTP_REJECTED", "MAILBOX_ACCEPTED_UNVERIFIED"]),
+                                _display_reason().in_(reason_codes))
+        else:
+            query = query.where(Email.reason_code.in_(reason_codes))
+
+    return query
+
+
+@cached_read(15)
+async def _filtered_counts(db, criteria):
+    bucket = Email.verdict
+    query = _email_query(*criteria)
+    if criteria[1] in {"safe", "unsafe", "risky", "processing", "error"}:
+        count = (await db.execute(query.with_only_columns(func.count(Email.id)))).scalar_one()
+        return {criteria[1]: count}
+    stmt = query.with_only_columns(bucket, func.count(Email.id)).group_by(bucket)
+    return dict((await db.execute(stmt)).all())
+
+
+def _email_order(sort_by, direction):
+    field = sort_by if sort_by in SORTABLE_EMAIL_FIELDS else "created_at"
+    column = getattr(Email, field)
+    # Match the bucket displayed by the table, including role and catch-all overrides.
+    if field == "status":
+        fields = (Email.verdict, Email.created_at, Email.id)
+        return tuple(col.asc() if direction == "asc" else col.desc() for col in fields)
+    return (column.asc(), Email.id.asc()) if direction == "asc" else (column.desc(), Email.id.desc())
+
+
+
+def _summarize_emails(rows):
+    counts = dict.fromkeys(("safe", "risky", "unsafe", "processing", "error"), 0)
+    reasons = {key: {} for key in counts}
+    names = {code: key for key, codes in REASON_FILTER_MAP.items() for code in codes}
+    for status, code, count in rows:
+        counts[status] += count
+        name = names.get(code)
+        if name and status not in ("processing", "error"):
+            group = reasons[status]
+            group[name] = group.get(name, 0) + count
+    return {"counts": counts, "reasons": reasons}
+
+
+@router.get("/emails/insights")
+@cached_read(30)
+async def email_insights(
+    search: str | None = None, domain: str | None = None, domain_exact: bool = False,
+    score_min: int | None = Query(None, ge=0, le=100),
+    score_max: int | None = Query(None, ge=0, le=100),
+    date_from: str | None = None, date_to: str | None = None,
+    flagged: str | None = None, reason: str | None = None,
+    db: AsyncSession = Depends(get_db),
+    job_id: str | None = None,
+):
+    """Status tabs share one breakdown across all matching pages."""
+    query = _email_query(search, None, domain, domain_exact, score_min, score_max,
+                         date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
+    # Group on indexed columns first, then correct legacy reasons once per group.
+    fields = (Email.verdict, Email.reason_code, Email.smtp_outcome)
+    stmt = query.with_only_columns(*fields, func.count(Email.id)).group_by(*fields)
+    rows = (await db.execute(stmt)).all()
+    return _summarize_emails(
+        (bucket, "MAILBOX_ACCEPTED_UNVERIFIED" if code == "SMTP_REJECTED" and
+         (outcome or "").lower() == "evasion_suspected" else code, count)
+        for bucket, code, outcome, count in rows
+    )
+
+
+@router.get("/emails/rows", response_model=list[EmailVerifyResponse], response_model_exclude_defaults=True)
+@cached_read(15)
+async def email_rows(
+    page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
+    search: str | None = None, status: str | None = None,
+    domain: str | None = None, domain_exact: bool = False,
+    score_min: int | None = Query(None, ge=0, le=100),
+    score_max: int | None = Query(None, ge=0, le=100),
+    date_from: str | None = None, date_to: str | None = None,
+    flagged: str | None = None, reason: str | None = None,
+    sort_by: str = "created_at", sort_order: str = "desc",
+    db: AsyncSession = Depends(get_db),
+    job_id: str | None = None,
+):
+    """Return just the visible rows without waiting for counts."""
+    query = _email_query(search, status, domain, domain_exact, score_min, score_max,
+                         date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
+    stmt = query.order_by(*_email_order(sort_by, sort_order)).offset((page-1)*size).limit(size)
+    return [_email_row(row) for row in (await db.scalars(stmt)).all()]
 
 
 @router.get("/emails", response_model=PaginatedEmailsResponse)
@@ -624,6 +628,7 @@ async def list_emails(
     date_to: str | None = Query(default=None),
     flagged: str | None = Query(default=None),
     reason: str | None = Query(default=None, description=f"One of {sorted(REASON_FILTER_MAP.keys())}"),
+    include_counts: bool = Query(True),
     order: str = Query(default="asc"),
     # FIX (audit #7): real server-side sort. `order` (asc|desc on created_at)
     # is kept for backward compat with existing callers (e.g.
@@ -635,121 +640,60 @@ async def list_emails(
     ),
     sort_order: str = Query(default=DEFAULT_EMAIL_SORT_ORDER, description="asc | desc"),
     db: AsyncSession = Depends(get_db),
+    job_id: str | None = None,
 ):
-    query = select(Email)
-
-    if search:
-        query = query.where(Email.email.ilike(f"%{search}%"))
-
-    BUCKET_NAMES = {"safe", "risky", "unsafe", "processing", "error"}
-    if status:
-        if status in BUCKET_NAMES:
-            query = query.where(bucket_case() == status)
-        else:
-            try:
-                query = query.where(Email.status == EmailStatus(status))
-            except ValueError:
-                pass
-
-    if domain:
-        if domain_exact:
-            query = query.where(func.lower(Email.domain) == domain.lower())
-        else:
-            query = query.where(Email.domain.ilike(f"%{domain}%"))
-
-    if score_min is not None:
-        query = query.where(Email.score >= score_min)
-    if score_max is not None:
-        query = query.where(Email.score <= score_max)
-
-    if date_from:
-        try:
-            df = datetime.strptime(date_from, "%Y-%m-%d")
-            # FIX: was filtering on created_at (first-seen date, immutable
-            # across re-verifications) while the UI labels this "From Date"/
-            # "To Date" directly under a table whose date column is
-            # "Verified" (verified_at, which DOES update on every
-            # re-verification). An email first created weeks ago but
-            # re-verified today wouldn't show up in a "today" filter even
-            # though its displayed "Verified" timestamp said today.
-            query = query.where(Email.verified_at >= df)
-        except ValueError:
-            pass
-    if date_to:
-        try:
-            dt = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
-            query = query.where(Email.verified_at < dt)
-        except ValueError:
-            pass
-
-    if flagged == "any":
-        query = query.where(
-            or_(Email.disposable.is_(True), Email.role_based.is_(True), Email.catch_all.is_(True))
-        )
-    elif flagged in FLAGGED_FILTER_OPTIONS:
-        query = query.where(getattr(Email, flagged).is_(True))
-
-    # Reason filter (maps to reason_code)
-    if reason and reason in REASON_FILTER_MAP:
-        reason_codes = REASON_FILTER_MAP[reason]
-        query = query.where(Email.reason_code.in_(reason_codes))
-
-    total_result = await db.execute(select(func.count()).select_from(query.subquery()))
-    total = total_result.scalar_one()
-
-    offset = (page - 1) * size
-
-    # Whitelisted sort target map - sort_by is only ever used as a dict key.
-    sortable_columns = {
-        "email": Email.email,
-        "domain": Email.domain,
-        "status": Email.status,
-        "score": Email.score,
-        "verified_at": Email.verified_at,
-        "created_at": Email.created_at,
-        "reason_code": Email.reason_code,
-    }
-
-    normalized_sort_order = sort_order.lower() if sort_order else DEFAULT_EMAIL_SORT_ORDER
-    if normalized_sort_order not in ("asc", "desc"):
-        normalized_sort_order = DEFAULT_EMAIL_SORT_ORDER
-
-    if sort_by and sort_by in SORTABLE_EMAIL_FIELDS:
-        sort_col = sortable_columns[sort_by]
-        order_col = sort_col.asc() if normalized_sort_order == "asc" else sort_col.desc()
+    criteria = (search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
+    query = _email_query(*criteria)
+    if include_counts and not job_id and not any(criteria[:-1]) and score_min is None and score_max is None:
+        total, _, counts, _, _, _ = await _counts(db=db)
+    elif include_counts:
+        counts = await _filtered_counts(db=db, criteria=criteria)
+        total = sum(counts.values())
     else:
-        # Legacy `order` param still honored when no sort_by is given.
-        order_col = Email.created_at.desc() if order == "desc" else Email.created_at.asc()
-
+        counts = {}
+        total = (await db.execute(query.with_only_columns(func.count(Email.id)))).scalar_one()
+    offset = (page - 1) * size
+    order_col = _email_order(sort_by, sort_order if sort_by else order)
     items_result = await db.execute(
-        query.order_by(order_col, Email.id.desc()).offset(offset).limit(size)
+        query.order_by(*order_col).offset(offset).limit(size)
     )
     items = items_result.scalars().all()
 
-    # Fix any invalid status values in the retrieved items
-    # This handles cases where corrupted data might have empty strings or invalid values
-    from models.models import EmailStatus
-    valid_statuses = {s.value for s in EmailStatus}
-    fixed_items = []
-    for item in items:
-        if item.status not in valid_statuses:
-            logger.warning(
-                "Found invalid email status, correcting to 'processing'",
-                email=item.email,
-                invalid_status=item.status
-            )
-            # Create a copy of the item with fixed status
-            # We need to be careful not to modify the original object in the session
-            item.status = EmailStatus.processing
-        fixed_items.append(item)
-
     return PaginatedEmailsResponse(
-        items=fixed_items,
+        items=items,
+        bucket_counts=counts,
         total=total,
         page=page,
         size=size,
         pages=(total + size - 1) // size,
     )
+
+
+async def _csv_export(db, statement, fields, serialize, filename, scalar):
+    # FastAPI 0.111 closes request dependencies before streaming the body.
+    # Finish the cursor first and spill large exports to disk, keeping RAM bounded.
+    output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="")
+    try:
+        writer = csv.DictWriter(output, fieldnames=fields)
+        writer.writeheader()
+        result = await db.stream(statement.execution_options(yield_per=500))
+        try:
+            async for batch in (result.scalars() if scalar else result).partitions(500):
+                writer.writerows(serialize(item) for item in batch)
+        finally:
+            await result.close()
+        output.seek(0)
+    except BaseException:
+        output.close()
+        raise
+
+    def chunks():
+        with output:
+            while part := output.read(65536):
+                yield part
+
+    return StreamingResponse(chunks(), media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"})
 
 
 @router.get("/emails/export")
@@ -767,171 +711,47 @@ async def export_emails(
     sort_by: str | None = Query(default=None),
     sort_order: str = Query(default=DEFAULT_EMAIL_SORT_ORDER),
     db: AsyncSession = Depends(get_db),
+    job_id: str | None = None,
 ):
-    query = select(Email)
+    query = _email_query(search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
+    order_col = _email_order(sort_by, sort_order)
 
-    if search:
-        query = query.where(Email.email.ilike(f"%{search}%"))
+    def serialize(row):
+        e, bucket, effective = row
+        corrected = effective != e.reason_code
+        return {
+            "email": e.email,
+            "result": bucket,
+            "stored_reason_code": e.reason_code,
+            "domain": e.domain,
+            "status": e.status.value if e.status else "",
+            "score": e.score,
+            "syntax_valid": e.syntax_valid,
+            "domain_exists": e.domain_exists,
+            "mx_found": e.mx_found,
+            "smtp_valid": None if corrected or e.sub_status == "smtp_ambiguous_trusted" else e.smtp_valid,
+            "disposable": e.disposable,
+            "role_based": e.role_based,
+            "catch_all": e.catch_all,
+            "verified_at": str(e.verified_at) if e.verified_at else "",
+            # New columns per specification:
+            "spf_valid": "Yes" if e.spf_valid is True else ("No" if e.spf_valid is False else ""),
+            "dmarc_valid": "Yes" if e.dmarc_valid is True else ("No" if e.dmarc_valid is False else ""),
+            "smtp_outcome": e.smtp_outcome if e.smtp_outcome is not None else "",
+            "smtp_response_code": str(e.smtp_response_code) if e.smtp_response_code is not None else "",
+            "sub_status": effective.lower() if corrected else (e.sub_status or ""),
+            "confidence": e.confidence if e.confidence is not None else "",
+            "reason_code": effective or "",
+        }
 
-    BUCKET_NAMES = {"safe", "risky", "unsafe", "processing", "error"}
-    if status:
-        if status in BUCKET_NAMES:
-            query = query.where(bucket_case() == status)
-        else:
-            try:
-                query = query.where(Email.status == EmailStatus(status))
-            except ValueError:
-                pass
-
-    if domain:
-        if domain_exact:
-            query = query.where(func.lower(Email.domain) == domain.lower())
-        else:
-            query = query.where(Email.domain.ilike(f"%{domain}%"))
-
-    if score_min is not None:
-        query = query.where(Email.score >= score_min)
-    if score_max is not None:
-        query = query.where(Email.score <= score_max)
-
-    if date_from:
-        try:
-            df = datetime.strptime(date_from, "%Y-%m-%d")
-            # FIX: was filtering on created_at (first-seen date, immutable
-            # across re-verifications) while the UI labels this "From Date"/
-            # "To Date" directly under a table whose date column is
-            # "Verified" (verified_at, which DOES update on every
-            # re-verification). An email first created weeks ago but
-            # re-verified today wouldn't show up in a "today" filter even
-            # though its displayed "Verified" timestamp said today.
-            query = query.where(Email.verified_at >= df)
-        except ValueError:
-            pass
-    if date_to:
-        try:
-            dt = datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)
-            query = query.where(Email.verified_at < dt)
-        except ValueError:
-            pass
-
-    if flagged == "any":
-        query = query.where(
-            or_(Email.disposable.is_(True), Email.role_based.is_(True), Email.catch_all.is_(True))
-        )
-    elif flagged in FLAGGED_FILTER_OPTIONS:
-        query = query.where(getattr(Email, flagged).is_(True))
-
-    # Reason filter (maps to reason_code)
-    if reason and reason in REASON_FILTER_MAP:
-        reason_codes = REASON_FILTER_MAP[reason]
-        query = query.where(Email.reason_code.in_(reason_codes))
-
-    # Sort (match list endpoint behavior)
-    sortable_columns = {
-        "email": Email.email,
-        "domain": Email.domain,
-        "status": Email.status,
-        "score": Email.score,
-        "verified_at": Email.verified_at,
-        "created_at": Email.created_at,
-        "reason_code": Email.reason_code,
-    }
-
-    normalized_sort_order = sort_order.lower() if sort_order else DEFAULT_EMAIL_SORT_ORDER
-    if normalized_sort_order not in ("asc", "desc"):
-        normalized_sort_order = DEFAULT_EMAIL_SORT_ORDER
-
-    if sort_by and sort_by in SORTABLE_EMAIL_FIELDS:
-        sort_col = sortable_columns[sort_by]
-        order_col = sort_col.asc() if normalized_sort_order == "asc" else sort_col.desc()
-    else:
-        order_col = Email.created_at.desc() if order == "desc" else Email.created_at.asc()
-
-    emails = (await db.execute(query.order_by(order_col, Email.id.desc()).limit(100_000))).scalars().all()
-
-    # Fix any invalid status values in the retrieved emails
-    from models.models import EmailStatus
-    valid_statuses = {s.value for s in EmailStatus}
-    fixed_emails = []
-    for email in emails:
-        if email.status not in valid_statuses:
-            logger.warning(
-                "Found invalid email status in export, correcting to 'processing'",
-                email=email.email,
-                invalid_status=email.status
-            )
-            # Create a temporary copy with fixed status for the dataframe
-            # We won't modify the actual object to avoid changing the database state
-            email_copy = email.__class__()
-            email_copy.id = email.id
-            email_copy.email = email.email
-            email_copy.domain = email.domain
-            email_copy.status = EmailStatus.processing  # Fixed value
-            email_copy.syntax_valid = email.syntax_valid
-            email_copy.domain_exists = email.domain_exists
-            email_copy.mx_found = email.mx_found
-            email_copy.smtp_valid = email.smtp_valid
-            email_copy.disposable = email.disposable
-            email_copy.role_based = email.role_based
-            email_copy.catch_all = email.catch_all
-            email_copy.score = email.score
-            email_copy.verified_at = email.verified_at
-            email_copy.job_id = email.job_id
-            email_copy.dns_checked_at = email.dns_checked_at
-            email_copy.smtp_checked_at = email.smtp_checked_at
-            email_copy.created_at = email.created_at
-            email_copy.updated_at = email.updated_at
-            email_copy.sub_status = email.sub_status
-            email_copy.confidence = email.confidence
-            email_copy.reason_code = email.reason_code
-            email_copy.spf_valid = email.spf_valid
-            email_copy.dmarc_valid = email.dmarc_valid
-            fixed_emails.append(email_copy)
-        else:
-            fixed_emails.append(email)
-
-    df = pd.DataFrame(
-        [
-            {
-                "email": e.email,
-                "domain": e.domain,
-                "status": e.status.value if e.status else "",
-                "score": e.score,
-                "syntax_valid": e.syntax_valid,
-                "domain_exists": e.domain_exists,
-                "mx_found": e.mx_found,
-                "smtp_valid": e.smtp_valid,
-                "disposable": e.disposable,
-                "role_based": e.role_based,
-                "catch_all": e.catch_all,
-                "verified_at": str(e.verified_at) if e.verified_at else "",
-                # New columns per specification:
-                "spf_valid": "Yes" if e.spf_valid is True else ("No" if e.spf_valid is False else ""),
-                "dmarc_valid": "Yes" if e.dmarc_valid is True else ("No" if e.dmarc_valid is False else ""),
-                "smtp_outcome": e.smtp_outcome if e.smtp_outcome is not None else "",
-                "smtp_response_code": str(e.smtp_response_code) if e.smtp_response_code is not None else "",
-                "sub_status": e.sub_status if e.sub_status is not None else "",
-                "confidence": e.confidence if e.confidence is not None else "",
-                "reason_code": e.reason_code if e.reason_code is not None else "",
-            }
-            for e in fixed_emails
-        ]
-    )
-
-    output = io.StringIO()
-    df.to_csv(output, index=False)
-    output.seek(0)
-
-    return StreamingResponse(
-        iter([output.getvalue()]),
-        media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=export.csv"},
-    )
+    return await _csv_export(db, query.add_columns(bucket_case(), _display_reason()).order_by(*order_col),
+        ["email","domain","status","score","syntax_valid","domain_exists","mx_found","smtp_valid","disposable","role_based","catch_all","verified_at","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","stored_reason_code"],
+        serialize, "export.csv", scalar=False)
 
 
 # ── Domains ───────────────────────────────────────────────────────────────
 
-def _domain_aggregate_subquery(search: str | None = None):
+def _domain_aggregate_subquery(trend_at: datetime | None = None, *, domains=None, extra=(), scope=None):
     bucket_expr = bucket_case()
 
     stmt = (
@@ -952,55 +772,32 @@ def _domain_aggregate_subquery(search: str | None = None):
         .group_by(Email.domain)
     )
 
-    if search:
-        stmt = stmt.where(Email.domain.ilike(f"%{search}%"))
+    if scope is not None:
+        stmt = stmt.where(scope)
+    if domains is not None:
+        stmt = stmt.where(Email.domain.in_(domains))
+    if extra:
+        stmt = stmt.add_columns(*extra)
+    if trend_at is not None:
+        # Share three weekly windows between the dashboard and domain trends.
+        window = trend_at - timedelta(days=TREND_WINDOW_DAYS)
+        previous = window - timedelta(days=TREND_WINDOW_DAYS)
+        prior = previous - timedelta(days=TREND_WINDOW_DAYS)
+        prev_window = and_(Email.created_at >= previous, Email.created_at < window)
+        stmt = stmt.add_columns(func.count(case((prev_window, 1))).label("previous_seen"))
+        classified = Email.status.notin_([EmailStatus.processing, EmailStatus.error])
+        bad = bucket_expr.in_(["risky", "unsafe"])
+        for label, condition in (
+            ("recent", Email.created_at >= window),
+            ("prev", prev_window),
+            ("prior", and_(Email.created_at >= prior, Email.created_at < previous)),
+        ):
+            stmt = stmt.add_columns(
+                func.count(case((and_(condition, classified), 1))).label(label + "_total"),
+                func.count(case((and_(condition, bad), 1))).label(label + "_bad"),
+            )
 
     return stmt.subquery()
-
-
-def _risk_and_trust_exprs(domain_subq):
-    denom = domain_subq.c.safe_count + domain_subq.c.risky_count + domain_subq.c.unsafe_count
-    risk_percent_expr = case(
-        (denom > 0, (domain_subq.c.risky_count + domain_subq.c.unsafe_count) * 100.0 / denom),
-        else_=0.0,
-    )
-    trust_score_expr = case(
-        (denom > 0, domain_subq.c.safe_count * 100.0 / denom),
-        else_=0.0,
-    )
-    return risk_percent_expr, trust_score_expr
-
-
-def _trend_subquery(prev_start: datetime, window_start: datetime):
-    bucket_expr = bucket_case()
-    return (
-        select(
-            Email.domain.label("domain"),
-            func.sum(
-                case((and_(Email.created_at >= window_start, bucket_expr.in_(["risky", "unsafe"])), 1), else_=0)
-            ).label("recent_bad"),
-            func.sum(case((Email.created_at >= window_start, 1), else_=0)).label("recent_total"),
-            func.sum(
-                case(
-                    (
-                        and_(
-                            Email.created_at >= prev_start,
-                            Email.created_at < window_start,
-                            bucket_expr.in_(["risky", "unsafe"]),
-                        ),
-                        1,
-                    ),
-                    else_=0,
-                )
-            ).label("prev_bad"),
-            func.sum(
-                case((and_(Email.created_at >= prev_start, Email.created_at < window_start), 1), else_=0)
-            ).label("prev_total"),
-        )
-        .where(Email.domain.isnot(None), Email.created_at >= prev_start)
-        .group_by(Email.domain)
-        .subquery()
-    )
 
 
 def _verdict(total_emails: int, risk_percent: float) -> str:
@@ -1013,132 +810,165 @@ def _verdict(total_emails: int, risk_percent: float) -> str:
     return "High Risk"
 
 
-def _mx_status(mx_records) -> str:
-    if mx_records is None:
-        return "Unknown"
-    if len(mx_records) == 0:
-        return "No MX"
-    return "Valid"
+async def _report_rows(domains, scope=None, session=None):
+    from models.database import ApiSession
+    from sqlalchemy.exc import DBAPIError
+    now = utc_now_naive()
+    valid = Email.status.notin_([EmailStatus.processing, EmailStatus.error])
+    def count_dates(condition):
+        return func.count(case((and_(valid, condition), 1)))
+
+    grouped = _domain_aggregate_subquery(domains=domains, scope=scope, trend_at=now if scope is None else None, extra=[
+        func.max(case((valid, Email.verified_at))).label("last_verified"),
+        count_dates(Email.verified_at >= now - timedelta(days=7)).label("recent"),
+        count_dates(Email.verified_at >= now - timedelta(days=30)).label("month_count"),
+        count_dates(Email.verified_at < now - timedelta(days=90)).label("stale"),
+    ])
+    mx = case((or_(Domain.mx_records.is_(None), func.json_type(Domain.mx_records) == "NULL"), "Unknown"),
+              (func.json_length(Domain.mx_records) == 0, "No MX"), else_="Valid")
+    stmt = select(grouped, mx.label("mx_status"), Domain.mx_records).outerjoin(Domain, grouped.c.domain == Domain.domain)
+    if session is not None:
+        records = (await session.execute(stmt)).mappings().all()
+    else:
+        for attempt in range(2):
+            try:
+                async with ApiSession() as db:
+                    records = (await db.execute(stmt)).mappings().all()
+                break
+            except DBAPIError as exc:
+                if attempt or not exc.connection_invalidated:
+                    raise
+                await asyncio.sleep(0.2)
+    return await asyncio.to_thread(lambda: {
+        r.domain.lower(): report.summarize(r, _verdict) for r in records
+    })
+
+
+@cached_read(30)
+async def _upload_domain_rows(job_id, db):
+    scope = await _upload_scope(job_id=job_id, db=db)
+    return await _report_rows(None, scope, db)
+
+
+@router.get("/domains/report")
+async def domain_report(
+    page: int = Query(1, ge=1), size: int = Query(20, ge=1, le=100),
+    search: str = "", risk_filter: str = "", mx_status: str = "", flags: str = "",
+    min_emails: int = Query(0, ge=0), volume: str = "", provider: str = "",
+    quality: str = "", age: str = "", sort_by: str = "priority", sort_order: str = "desc",
+    download: bool = False, job_id: str | None = None, db: AsyncSession = Depends(get_db),
+):
+    for value, choices in (
+        (risk_filter, DOMAIN_VERDICT_OPTIONS), (mx_status, DOMAIN_MX_STATUS_OPTIONS),
+        (flags, DOMAIN_FLAG_OPTIONS), (volume, {"1-10", "11-50", "51-100", "101+"}),
+        (provider, {"Public","Custom","Disposable"}), (quality, {"Unsafe","Risky","Safe"}),
+        (age, {"recent","month_count","stale"}),
+    ):
+        if value and value not in choices:
+            raise HTTPException(422, "Invalid domain filter")
+    if sort_by not in (SORTABLE_DOMAIN_FIELDS - {"trend"}) | {"priority","unsafe_rate","risky_rate","last_verified"} or sort_order not in ("asc","desc"):
+        raise HTTPException(422, "Invalid domain sort")
+    if job_id:
+        data = await _upload_domain_rows(job_id=job_id, db=db)
+    else:
+        data = await report.snapshot(_report_rows)
+    rows, overview = await asyncio.to_thread(report.report_view, data, search, risk_filter, mx_status, flags,
+                                   min_emails, volume, provider, quality, age, sort_by, sort_order)
+    if download:
+        return StreamingResponse(report.csv_rows(rows), media_type="text/csv",
+            headers={"Content-Disposition": "attachment; filename=domains.csv"})
+    items = [{k: v for k, v in row.items() if k not in {"mx_records", "trend", "_windows", "_previous_seen"}}
+             for row in rows[(page-1)*size:page*size]]
+    return {"items": items, "total": len(rows),
+            "pages": (len(rows)+size-1)//size, "overview": overview}
+
+
+@router.get("/domains/details")
+@cached_read()
+async def domain_details(domain: str = Query(min_length=1, max_length=255), db: AsyncSession = Depends(get_db), job_id: str | None = None):
+    now = utc_now_naive()
+    bucket = bucket_case()
+    where = Email.domain == domain
+    if job_id:
+        where = and_(where, await _upload_scope(job_id=job_id, db=db))
+    mx = await db.scalar(select(Domain.mx_records).where(Domain.domain == domain))
+    dns = (await db.execute(select(Email.spf_valid, Email.dmarc_valid, Email.dns_checked_at)
+           .where(where, Email.dns_checked_at.isnot(None))
+           .order_by(Email.dns_checked_at.desc(), Email.id.desc()).limit(1))).mappings().first()
+    count = func.count().label("amount")
+    effective = _display_reason().label("reason_code")
+    reasons = (await db.execute(select(effective, count)
+               .where(where, bucket.in_(["risky","unsafe","error"]), Email.reason_code.isnot(None))
+               .group_by(effective).order_by(count.desc(), effective).limit(5))).mappings().all()
+    period = case((Email.verified_at >= now-timedelta(days=7), "recent"), else_="previous")
+    results = (await db.execute(select(period.label("period"), bucket.label("result"), count)
+               .where(where, Email.verified_at >= now-timedelta(days=14), Email.verified_at <= now)
+               .group_by(period, bucket))).all()
+    windows = {name: dict(safe=0, risky=0, unsafe=0) for name in ("recent","previous")}
+    for name, result, amount in results:
+        if result in windows[name]:
+            windows[name][result] = amount
+    return {"mx": mx, "dns": dns, "reasons": reasons, "windows": windows}
+
+
+def _domain_overview(data, start):
+    rows = data.values()
+    metrics = {name: sum(row[field] for row in rows) for name, field in (
+        ("total_emails", "total_emails"), ("safe", "safe_count"), ("risky", "risky_count"),
+        ("unsafe", "unsafe_count"), ("processing", "processing_count"), ("error", "error_count"),
+    )}
+    risks = [r["risk_percent"] for r in rows if r["classified"]]
+    average = sum(risks) / len(risks) if risks else 0
+    return DomainOverview(
+        **metrics, total_domains=len(data),
+        flagged_domains=sum(bool(r["disposable_count"] or r["role_based_count"] or r["catch_all_count"]) for r in rows),
+        disposable_domains=sum(r["disposable_count"] > 0 for r in rows),
+        catch_all_domains=sum(r["catch_all_count"] > 0 for r in rows),
+        high_risk_domains=sum(r["verdict"] == "High Risk" for r in rows),
+        no_mx_domains=sum(r["mx_status"] == "No MX" for r in rows),
+        new_domains_count=sum(r["first_seen"] is not None and r["first_seen"] >= start for r in rows),
+        average_risk_percent=round(average, 1),
+        average_trust_score=round(100 - average) if risks else 0,
+    )
 
 
 @router.get("/domains/overview", response_model=DomainOverview)
+@cached_read()
 async def get_domains_overview(db: AsyncSession = Depends(get_db)):
-    domain_subq = _domain_aggregate_subquery()
-    risk_percent_expr, trust_score_expr = _risk_and_trust_exprs(domain_subq)
+    data = await report.snapshot(_report_rows)
+    return await asyncio.to_thread(_domain_overview, data, _day_start(NEW_DOMAIN_DAYS, utc_now_naive()) - IST_OFFSET)
 
-    rows = (
-        await db.execute(
-            select(
-                domain_subq.c.domain,
-                domain_subq.c.total_emails,
-                domain_subq.c.safe_count,
-                domain_subq.c.risky_count,
-                domain_subq.c.unsafe_count,
-                domain_subq.c.processing_count,
-                domain_subq.c.disposable_count,
-                domain_subq.c.role_based_count,
-                domain_subq.c.catch_all_count,
-                domain_subq.c.error_count,
-                domain_subq.c.first_seen,
-                risk_percent_expr.label("risk_percent"),
-                trust_score_expr.label("trust_score"),
-            )
-        )
-    ).all()
 
-    mx_map = {}
-    if rows:
-        mx_rows = (
-            await db.execute(
-                select(Domain.domain, Domain.mx_records).where(
-                    Domain.domain.in_([r.domain for r in rows])
-                )
-            )
-        ).all()
-        mx_map = {d: mx for d, mx in mx_rows}
-
-    now = utc_now_naive()
-    total_domains = len(rows)
-    total_emails = sum(r.total_emails for r in rows)
-    safe = sum(r.safe_count for r in rows)
-    risky = sum(r.risky_count for r in rows)
-    unsafe = sum(r.unsafe_count for r in rows)
-    processing = sum(r.processing_count for r in rows)
-    error = sum(r.error_count for r in rows)
-    flagged_domains = sum(
-        1 for r in rows if r.disposable_count or r.role_based_count or r.catch_all_count
+async def _legacy_rows(search, risk_filter, mx_status, flags, min_emails, sort_by, sort_order):
+    data = await report.snapshot(_report_rows)
+    # The original endpoint ignored unknown filter values.
+    rows, _ = await asyncio.to_thread(
+        report.report_view, data, search or "",
+        risk_filter if risk_filter in DOMAIN_VERDICT_OPTIONS else "",
+        mx_status if mx_status in DOMAIN_MX_STATUS_OPTIONS else "",
+        flags if flags in DOMAIN_FLAG_OPTIONS else "",
+        min_emails or 0, "", "", "", "", sort_by, sort_order, True,
     )
-    disposable_domains = sum(1 for r in rows if r.disposable_count)
-    catch_all_domains = sum(1 for r in rows if r.catch_all_count)
-    no_mx_domains = sum(1 for r in rows if _mx_status(mx_map.get(r.domain)) == "No MX")
-    new_domains_count = sum(
-        1 for r in rows if r.first_seen and (now - r.first_seen) <= timedelta(days=NEW_DOMAIN_DAYS)
-    )
-    average_risk_percent = (
-        round(sum(r.risk_percent for r in rows) / total_domains, 1) if total_domains else 0.0
-    )
-    average_trust_score = (
-        round(sum(r.trust_score for r in rows) / total_domains) if total_domains else 0
-    )
-
-    return DomainOverview(
-        total_domains=total_domains,
-        total_emails=total_emails,
-        safe=safe,
-        risky=risky,
-        unsafe=unsafe,
-        processing=processing,
-        error=error,
-        flagged_domains=flagged_domains,
-        disposable_domains=disposable_domains,
-        catch_all_domains=catch_all_domains,
-        no_mx_domains=no_mx_domains,
-        new_domains_count=new_domains_count,
-        average_risk_percent=average_risk_percent,
-        average_trust_score=average_trust_score,
-    )
+    return rows
 
 
-def _build_domains_query(
-    domain_subq, risk_percent_expr, trust_score_expr, trend_subq, trend_delta_expr,
-    trend_label_expr, mx_status_expr,
-    risk_filter: str | None, mx_filter: str | None, flags_filter: str | None, min_emails: int | None,
-):
-    """Shared WHERE-clause builder for the paginated list AND the full export,
-    so both always agree on what "matches the current filters" means.
-    FIX (audit #2): risk/mx/flags/min-emails filters previously only ever
-    applied client-side to the current page's 20 rows, silently breaking
-    pagination totals. Now applied server-side, before LIMIT/OFFSET."""
-    conditions = []
-
-    if risk_filter and risk_filter in DOMAIN_VERDICT_OPTIONS:
-        if risk_filter == "Low Sample":
-            conditions.append(domain_subq.c.total_emails < LOW_SAMPLE_THRESHOLD)
-        elif risk_filter == "Healthy":
-            conditions.append(and_(domain_subq.c.total_emails >= LOW_SAMPLE_THRESHOLD, risk_percent_expr < RISK_HEALTHY_MAX))
-        elif risk_filter == "Watch":
-            conditions.append(and_(domain_subq.c.total_emails >= LOW_SAMPLE_THRESHOLD, risk_percent_expr >= RISK_HEALTHY_MAX, risk_percent_expr < RISK_WATCH_MAX))
-        elif risk_filter == "High Risk":
-            conditions.append(and_(domain_subq.c.total_emails >= LOW_SAMPLE_THRESHOLD, risk_percent_expr >= RISK_WATCH_MAX))
-
-    if mx_filter and mx_filter in DOMAIN_MX_STATUS_OPTIONS:
-        conditions.append(mx_status_expr == mx_filter)
-
-    if flags_filter and flags_filter in DOMAIN_FLAG_OPTIONS:
-        flag_col_map = {
-            "Disposable": domain_subq.c.disposable_count,
-            "Role Based": domain_subq.c.role_based_count,
-            "Catch All": domain_subq.c.catch_all_count,
-        }
-        conditions.append(flag_col_map[flags_filter] > 0)
-
-    if min_emails is not None:
-        conditions.append(domain_subq.c.total_emails >= min_emails)
-
-    return conditions
+def _legacy_item(row, with_trend, start):
+    delta = row["trend"] if with_trend else None
+    return {
+        **row,
+        "is_new": bool(row["first_seen"] and row["first_seen"] >= start),
+        "risk_percent": round(row["risk_percent"] or 0, 1),
+        "trust_score": round(100 * row["safe_count"] / row["classified"]) if row["classified"] else 0,
+        "trend": None if not with_trend else (
+            "up" if delta is not None and delta > TREND_DELTA_PCT else
+            "down" if delta is not None and delta < -TREND_DELTA_PCT else "stable"
+        ),
+        "trend_delta_pct": round(delta, 1) if delta is not None else None,
+    }
 
 
 @router.get("/domains", response_model=PaginatedDomainsResponse)
+@cached_read()
 async def list_domains(
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=100),
@@ -1146,6 +976,7 @@ async def list_domains(
     sort_by: str | None = Query(default=None),
     sort_order: str = Query(default=DEFAULT_SORT_ORDER),
     sort: str | None = Query(default=None),
+    include_trend: bool = True,
     # FIX (audit #2): server-side filters, mirroring the DomainFilters UI.
     risk_filter: str | None = Query(default=None, description=f"One of {sorted(DOMAIN_VERDICT_OPTIONS)}"),
     mx_status: str | None = Query(default=None, description=f"One of {sorted(DOMAIN_MX_STATUS_OPTIONS)}"),
@@ -1165,133 +996,13 @@ async def list_domains(
     else:
         resolved_sort_by, resolved_sort_order = DEFAULT_SORT_BY, DEFAULT_SORT_ORDER
 
-    domain_subq = _domain_aggregate_subquery(search)
-    risk_percent_expr, trust_score_expr = _risk_and_trust_exprs(domain_subq)
-
-    now = utc_now_naive()
-    window_start = now - timedelta(days=TREND_WINDOW_DAYS)
-    prev_start = now - timedelta(days=TREND_WINDOW_DAYS * 2)
-    trend_subq = _trend_subquery(prev_start, window_start)
-
-    recent_pct_expr = case(
-        (trend_subq.c.recent_total > 0, trend_subq.c.recent_bad * 100.0 / trend_subq.c.recent_total),
-        else_=None,
-    )
-    prev_pct_expr = case(
-        (trend_subq.c.prev_total > 0, trend_subq.c.prev_bad * 100.0 / trend_subq.c.prev_total),
-        else_=None,
-    )
-    trend_delta_expr = recent_pct_expr - prev_pct_expr
-    trend_label_expr = case(
-        (
-            or_(
-                trend_subq.c.recent_total.is_(None), trend_subq.c.recent_total == 0,
-                trend_subq.c.prev_total.is_(None), trend_subq.c.prev_total == 0,
-            ),
-            "stable",
-        ),
-        (trend_delta_expr > TREND_DELTA_PCT, "up"),
-        (trend_delta_expr < -TREND_DELTA_PCT, "down"),
-        else_="stable",
-    )
-
-    mx_status_expr = case(
-        (Domain.mx_records.is_(None), "Unknown"),
-        (func.json_length(Domain.mx_records) == 0, "No MX"),
-        else_="Valid",
-    )
-
-    filter_conditions = _build_domains_query(
-        domain_subq, risk_percent_expr, trust_score_expr, trend_subq, trend_delta_expr,
-        trend_label_expr, mx_status_expr, risk_filter, mx_status, flags, min_emails,
-    )
-
-    total_stmt = select(func.count()).select_from(domain_subq)
-    if filter_conditions:
-        # mx_status_expr/risk_percent_expr reference domain_subq/Domain, so
-        # the count needs the same join context as the main query.
-        total_stmt = (
-            select(func.count())
-            .select_from(domain_subq)
-            .outerjoin(Domain, Domain.domain == domain_subq.c.domain)
-            .where(and_(*filter_conditions))
-        )
-    total = (await db.execute(total_stmt)).scalar_one()
-
-    sortable_columns = {
-        "domain": domain_subq.c.domain,
-        "total_emails": domain_subq.c.total_emails,
-        "safe": domain_subq.c.safe_count,
-        "risky": domain_subq.c.risky_count,
-        "unsafe": domain_subq.c.unsafe_count,
-        "risk_percent": risk_percent_expr,
-        "trend": trend_delta_expr,
-        "mx_status": mx_status_expr,
-        "first_seen": domain_subq.c.first_seen,
-    }
-    sort_col = sortable_columns[resolved_sort_by]
-    primary_order = (sort_col.asc() if resolved_sort_order == "asc" else sort_col.desc())
-
-    stmt = (
-        select(
-            domain_subq.c.domain,
-            domain_subq.c.total_emails,
-            domain_subq.c.safe_count,
-            domain_subq.c.risky_count,
-            domain_subq.c.unsafe_count,
-            domain_subq.c.processing_count,
-            domain_subq.c.disposable_count,
-            domain_subq.c.role_based_count,
-            domain_subq.c.catch_all_count,
-            domain_subq.c.first_seen,
-            risk_percent_expr.label("risk_percent"),
-            trust_score_expr.label("trust_score"),
-            trend_label_expr.label("trend"),
-            trend_delta_expr.label("trend_delta_pct"),
-            Domain.mx_records.label("mx_records"),
-            mx_status_expr.label("mx_status"),
-        )
-        .select_from(domain_subq)
-        .outerjoin(trend_subq, trend_subq.c.domain == domain_subq.c.domain)
-        .outerjoin(Domain, Domain.domain == domain_subq.c.domain)
-    )
-    if filter_conditions:
-        stmt = stmt.where(and_(*filter_conditions))
-
-    stmt = (
-        stmt.order_by(primary_order, domain_subq.c.domain.asc())
-        .offset((page - 1) * size)
-        .limit(size)
-    )
-
-    rows = (await db.execute(stmt)).all()
-
-    items = []
-    for r in rows:
-        is_new = bool(r.first_seen and (now - r.first_seen) <= timedelta(days=NEW_DOMAIN_DAYS))
-        items.append(
-            DomainStats(
-                domain=r.domain,
-                total_emails=r.total_emails,
-                safe_count=r.safe_count,
-                risky_count=r.risky_count,
-                unsafe_count=r.unsafe_count,
-                processing_count=r.processing_count,
-                risk_percent=round(r.risk_percent, 1),
-                trust_score=round(r.trust_score),
-                verdict=_verdict(r.total_emails, r.risk_percent),
-                disposable_count=r.disposable_count or 0,
-                role_based_count=r.role_based_count or 0,
-                catch_all_count=r.catch_all_count or 0,
-                mx_records=r.mx_records,
-                mx_status=r.mx_status,
-                first_seen=r.first_seen,
-                trend=r.trend,
-                trend_delta_pct=round(r.trend_delta_pct, 1) if r.trend_delta_pct is not None else None,
-                is_new=is_new,
-                low_sample=r.total_emails < LOW_SAMPLE_THRESHOLD,
-            )
-        )
+    rows = await _legacy_rows(search, risk_filter, mx_status, flags, min_emails,
+                              resolved_sort_by, resolved_sort_order)
+    total = len(rows)
+    start = _day_start(NEW_DOMAIN_DAYS, utc_now_naive()) - IST_OFFSET
+    with_trend = include_trend or resolved_sort_by == "trend"
+    items = [DomainStats(**_legacy_item(row, with_trend, start))
+             for row in rows[(page-1)*size:page*size]]
 
     return PaginatedDomainsResponse(
         items=items,
@@ -1306,6 +1017,8 @@ async def list_domains(
 
 @router.get("/domains/export")
 async def export_domains(
+    sort_by: str = Query("domain"),
+    sort_order: str = Query("asc"),
     search: str | None = Query(default=None),
     risk_filter: str | None = Query(default=None),
     mx_status: str | None = Query(default=None),
@@ -1315,73 +1028,16 @@ async def export_domains(
 ):
     """FIX (audit #8): real full export respecting the current search/filters
     - not just whatever 20 rows happened to be on the current page."""
-    domain_subq = _domain_aggregate_subquery(search)
-    risk_percent_expr, trust_score_expr = _risk_and_trust_exprs(domain_subq)
-
-    mx_status_expr = case(
-        (Domain.mx_records.is_(None), "Unknown"),
-        (func.json_length(Domain.mx_records) == 0, "No MX"),
-        else_="Valid",
-    )
-
-    filter_conditions = _build_domains_query(
-        domain_subq, risk_percent_expr, trust_score_expr, None, None, None, mx_status_expr,
-        risk_filter, mx_status, flags, min_emails,
-    )
-
-    stmt = (
-        select(
-            domain_subq.c.domain,
-            domain_subq.c.total_emails,
-            domain_subq.c.safe_count,
-            domain_subq.c.risky_count,
-            domain_subq.c.unsafe_count,
-            domain_subq.c.disposable_count,
-            domain_subq.c.role_based_count,
-            domain_subq.c.catch_all_count,
-            domain_subq.c.first_seen,
-            risk_percent_expr.label("risk_percent"),
-            trust_score_expr.label("trust_score"),
-            mx_status_expr.label("mx_status"),
-        )
-        .select_from(domain_subq)
-        .outerjoin(Domain, Domain.domain == domain_subq.c.domain)
-    )
-    if filter_conditions:
-        stmt = stmt.where(and_(*filter_conditions))
-
-    rows = (await db.execute(stmt.order_by(domain_subq.c.domain.asc()).limit(200_000))).all()
-
-    df = pd.DataFrame(
-        [
-            {
-                "domain": r.domain,
-                "verdict": _verdict(r.total_emails, r.risk_percent),
-                "total_emails": r.total_emails,
-                "safe_count": r.safe_count,
-                "risky_count": r.risky_count,
-                "unsafe_count": r.unsafe_count,
-                "disposable_count": r.disposable_count or 0,
-                "role_based_count": r.role_based_count or 0,
-                "catch_all_count": r.catch_all_count or 0,
-                "risk_percent": round(r.risk_percent, 1),
-                "trust_score": round(r.trust_score),
-                "mx_status": r.mx_status,
-                "first_seen": str(r.first_seen) if r.first_seen else "",
-            }
-            for r in rows
-        ]
-    )
-
-    output = io.StringIO()
-    df.to_csv(output, index=False)
-    output.seek(0)
-
-    return StreamingResponse(
-        iter([output.getvalue()]),
-        media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=domains-export.csv"},
-    )
+    if sort_by not in SORTABLE_DOMAIN_FIELDS or sort_order not in ("asc", "desc"):
+        raise HTTPException(422, "Invalid sort column or order")
+    rows = await _legacy_rows(search, risk_filter, mx_status, flags, min_emails, sort_by, sort_order)
+    fields = ["domain", "verdict", "total_emails", "safe_count", "risky_count", "unsafe_count",
+              "disposable_count", "role_based_count", "catch_all_count", "risk_percent",
+              "trust_score", "mx_status", "first_seen"]
+    start = _day_start(NEW_DOMAIN_DAYS, utc_now_naive()) - IST_OFFSET
+    items = (_legacy_item(row, False, start) for row in rows)
+    return StreamingResponse(report.csv_rows(items, fields), media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=domains-export.csv"})
 
 
 @router.post("/domains/delete")

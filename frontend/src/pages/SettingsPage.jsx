@@ -9,12 +9,12 @@ export default function SettingsPage() {
     <div className="max-w-2xl space-y-6">
       <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}>
         <div className="flex items-center gap-3 mb-1">
-          <div className="p-2 rounded-xl bg-[var(--primary)]/10 text-[var(--primary)]">
+          <div className="p-2 rounded-xl bg-[color:color-mix(in_srgb,var(--primary)_10%,transparent)] text-[var(--primary)]">
             <SettingsIcon className="h-5 w-5" />
           </div>
           <h1 className="text-2xl font-bold text-[var(--foreground)]">Settings</h1>
         </div>
-        <p className="text-sm text-[var(--foreground)]/60">
+        <p className="text-sm text-[var(--foreground-muted)]">
           Basic preferences for this workspace.
         </p>
       </motion.div>
@@ -29,10 +29,10 @@ export default function SettingsPage() {
           </div>
           <div>
             <p className="text-sm font-medium text-[var(--foreground)]">{APP_USER.name}</p>
-            <p className="text-xs text-[var(--foreground)]/50">{APP_USER.email}</p>
+            <p className="text-xs text-[var(--foreground-muted)]">{APP_USER.email}</p>
           </div>
         </div>
-        <p className="text-xs text-[var(--foreground)]/40">
+        <p className="text-xs text-[var(--foreground-muted)]">
           This is a single-tenant internal tool — there's no multi-user account switching.
         </p>
       </div>
@@ -44,7 +44,7 @@ export default function SettingsPage() {
         <div className="flex items-center justify-between rounded-xl border border-[var(--muted)] p-3">
           <div>
             <p className="text-sm font-medium text-[var(--foreground)]">Theme</p>
-            <p className="text-xs text-[var(--foreground)]/50">Switch between light and dark mode</p>
+            <p className="text-xs text-[var(--foreground-muted)]">Switch between light and dark mode</p>
           </div>
           <ThemeToggle />
         </div>
@@ -54,7 +54,7 @@ export default function SettingsPage() {
         <div className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
           <KeyRound className="h-4 w-4" /> Developer API
         </div>
-        <p className="text-sm text-[var(--foreground)]/60">
+        <p className="text-sm text-[var(--foreground-muted)]">
           Manage external API keys for programmatic access.
         </p>
         <Link to="/admin/login" className="text-sm font-medium text-[var(--accent)] hover:underline">
@@ -62,7 +62,7 @@ export default function SettingsPage() {
         </Link>
       </div>
 
-      <p className="text-xs text-[var(--foreground)]/40 text-center">{APP_INFO.name} {APP_INFO.version}</p>
+      <p className="text-xs text-[var(--foreground-muted)] text-center">{APP_INFO.name} {APP_INFO.version}</p>
     </div>
   );
 }

@@ -1,20 +1,22 @@
+import { useSearchParams } from 'react-router-dom';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { motion } from 'framer-motion';
+
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Upload as UploadIcon } from 'lucide-react';
 
 import { bulkUpload, getJobStatus, listJobs, deleteJob, cancelJob, retryJob } from '@/services/api';
 import { reportError } from '@/utils/errorReporter';
-import { istDateKey, istMonthKey } from '@/utils/dateUtils';
+
 import { previewUploadFile } from '@/utils/csvPreview';
-import { getStatusOrder } from '@/utils/jobUtils';
+import { getStatusOrder, matchesDateFilter } from '@/utils/jobUtils';
 import { useIsTabVisible } from '@/hooks/useIsTabVisible';
 
 import UploadZone from '@/components/bulk/UploadZone';
 import TopStatsRow from '@/components/bulk/TopStatsRow';
 import HistoryToolbar from '@/components/bulk/HistoryToolbar';
 import HistoryPagination from '@/components/bulk/HistoryPagination';
+import JobActivity from '@/components/bulk/JobActivity';
 import JobCard from '@/components/bulk/JobCard';
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
@@ -27,7 +29,7 @@ const MAX_CONSECUTIVE_POLL_FAILURES = 3;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 const isValidUploadFile = (file) =>
-  file && (file.type === 'text/csv' || /\.(csv|xlsx|xls)$/i.test(file.name));
+  file && (/\.(csv|xlsx|xls)$/i.test(file.name));
 
 const normalizeJobsList = (data) => {
   if (Array.isArray(data)) return data;
@@ -36,31 +38,6 @@ const normalizeJobsList = (data) => {
   if (data && Array.isArray(data.items)) return data.items;
   console.warn('listJobs() returned an unexpected shape, defaulting to empty list:', data);
   return [];
-};
-
-const matchesDateFilter = (job, filter) => {
-  if (filter === 'all') return true;
-  if (!job.created_at) return false;
-  const jobDate = new Date(job.created_at);
-  const now = new Date();
-
-  if (filter === 'today') return istDateKey(jobDate) === istDateKey(now);
-
-  if (filter === 'yesterday') {
-    const yesterday = new Date(now);
-    yesterday.setDate(now.getDate() - 1);
-    return istDateKey(jobDate) === istDateKey(yesterday);
-  }
-
-  if (filter === 'last7') {
-    const sevenDaysAgo = new Date(now);
-    sevenDaysAgo.setDate(now.getDate() - 7);
-    return jobDate >= sevenDaysAgo;
-  }
-
-  if (filter === 'month') return istMonthKey(jobDate) === istMonthKey(now);
-
-  return true;
 };
 
 const isValidStatus = (status) => {
@@ -74,6 +51,8 @@ export default function BulkUploadPage() {
   const [filePreview, setFilePreview] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [isLoadingJobs, setIsLoadingJobs] = useState(true);
+  const [loadError,setLoadError] = useState(false);
+  const [reload,setReload] = useState(0);
   const [expandedJob, setExpandedJob] = useState(null);
   const [polling, setPolling] = useState({});
 
@@ -83,7 +62,10 @@ export default function BulkUploadPage() {
   // History toolbar state — additive, doesn't change any existing behaviour.
   const [dateFilter, setDateFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [search, setSearch] = useState('');
+  const [params] = useSearchParams()
+  const [search, setSearch] = useState(()=>params.get('job_id') || '')
+  const queryId = search.trim().toLowerCase();
+  const trackedId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(queryId) ? queryId : null;
   const [sortBy, setSortBy] = useState('status'); // 'status' = same default ordering as the original page (active jobs bubble to top)
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
@@ -91,6 +73,27 @@ export default function BulkUploadPage() {
   const [cancellingIds, setCancellingIds] = useState({});
   const fileInputRef = useRef(null);
   const queryClient = useQueryClient();
+
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const pendingPolls = useRef(new Set());
+  const loadOlder = async () => {
+    setLoadingOlder(true);
+    try {
+      const older = normalizeJobsList(await listJobs({ offset: jobs.length, size: 500 }));
+      setHasOlder(older.length === 500);
+      setJobs(prev => {
+        const ids = new Set(prev.map(job => job.job_id));
+        return [...prev, ...older.filter(job => !ids.has(job.job_id))];
+      });
+      const active = older.filter(job => ['processing', 'pending'].includes(job.status));
+      setPolling(prev => ({ ...prev, ...Object.fromEntries(active.map(job => [job.job_id, true])) }));
+    } catch {
+      toast.error('Could not load older uploads');
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
 
   const jobsRef = useRef(jobs);
   const pollingRef = useRef(polling);
@@ -104,19 +107,23 @@ export default function BulkUploadPage() {
     let cancelled = false;
     async function loadExistingJobs() {
       setIsLoadingJobs(true);
+      setLoadError(false);
       try {
         const data = await listJobs();
         if (cancelled) return;
         const jobsArray = normalizeJobsList(data);
-        setJobs(jobsArray);
+        setHasOlder(jobsArray.length === 500);
+        setJobs(prev=>[...prev.filter(row=>!jobsArray.some(j=>j.job_id===row.job_id)),...jobsArray]);
         const pollingMap = {};
         jobsArray.forEach((job) => {
           if (job.status === 'pending' || job.status === 'processing') {
             pollingMap[job.job_id] = true;
           }
         });
-        setPolling(pollingMap);
+        setPolling(prev=>({...prev,...pollingMap}));
       } catch (err) {
+        if(cancelled) return;
+        setLoadError(true);
         reportError('BulkUploadPage.loadExistingJobs', err);
         toast.error('Failed to load upload history');
       } finally {
@@ -125,11 +132,9 @@ export default function BulkUploadPage() {
     }
     loadExistingJobs();
     return () => { cancelled = true; };
-  }, []);
+  }, [reload]);
 
-  // Best-effort client-side preview (row count / email column / duplicates /
-  // est. time) for the selected-file card. Purely a UI convenience — never
-  // sent to the backend, never affects the real upload. See utils/csvPreview.js.
+  // Local previews never submit file contents.
   useEffect(() => {
     if (!selectedFile) {
       setFilePreview(null);
@@ -160,6 +165,7 @@ export default function BulkUploadPage() {
       const newJob = {
         job_id: data.job_id,
         status: data.status || 'pending',
+        force_fresh:forceFresh,
         file_name: selectedFile?.name || 'Unknown',
         created_at: data.created_at || new Date().toISOString(),
         total: data.total_emails ?? 0,
@@ -169,16 +175,16 @@ export default function BulkUploadPage() {
         duplicate_emails_removed: data.duplicate_emails_removed ?? 0,
       };
       setSelectedFile(null);
-      setJobs(prev => [newJob, ...prev]);
+      setForceFresh(false)
+      setSearch(''); setDateFilter('all'); setStatusFilter('all'); setSortBy('status'); setPage(1)
+      setJobs(prev => [newJob, ...prev.filter(job=>job.job_id!==newJob.job_id)]);
       setPolling(prev => ({ ...prev, [newJob.job_id]: true }));
-      queryClient.invalidateQueries({ queryKey: ['jobs'] });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+      for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
       toast.success('File uploaded successfully!');
     },
     onError: (error) => {
       reportError('BulkUploadPage.upload', error);
       toast.error(`Upload failed: ${error.message}`);
-      setSelectedFile(null);
     },
   });
 
@@ -187,36 +193,19 @@ export default function BulkUploadPage() {
   // MAX_CONSECUTIVE_POLL_FAILURES consecutive failures do we give up, and
   // even then we do one last direct getJobStatus() confirmation attempt
   // first in case the job actually did finish/fail server-side.
-  const pollJob = useCallback(async (jobId) => {
+  const pollJob = useCallback(async (jobId, snapshot) => {
+    if (pendingPolls.current.has(jobId)) return;
+    pendingPolls.current.add(jobId);
     try {
-      const data = await getJobStatus(jobId);
+      const data = snapshot || await getJobStatus(jobId);
       pollFailuresRef.current[jobId] = 0;
 
       setJobs(prev =>
         prev.map(job => {
           if (job.job_id !== jobId) return job;
 
-          let updatedJob = { ...job };
-
-          if (data.status !== undefined && data.status !== null && isValidStatus(data.status)) {
-            updatedJob.status = data.status;
-          }
-
-          if (data.created_at !== undefined && data.created_at !== null) {
-            const testDate = new Date(data.created_at);
-            if (!isNaN(testDate.getTime())) {
-              updatedJob.created_at = data.created_at;
-            }
-          }
-
-          const { status, created_at, ...otherData } = data;
-          Object.keys(otherData).forEach(key => {
-            if (otherData[key] !== undefined && otherData[key] !== null) {
-              updatedJob[key] = otherData[key];
-            }
-          });
-
-          return updatedJob;
+          if(!isValidStatus(data.status)) return job
+          return {...job,...data,disconnected:false};
         })
       );
 
@@ -228,7 +217,7 @@ export default function BulkUploadPage() {
           delete next[jobId];
           return next;
         });
-        queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+        for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
       }
     } catch (err) {
       const failures = (pollFailuresRef.current[jobId] || 0) + 1;
@@ -240,27 +229,14 @@ export default function BulkUploadPage() {
         return;
       }
 
-      // Give it one last direct confirmation attempt before truly giving up.
-      try {
-        const confirmData = await getJobStatus(jobId);
-        pollFailuresRef.current[jobId] = 0;
-        setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, ...confirmData } : job));
-        if (confirmData.status === 'completed' || confirmData.status === 'failed' || confirmData.status === 'cancelled') {
-          setPolling(prev => ({ ...prev, [jobId]: false }));
-        }
-        return;
-      } catch {
-        // Genuinely unreachable after retries — now it's fair to mark failed.
-        setJobs(prev =>
-          prev.map(job =>
-            job.job_id === jobId && job.status !== 'failed'
-              ? { ...job, status: 'failed', error: 'Lost connection to server while checking status' }
-              : job
-          )
-        );
+      if (err.status === 404) {
         setPolling(prev => ({ ...prev, [jobId]: false }));
-        pollFailuresRef.current[jobId] = 0;
+        setJobs(prev => prev.filter(job => job.job_id !== jobId));
+      } else {
+        setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, disconnected: true } : job));
       }
+    } finally {
+      pendingPolls.current.delete(jobId);
     }
   }, [queryClient]);
 
@@ -268,16 +244,17 @@ export default function BulkUploadPage() {
     if (!isTabVisible) return;
     const interval = setInterval(() => {
       jobsRef.current.forEach((job) => {
-        if (pollingRef.current[job.job_id] && (job.status === 'pending' || job.status === 'processing')) {
+        if (job.job_id !== trackedId && pollingRef.current[job.job_id] && (job.status === 'pending' || job.status === 'processing')) {
           pollJob(job.job_id);
         }
       });
     }, 2000);
     return () => clearInterval(interval);
-  }, [pollJob, isTabVisible]);
+  }, [pollJob, isTabVisible, trackedId]);
 
   const validateAndSetFile = useCallback((file) => {
     if (!file) return;
+    if (!file.size) {toast.error('This file is empty.');return}
     if (file.size > MAX_FILE_SIZE) {
       toast.error('File too large. Maximum size is 50 MB.');
       return;
@@ -286,6 +263,7 @@ export default function BulkUploadPage() {
       toast.error('Please upload a CSV or Excel (.xlsx/.xls) file');
       return;
     }
+    setFilePreview(null);
     setSelectedFile(file);
   }, []);
 
@@ -300,6 +278,7 @@ export default function BulkUploadPage() {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
+    if(e.dataTransfer.files.length>1) return toast.error('Choose one file at a time.')
     validateAndSetFile(e.dataTransfer.files?.[0]);
   }, [validateAndSetFile]);
 
@@ -309,11 +288,12 @@ export default function BulkUploadPage() {
   }, [validateAndSetFile]);
 
   const handleUpload = useCallback(() => {
-    if (selectedFile) uploadMutation.mutate({ file: selectedFile, forceFresh });
+    if (selectedFile && !uploadMutation.isPending) uploadMutation.mutate({ file: selectedFile, forceFresh });
   }, [selectedFile, forceFresh, uploadMutation]);
 
   const handleRemoveFile = useCallback(() => {
     setSelectedFile(null);
+    setForceFresh(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, []);
 
@@ -323,7 +303,7 @@ export default function BulkUploadPage() {
       pollFailuresRef.current[jobId] = 0;
       setPolling(prev => ({ ...prev, [jobId]: true }));
       // Optimistically update job status to 'processing' so UI updates immediately
-      setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, status: 'processing', progress_percent: 0, cancel_requested: false, error_message: null } : job));
+      setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, status: 'processing', progress_percent: 0, processed:0, verified:0, risky:0, invalid:0, reused_results:0, newly_verified:0, dns_checks_saved:0, smtp_checks_saved:0, started_at:null, completed_at:null, estimated_time_remaining:null, cancel_requested: false, error_message: null } : job));
     } catch (err) {
       reportError('BulkUploadPage.retryJob', err, { jobId });
       toast.error(err.message || 'Failed to retry job');
@@ -334,13 +314,15 @@ export default function BulkUploadPage() {
     if (!window.confirm('Delete this upload permanently? This removes the job, its email records, and the uploaded file.')) return;
     try {
       await deleteJob(jobId);
+      setSearch(old=>old.trim().toLowerCase()===jobId?"":old);
+      queryClient.removeQueries({queryKey:["job-activity",jobId]});
       setJobs(prev => prev.filter(job => job.job_id !== jobId));
       setPolling(prev => {
         const next = { ...prev };
         delete next[jobId];
         return next;
       });
-      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+      for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
       toast.success('Upload deleted successfully');
     } catch (err) {
       reportError('BulkUploadPage.deleteJob', err, { jobId });
@@ -362,7 +344,7 @@ export default function BulkUploadPage() {
       setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, cancel_requested: true } : job));
       pollFailuresRef.current[jobId] = 0;
       setPolling(prev => ({ ...prev, [jobId]: true })); // ensure polling stays on to catch the transition
-      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
+      for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
       toast.success('Cancellation requested — finishing in-flight emails…');
     } catch (err) {
       reportError('BulkUploadPage.cancelJob', err, { jobId });
@@ -375,20 +357,7 @@ export default function BulkUploadPage() {
     }
   }, [queryClient]);
 
-  const handleClearAll = useCallback(async () => {
-    if (jobs.length === 0) return;
-    if (!window.confirm(`Permanently delete all ${jobs.length} uploads? This cannot be undone.`)) return;
-    try {
-      await Promise.all(jobs.map(job => deleteJob(job.job_id)));
-      setJobs([]);
-      setPolling({});
-      queryClient.invalidateQueries({ queryKey: ['dashboard-stats'] });
-      toast.success('All uploads deleted successfully');
-    } catch (err) {
-      reportError('BulkUploadPage.clearAll', err);
-      toast.error('Failed to clear uploads');
-    }
-  }, [jobs, queryClient]);
+  const reset = ()=>{setSearch('');setDateFilter('all');setStatusFilter('all');setSortBy('status');setPage(1)}
 
   const handleToggleExpand = useCallback((jobId) => {
     setExpandedJob(prev => (prev === jobId ? null : jobId));
@@ -416,18 +385,21 @@ export default function BulkUploadPage() {
       );
     }
 
-    return [...list].sort((a, b) => {
-      if (sortBy === 'oldest') return new Date(a.created_at) - new Date(b.created_at);
-      if (sortBy === 'newest') return new Date(b.created_at) - new Date(a.created_at);
+    const order = getStatusOrder();
+    return list.sort((a, b) => {
+      if (sortBy === 'volume') return b.total-a.total;
+      if (sortBy === 'oldest') return (a.created_at || '').localeCompare(b.created_at || '');
+      if (sortBy === 'newest') return (b.created_at || '').localeCompare(a.created_at || '');
       // 'status' (default) — same ordering the original page always used:
       // active jobs bubble to the top, then newest first.
-      const order = getStatusOrder();
       const sa = order[a.status] ?? 99;
       const sb = order[b.status] ?? 99;
       if (sa !== sb) return sa - sb;
-      return new Date(b.created_at) - new Date(a.created_at);
+      return (b.created_at || '').localeCompare(a.created_at || '');
     });
   }, [jobs, dateFilter, statusFilter, search, sortBy]);
+
+  useEffect(()=>{ setPage(p=>Math.min(p,Math.max(1,Math.ceil(visibleJobs.length/pageSize)))) },[visibleJobs.length,pageSize])
 
   const paginatedJobs = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -437,19 +409,12 @@ export default function BulkUploadPage() {
   const hasActiveFilters = search || statusFilter !== 'all' || dateFilter !== 'all';
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
-      <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5 }}>
-        <div className="flex items-center gap-3 mb-1">
-          <div className="p-2 rounded-xl bg-[var(--primary)]/10 text-[var(--primary)]">
-            <UploadIcon className="h-5 w-5" />
-          </div>
-          <h1 className="text-3xl font-bold text-[var(--foreground)]">Bulk Upload</h1>
-        </div>
-        <p className="text-[var(--foreground)]/60">Upload CSV or Excel files to verify multiple emails at once</p>
-      </motion.div>
-
-      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, delay: 0.05 }}>
-        <UploadZone
+    <div className="space-y-5 min-w-0">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-3xl font-bold">Bulk upload</h1>
+        <a download="email-template.csv" href="data:text/csv;charset=utf-8,email%0D%0Auser%40example.com%0D%0A" className="text-sm font-medium text-[var(--primary)] hover:underline">Download CSV template</a>
+      </header>
+      <UploadZone
           dragActive={dragActive}
           onDragEnter={handleDrag}
           onDragLeave={handleDrag}
@@ -466,18 +431,19 @@ export default function BulkUploadPage() {
           forceFresh={forceFresh}
           onForceFreshChange={setForceFresh}
         />
-      </motion.div>
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-xl font-semibold">Upload history</h2>
+          <span className="text-sm text-[var(--foreground-muted)]">{!trackedId && !isLoadingJobs && !loadError && (visibleJobs.length+' of '+jobs.length+(hasOlder?' loaded uploads':' uploads'))}</span>
+        </div>
 
-      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, delay: 0.1 }}>
-        <TopStatsRow jobs={jobs} />
-      </motion.div>
-
-      <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.5, delay: 0.15 }} className="space-y-4">
-        <h2 className="text-xl font-semibold text-[var(--foreground)]">
-          Upload History {!isLoadingJobs && `(${visibleJobs.length})`}
-        </h2>
-
-        <HistoryToolbar
+        {jobs.some(job => job.disconnected) && (
+          <p role="status" className="text-warning">Connection lost. Showing last known progress and retrying automatically.</p>
+        )}
+        {!trackedId && hasOlder && <button disabled={loadingOlder} className="underline" onClick={loadOlder}>
+          {loadingOlder ? 'Loading...' : 'Load older uploads'}
+        </button>}
+        <HistoryToolbar tracking={!!trackedId}
           search={search}
           onSearchChange={setSearch}
           dateFilter={dateFilter}
@@ -486,39 +452,45 @@ export default function BulkUploadPage() {
           onStatusFilterChange={setStatusFilter}
           sortBy={sortBy}
           onSortChange={setSortBy}
-          onClearAll={handleClearAll}
-          hasJobs={jobs.length > 0}
+          reset={reset}
         />
 
+        {trackedId ? <JobActivity key={trackedId} id={trackedId} onSnapshot={pollJob} visible={isTabVisible}
+          expanded={expandedJob===trackedId} onToggleExpand={handleToggleExpand}
+          onRetry={async id=>{await handleRetry(id); queryClient.invalidateQueries({queryKey:['job-activity',id]})}}
+          onDelete={handleDelete} onCancel={handleCancel} isCancelling={!!cancellingIds[trackedId]}/>
+          : <>
+        {!isLoadingJobs && <TopStatsRow jobs={visibleJobs}/>}
+        {loadError && <p role="alert">Could not load uploads. <button className="underline" onClick={()=>setReload(n=>n+1)}>Retry</button></p>}
         {isLoadingJobs ? (
           <div className="space-y-3">
             {Array.from({ length: 3 }).map((_, i) => (
               <div key={i} className="card h-20 animate-pulse">
-                <div className="h-4 w-1/3 bg-[var(--foreground)]/10 rounded mb-3" />
-                <div className="h-3 w-2/3 bg-[var(--foreground)]/10 rounded" />
+                <div className="h-4 w-1/3 bg-[color:color-mix(in_srgb,var(--foreground)_10%,transparent)] rounded mb-3" />
+                <div className="h-3 w-2/3 bg-[color:color-mix(in_srgb,var(--foreground)_10%,transparent)] rounded" />
               </div>
             ))}
           </div>
-        ) : jobs.length === 0 ? (
+        ) : loadError && !jobs.length ? null : jobs.length === 0 ? (
           <div className="card text-center py-16">
-            <UploadIcon className="h-16 w-16 text-[var(--foreground)]/20 mx-auto mb-4" />
+            <UploadIcon className="h-16 w-16 text-[var(--foreground-muted)] mx-auto mb-4" />
             <h3 className="text-lg font-medium text-[var(--foreground)] mb-2">No uploads yet</h3>
-            <p className="text-[var(--foreground)]/50">Upload a CSV or Excel file above to start bulk verification</p>
+            <p className="text-[var(--foreground-muted)]">Upload a CSV or Excel file above to start bulk verification</p>
           </div>
         ) : visibleJobs.length === 0 ? (
           <div className="card text-center py-12">
-            <p className="text-[var(--foreground)]/50">
+            <p className="text-[var(--foreground-muted)]">
               {hasActiveFilters ? 'No uploads match your filters' : 'No uploads in this date range'}
             </p>
           </div>
         ) : (
           <>
-            <div className="space-y-3">
-              {paginatedJobs.map((job, i) => (
+            <div className="card !p-0">
+              {paginatedJobs.map((job) => (
                 <JobCard
                   key={job.job_id}
                   job={job}
-                  index={i}
+                  onTrack={setSearch}
                   expanded={expandedJob === job.job_id}
                   onToggleExpand={handleToggleExpand}
                   onRetry={handleRetry}
@@ -541,7 +513,8 @@ export default function BulkUploadPage() {
             </div>
           </>
         )}
-      </motion.div>
+        </>}
+      </section>
     </div>
   );
 }

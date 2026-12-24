@@ -1,6 +1,17 @@
-# Environment variables
+# Environment variables and private local files
 .env
 .env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.ssh/
+*.sqlite
+*.sqlite3
+*.sql.gz
+*.dump
 
 # Python
 __pycache__/
@@ -58,7 +69,6 @@ celerybeat-schedule
 *.sage.py
 
 # Environments
-.env
 .venv
 env/
 venv/
@@ -177,6 +187,8 @@ Thumbs.db
 graphify-out/
 
 # Docker
-docker-compose.yml
 docker-compose.override.yml
+docker-compose.override.yaml
+compose.override.yaml
+compose.override.yml
 backend/uploads_data/

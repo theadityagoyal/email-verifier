@@ -1,7 +1,6 @@
 import math
 import re
 from models.models import EmailStatus
-from validators.syntax_validator import is_role_based
 
 TRUSTED_DOMAINS = frozenset({
 
@@ -235,16 +234,7 @@ def calculate_score(
     role_based: bool = False,
     probe_mismatch: bool = False,       # Task 1: EVASION_SUSPECTED detection
 ) -> tuple[int, dict]:
-    """
-    Returns (final_score, username_analysis)
-
-    Scoring order (additive, each step clamped):
-      1. base_score from validation chain (40..100)
-      2. + trusted_bonus (+10 if trusted domain), clamp 100
-      3. + spf_dmarc_delta (SPF +2, DMARC +2; absent -2 each; unknown = 0; range -4..+4), clamp 100
-      4. - username_penalty (0..30), clamp 100
-      5. clamp to floor (60 for trusted, 0 otherwise) — but NOT if SMTP confirmed invalid
-    """
+    """Score evidence conservatively. A domain reputation bonus cannot confirm a mailbox."""
     # Username quality pehle analyze karo
     username_analysis = analyze_username_quality(username) if username else {
         "score": 100, "penalty": 0, "flags": [], "verdict": "clean"
@@ -254,69 +244,22 @@ def calculate_score(
     if role_based:
         penalty = min(30, penalty + 10)
 
-    # Disposable = straight 0 (overrides trust — a disposable domain is
-    # never safe, even if it happened to be in TRUSTED_DOMAINS)
-    if disposable:
+    if disposable or not syntax_valid or not domain_exists or not mx_found:
         return 0, username_analysis
+    if smtp_outcome == "invalid":
+        return 10, username_analysis
 
-    # Syntax fail = 0
-    if not syntax_valid:
-        return 0, username_analysis
-
-    # Calculate base score based on validation results
     is_trusted = domain.lower() in TRUSTED_DOMAINS
     is_high_risk = domain.lower() in HIGH_RISK_SMTP_PROVIDERS
+    if probe_mismatch or smtp_outcome == "evasion_suspected":
+        return 55, username_analysis
+    if catch_all or smtp_outcome == "catch_all":
+        return max(46, 70 - penalty), username_analysis
+    if smtp_ambiguous_trusted or not smtp_valid or smtp_outcome not in ("valid", None):
+        # Temporary failures and quota/policy replies are inconclusive.
+        return 55 if smtp_outcome == "mailbox_full" else 50, username_analysis
 
-    # Phase 3: Trusted domain with ambiguous SMTP outcome (timeout/greylist/blocked)
-    # uses base_score=90 (not 80) to avoid penalizing for inconclusive results.
-    if is_trusted and smtp_ambiguous_trusted:
-        base_score = 90
-    else:
-        # Domain nahi = 40
-        if not domain_exists:
-            base_score = 40
-        # Domain hai but MX nahi = 60
-        elif not mx_found:
-            base_score = 60
-        # MX hai + Catch-All = 70
-        elif catch_all:
-            base_score = 70
-        # MX hai + SMTP invalid = 10
-        elif smtp_outcome == "invalid":
-            base_score = 10
-        # MX hai + SMTP mailbox_full = 55
-        elif smtp_outcome == "mailbox_full":
-            base_score = 55
-        # MX hai + SMTP ambiguous (timeout/greylisted/rate_limited/temp_failure/blocked/unknown) = 45
-        elif smtp_outcome in ("timeout", "greylisted", "rate_limited", "temp_failure", "blocked", "unknown"):
-            base_score = 45
-        # MX hai + SMTP fail (fallback safety net if smtp_outcome somehow None)
-        elif not smtp_valid:
-            base_score = 45
-        # MX hai + SMTP pass = 100
-        else:
-            base_score = 100
-
-    # ── SCORE CAPS for high-risk / evasion-suspected cases ────────────────────
-
-    # Cap 1: High-risk provider with VALID SMTP outcome
-    # These providers (weibo.com, sina.com, qq.com, etc.) are known to sometimes
-    # give false-positive 250 confirmations on realistic-looking fake addresses
-    # while rejecting obvious random probes. We cap at 75 because we cannot
-    # fully trust the confirmation. Reference: weibo.com false-positive case.
-    if is_high_risk and smtp_outcome == "valid":
-        base_score = min(base_score, 75)
-
-    # Cap 2: Probe mismatch (EVASION_SUSPECTED from smtp_validator)
-    # Server accepts realistic-looking fakes but rejects obvious ones — cannot
-    # trust the target's 250 as genuine mailbox confirmation. Cap at 55
-    # regardless of domain trust (no trusted_domain bonus/floor override).
-    if probe_mismatch:
-        base_score = min(base_score, 55)
-
-    # Step 1: trusted domain bonus (+10, max 100)
-    trusted_bonus = 10 if is_trusted else 0
-    score_with_trusted = min(100, base_score + trusted_bonus)
+    score_with_trusted = 100
 
     # Step 2: SPF/DMARC minor signal (−4..+4), then clamp to 100
     # Three-way logic: True=+2, False=−2, None/unknown=0
@@ -334,11 +277,13 @@ def calculate_score(
     score_after_penalty = min(100, score_with_spf_dmarc - penalty)
 
     # Step 4: floor clamp (trusted floor = 55, else 0) — but NOT if SMTP confirmed invalid
-    if is_trusted and smtp_outcome != "invalid":
+    if is_trusted:
         final_score = max(TRUSTED_DOMAIN_SCORE_FLOOR, score_after_penalty)
     else:
         final_score = max(0, score_after_penalty)
 
+    if is_high_risk or role_based:
+        final_score = min(75, final_score)
     return final_score, username_analysis
 
 
@@ -353,10 +298,12 @@ def determine_status(
     domain: str = "",
 ) -> EmailStatus:
 
-    if score == 0:
+    if not syntax_valid or disposable or not domain_exists or not mx_found or score == 0:
         return EmailStatus.invalid
     if score <= 45:
         return EmailStatus.undeliverable
+    if not smtp_valid or catch_all:
+        score = min(score, 75)
     if score <= 65:
         return EmailStatus.uncertain
     if score <= 75:
@@ -443,8 +390,15 @@ def determine_sub_status(
     if disposable:
         return "disposable_domain"
 
-    # 5. Role-based address
-    if role_based:
+    if smtp_outcome == "invalid":
+        return "smtp_rejected"
+    if probe_mismatch or smtp_outcome == "evasion_suspected":
+        return "mailbox_accepted_unverified"
+    if smtp_outcome == "mailbox_full":
+        return "smtp_mailbox_full"
+    if catch_all:
+        return "catch_all_masked"
+    if role_based and smtp_outcome in (None, "valid"):
         return "role_based_address"
 
     # 6. SMTP outcome-based sub-statuses (Phase 1 enum)
@@ -461,7 +415,7 @@ def determine_sub_status(
         if smtp_outcome == "temp_failure":
             return "smtp_temp_failure"
         if smtp_outcome == "timeout":
-            return "dns_timeout_assumed"
+            return "smtp_timeout"
         if smtp_outcome == "blocked":
             return "smtp_blocked"
         if smtp_outcome == "catch_all":

@@ -1,0 +1,131 @@
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const { createElement: h } = require('react')
+const { renderToStaticMarkup } = require('react-dom/server')
+const { StaticRouter } = require('react-router-dom/server')
+
+test('domain and email reports render scoped counts, reasons and exact address links', async () => {
+  const { createServer } = await import('vite')
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+  const server = await createServer({server:{middlewareMode:true,hmr:false,watch:null},appType:'custom'})
+  const client = new QueryClient()
+  try {
+    const {calculateJobStats, summarizeJobs, matchesDateFilter} = await server.ssrLoadModule('/src/utils/jobUtils.js')
+    const {previewUploadFile} = await server.ssrLoadModule('/src/utils/csvPreview.js')
+    const {default:JobCard} = await server.ssrLoadModule('/src/components/bulk/JobCard.jsx')
+    const {default:UploadZone} = await server.ssrLoadModule('/src/components/bulk/UploadZone.jsx')
+    const list=[{job_id:'demo',file_name:'demo.csv',status:'processing',total:100,processed:8,verified:7,risky:1,reused_results:6,newly_verified:2},
+                {total:2,processed:2,verified:2,reused_results:0,newly_verified:2}]
+    assert.equal(calculateJobStats(list[0]).progress,8)
+    assert.equal(calculateJobStats(list[0]).rate,75)
+    assert.equal(summarizeJobs(list).rate,60)
+    assert.equal(summarizeJobs([]).rate,null)
+    assert.equal(matchesDateFilter({created_at:'2026-12-22T18:30:00'},'today',Date.parse('2026-12-23T05:00:00Z')),true)
+    assert.equal(matchesDateFilter({created_at:'2026-12-16T18:29:59'},'last7',Date.parse('2026-12-23T05:00:00Z')),false)
+    const preview=await previewUploadFile({name:'demo.csv',size:100,text:async()=>'name,email\n"One, Two",a@example.com\ntwo,A@example.com\nthree,invalid'})
+    assert.deepEqual(preview,{supported:true,emailColumn:'email',unique:1,duplicates:1,skipped:1})
+    assert.match(renderToStaticMarkup(h(JobCard,{job:list[0],expanded:true})),/75.0% cache hit rate/)
+    assert.match(renderToStaticMarkup(h(UploadZone,{selectedFile:{name:'demo.csv',size:100},preview})),/Start verification/)
+    const {default:Page} = await server.ssrLoadModule('/src/pages/DomainsPage.jsx')
+    const {default:Panel} = await server.ssrLoadModule('/src/components/pages/DomainPanel.jsx')
+    const row = {domain:'example.test', total_emails:10, safe_count:6, risky_count:1, unsafe_count:3,
+      error_count:0, processing_count:0, risk_percent:40, mx_status:'Unknown', classified:10, verdict:'High Risk'}
+    client.setQueryData(['domains','report',{sort_by:'priority',sort_order:'desc'},1,20],
+      {items:[row],total:1,pages:1,overview:{high:[1,4]}})
+    const render = child=>renderToStaticMarkup(h(StaticRouter,{location:'/domains'},
+      h(QueryClientProvider,{client},child)))
+    const {default:Dashboard}=await server.ssrLoadModule('/src/pages/DashboardPage.jsx')
+    const {activityPeriods}=await server.ssrLoadModule('/src/components/charts/StackedBarChart.jsx')
+    const dates=Array.from({length:365},(_,i)=>({
+      date:new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10),
+      safe:1,risky:1,unsafe:1,processing:1,error:1,
+    }))
+    for (const [days,expected] of [[7,7],[30,30],[90,13],[365,12]]){
+      const groups=activityPeriods(dates.slice(0,days))
+      assert.equal(groups.length,expected)
+      assert.equal(groups.reduce((n,g)=>n+g.total,0),days*5)
+    }
+    client.setQueryData(['dashboard-stats','overview'],{
+      total:5,buckets:dates[0],flags:{role_based:1,disposable:1,catch_all:1},flagged:2,
+      active_job:{job_id:'sample-id',file_name:'test.csv',processed:3,total:4},
+    })
+    client.setQueryData(['dashboard-stats','activity',7],dates.slice(0,7))
+    const dashboard=render(h(Dashboard))
+    assert.match(dashboard,/bulk\?job_id=sample-id/)
+    assert.match(dashboard,/2 addresses flagged/)
+    assert.match(dashboard,/33.4% of classified/)
+    assert.match(dashboard,/35<\/strong> added/)
+    const {default:Verify,VerificationReport}=await server.ssrLoadModule('/src/pages/VerifyEmailPage.jsx')
+    const {resolveCheckStatus}=await server.ssrLoadModule('/src/components/verify/statusConfig.js')
+    const verified={email:'name@example.test',domain:'example.test',status:'deliverable',score:100,syntax_valid:true,domain_exists:true,mx_found:true,smtp_valid:true,sub_status:'mailbox_confirmed',verified_at:'2026-12-01T10:00:00'}
+    client.setQueryData(['recent-verifications'],[verified])
+    const start=render(h(Verify))
+    assert.match(start,/Run a fresh check/)
+    assert.match(start,/name@example.test/)
+    const report=patch=>render(h(VerificationReport,{row:{...verified,...patch}}))
+    assert.match(report({}),/Safe/)
+    assert.match(report({role_based:true}),/Risky/)
+    assert.match(report({score:0,status:'invalid',syntax_valid:false,sub_status:'syntax_invalid'}),/>0<\/strong>/)
+    assert.match(report({dns_reused:true}),/Reused saved DNS/)
+    assert.doesNotMatch(report({status:'error'}),/Verification checks|\/100/)
+    assert.equal(resolveCheckStatus('spf',verified).label,'Unconfirmed')
+    assert.equal(resolveCheckStatus('smtp',{...verified,disposable:true}).label,'Skipped')
+    assert.equal(resolveCheckStatus('catch_all',{...verified,sub_status:'smtp_timeout',catch_all:false}).label,'Unconfirmed')
+    assert.equal(resolveCheckStatus('smtp',{...verified,catch_all:true}).label,'Unconfirmed')
+    const {default:Emails} = await server.ssrLoadModule('/src/pages/EmailListPage.jsx')
+    const {shares,totalOf} = await server.ssrLoadModule('/src/components/pages/EmailInsights.jsx')
+    assert.deepEqual(shares({safe:0,risky:0,unsafe:0,error:2}),{})
+    assert.deepEqual(shares({safe:1,risky:1,unsafe:1,error:4}),{safe:33.4,risky:33.3,unsafe:33.3})
+    assert.deepEqual(shares({safe:72658,risky:134453,unsafe:21490}),{safe:31.8,risky:58.8,unsafe:9.4})
+    assert.equal(totalOf({safe:6,risky:2,unsafe:2,processing:2,error:1}),13)
+    const {ActivitySummary}=await server.ssrLoadModule('/src/components/bulk/JobActivity.jsx')
+    const live=renderToStaticMarkup(h(ActivitySummary,{data:{
+      job:{status:'processing',total:144,processed:143},seconds_since_update:65,
+      running:[{email:'a@example.test',stage:'Checking DNS',stage_seconds:34,elapsed_seconds:38}]
+    }}))
+    assert.match(live,/1 remaining/)
+    assert.match(live,/Checking DNS/)
+    assert.match(live,/1m 5s ago/)
+    const email = {score:0,email:'user@example.test',domain:'example.test',status:'risky',sub_status:'catch_all_masked'}
+    client.setQueryData(['jobs','selected','demo'],list[0])
+    const criteria = {job_id:'demo',domain:'example.test',domain_exact:'1'}
+    client.setQueryData(['emails','insights',criteria],{
+      counts:{safe:6,risky:2,unsafe:2,processing:2,error:1},reasons:{risky:{catch_all:2}},
+    })
+    client.setQueryData(['emails','rows',{...criteria,status:'risky',sort_by:'created_at',sort_order:'desc'},1,20],[email])
+    const results = renderToStaticMarkup(h(StaticRouter,{location:'/emails?job_id=demo&status=risky&domain=example.test&domain_exact=1'},
+      h(QueryClientProvider,{client},h(Emails))))
+    assert.match(results,/60.0%/)
+    assert.match(results,/Recently verified/)
+    assert.match(results,/Highest score/)
+    assert.match(results,/0 out of 100/)
+    assert.doesNotMatch(results,/Descending/)
+    assert.match(results,/2 matching addresses/)
+    assert.match(results,/Catch-all \(2\)/)
+    assert.match(results,/user@example.test/)
+    assert.match(results,/Exact domain example.test/)
+    assert.doesNotMatch(results,/mailto:/)
+    assert.match(results,/demo.csv/)
+    assert.match(results,/domains\?job_id=demo/)
+    client.setQueryData(['domains','report',{job_id:'demo',sort_by:'priority',sort_order:'desc'},1,20],
+      {items:[row],total:1,pages:1,overview:{high:[1,4]}})
+    const scoped=renderToStaticMarkup(h(StaticRouter,{location:'/domains?job_id=demo'},
+      h(QueryClientProvider,{client},h(Page))))
+    assert.match(scoped,/demo.csv/)
+    assert.match(scoped,/domain_exact=1&amp;job_id=demo&amp;status=unsafe/)
+    assert.doesNotMatch(scoped,/Select this page/)
+    const table = render(h(Page))
+    assert.match(table,/4 risky or unsafe/)
+    assert.match(table,/domain=example.test&amp;domain_exact=1&amp;status=unsafe/)
+    assert.match(table,/High 40%/)
+    client.setQueryData(['domain-details',row.domain],{dns:null,mx:null,reasons:[],
+      windows:{recent:{safe:6,risky:1,unsafe:3},previous:{safe:0,risky:0,unsafe:0}}})
+    const panel = render(h(Panel,{row}))
+    assert.match(panel,/SPF .* Unknown/)
+    assert.match(panel,/40% of 10 results/)
+    assert.match(panel,/No results/)
+  } finally {
+    client.clear()
+    await server.close()
+  }
+})

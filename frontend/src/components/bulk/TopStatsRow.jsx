@@ -1,83 +1,22 @@
-import { motion } from 'framer-motion';
-import { UploadCloud, Mail, CheckCircle2, Activity } from 'lucide-react';
-import AnimatedCounter from './AnimatedCounter';
-import { isJobActive } from '@/utils/jobUtils';
+import { ListChecks, ShieldCheck, Database } from 'lucide-react'
+import { summarizeJobs } from '@/utils/jobUtils'
+import { percent } from '@/utils/metrics'
 
-function StatCard({ icon: Icon, iconBg, iconColor, label, value, caption, delay }) {
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, delay }}
-      whileHover={{ y: -2 }}
-      className="card !p-5 flex items-center gap-4 transition-shadow hover:shadow-md"
-    >
-      <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${iconBg}`}>
-        <Icon className={`h-5 w-5 ${iconColor}`} aria-hidden="true" />
+export default function TopStatsRow({jobs}){
+  if(!jobs.length) return null
+  const s=summarizeJobs(jobs)
+  const items=[
+    [ListChecks,'Processed',s.processed.toLocaleString(),'Across '+jobs.length+' matching uploads'],
+    [ShieldCheck,'Safe share',percent(s.safe,s.classified) ?? 'N/A',s.safe.toLocaleString()+' of '+s.classified.toLocaleString()+' classified'],
+    [Database,'Cache hit rate',s.rate==null?'N/A':s.rate.toFixed(1)+'%',s.reused.toLocaleString()+' reused of '+s.tracked.toLocaleString()+' tracked'],
+  ]
+  return <div className="card !p-0 grid sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border)]">
+    {items.map(([Icon,label,value,note])=><div key={label} className="px-4 py-3 flex items-center gap-3">
+      <span className="p-2 rounded-lg bg-violet-500/10 text-[var(--primary)]"><Icon size={18}/></span>
+      <div><div className="text-sm font-medium">{label}</div>
+        <div className="flex flex-wrap items-baseline gap-x-2"><strong className="text-xl tabular-nums">{value}</strong>
+          <span className="text-xs text-[var(--foreground-muted)]">{note}</span></div>
       </div>
-      <div className="min-w-0">
-        <p className="text-sm text-[var(--foreground)]/50">{label}</p>
-        <p className="text-2xl font-bold text-[var(--foreground)] tabular-nums">
-          <AnimatedCounter value={value} />
-        </p>
-        {caption && <p className="text-xs text-[var(--foreground)]/40 mt-0.5">{caption}</p>}
-      </div>
-    </motion.div>
-  );
-}
-
-/**
- * All four numbers here are derived directly from the already-loaded
- * `jobs` list (same data the history below renders) — nothing fake,
- * nothing that needs a new backend endpoint. When the backend eventually
- * exposes real "Accuracy" or "Credits" data, adding a 5th StatCard here
- * is a one-line addition.
- */
-export default function TopStatsRow({ jobs }) {
-  const list = Array.isArray(jobs) ? jobs : [];
-  const totalUploads = list.length;
-  const emailsProcessed = list.reduce((sum, j) => sum + (j.processed ?? j.total ?? 0), 0);
-  const completedJobs = list.filter((j) => j.status === 'completed').length;
-  const activeJobs = list.filter((j) => isJobActive(j)).length;
-
-  return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      <StatCard
-        icon={UploadCloud}
-        iconBg="bg-indigo-100 dark:bg-indigo-900/20"
-        iconColor="text-indigo-600"
-        label="Total Uploads"
-        value={totalUploads}
-        caption="All-time"
-        delay={0}
-      />
-      <StatCard
-        icon={Mail}
-        iconBg="bg-emerald-100 dark:bg-emerald-900/20"
-        iconColor="text-emerald-600"
-        label="Emails Processed"
-        value={emailsProcessed}
-        caption="Across all uploads"
-        delay={0.05}
-      />
-      <StatCard
-        icon={CheckCircle2}
-        iconBg="bg-blue-100 dark:bg-blue-900/20"
-        iconColor="text-blue-600"
-        label="Completed Jobs"
-        value={completedJobs}
-        caption="Finished successfully"
-        delay={0.1}
-      />
-      <StatCard
-        icon={Activity}
-        iconBg="bg-amber-100 dark:bg-amber-900/20"
-        iconColor="text-amber-600"
-        label="Active Jobs"
-        value={activeJobs}
-        caption="Pending + processing"
-        delay={0.15}
-      />
-    </div>
-  );
+    </div>)}
+  </div>
 }

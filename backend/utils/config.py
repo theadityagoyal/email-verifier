@@ -1,3 +1,4 @@
+from pydantic import field_validator, TypeAdapter
 from pydantic_settings import BaseSettings
 from typing import List
 import json
@@ -6,6 +7,7 @@ import json
 class Settings(BaseSettings):
     # Database
     DATABASE_URL: str
+    DB_CONNECT_TIMEOUT: int = 10
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
     DB_POOL_TIMEOUT: int = 30
@@ -50,7 +52,7 @@ class Settings(BaseSettings):
 
     # Disposable email checker
     DISPOSABLE_CACHE_TTL: int = 86400  # 24 hours
-    DISPOSABLE_SOURCES: List[str] = [
+    DISPOSABLE_SOURCES: List[str] | str = [
         "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/master/disposable_email_blocklist.conf",
         "https://raw.githubusercontent.com/FGRibreau/mailchecker/master/list.txt",
     ]
@@ -68,6 +70,14 @@ class Settings(BaseSettings):
     # SMTP acceptance + catch-all behavior can change more often (mailbox
     # provisioning, greylisting, catch-all toggled) — shorter TTL.
     SMTP_TTL_DAYS: int = 30
+
+    @field_validator("DISPOSABLE_SOURCES", mode="before")
+    @classmethod
+    def parse_sources(cls, value):
+        if isinstance(value, str):
+            # Some .env writers percent-encode JSON delimiter quotes.
+            value = json.loads(value.replace("%22", '"'))
+        return TypeAdapter(List[str]).validate_python(value)
 
     class Config:
         env_file = ".env"

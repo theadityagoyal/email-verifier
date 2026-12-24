@@ -71,7 +71,7 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
           </h2>
           <button
             onClick={onClose}
-            className="text-[var(--foreground)]/50 hover:text-[var(--foreground)] transition-colors"
+            className="text-[var(--foreground-muted)] hover:text-[var(--foreground)] transition-colors"
             aria-label="Close"
           >
             <X className="h-5 w-5" />
@@ -94,7 +94,7 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
               </code>
               <button
                 onClick={handleCopy}
-                className="shrink-0 p-2 rounded-lg hover:bg-[var(--muted)] text-[var(--foreground)]/60 transition-colors"
+                className="shrink-0 p-2 rounded-lg hover:bg-[var(--muted)] text-[var(--foreground-muted)] transition-colors"
                 aria-label="Copy API key"
               >
                 {copied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
@@ -108,7 +108,7 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-[var(--foreground)]/50 mb-1">
+              <label className="block text-xs font-medium text-[var(--foreground-muted)] mb-1">
                 Name
               </label>
               <input
@@ -123,7 +123,7 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-[var(--foreground)]/50 mb-1">
+                <label className="block text-xs font-medium text-[var(--foreground-muted)] mb-1">
                   Rate limit (req/min)
                 </label>
                 <input
@@ -135,7 +135,7 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-[var(--foreground)]/50 mb-1">
+                <label className="block text-xs font-medium text-[var(--foreground-muted)] mb-1">
                   Bulk limit (uploads/hr)
                 </label>
                 <input
@@ -186,7 +186,7 @@ function UsageChart({ prefix, onAuthError }) {
 
   if (!prefix) {
     return (
-      <div className="card flex items-center justify-center h-64 text-[var(--foreground)]/40 text-sm">
+      <div className="card flex items-center justify-center h-64 text-[var(--foreground-muted)] text-sm">
         Select a key from the table above to view its usage
       </div>
     );
@@ -216,7 +216,7 @@ function UsageChart({ prefix, onAuthError }) {
       </div>
 
       {chartData.length === 0 ? (
-        <div className="h-64 flex items-center justify-center text-sm text-[var(--foreground)]/40">
+        <div className="h-64 flex items-center justify-center text-sm text-[var(--foreground-muted)]">
           No usage recorded yet
         </div>
       ) : (
@@ -312,7 +312,7 @@ export default function ApiKeysPage() {
       >
         <div>
           <h1 className="text-3xl font-bold text-[var(--foreground)] mb-1">API Keys</h1>
-          <p className="text-sm text-[var(--foreground)]/60">
+          <p className="text-sm text-[var(--foreground-muted)]">
             Manage external developer API access
           </p>
         </div>
@@ -336,8 +336,8 @@ export default function ApiKeysPage() {
       >
         {isLoading ? (
           <div className="p-8 text-center">
-            <div className="animate-spin h-8 w-8 border-3 border-[var(--accent)] border-t-transparent rounded-full mx-auto mb-4" />
-            <p className="text-[var(--foreground)]/60">Loading API keys...</p>
+            <div className="animate-spin h-8 w-8 border-[3px] border-[var(--accent)] border-t-transparent rounded-full mx-auto mb-4" />
+            <p className="text-[var(--foreground-muted)]">Loading API keys...</p>
           </div>
         ) : error && error.status !== 401 ? (
           <div className="p-8 text-center text-error">
@@ -348,9 +348,9 @@ export default function ApiKeysPage() {
           </div>
         ) : !keys || keys.length === 0 ? (
           <div className="p-12 text-center">
-            <KeyRound className="h-16 w-16 text-[var(--foreground)]/20 mx-auto mb-4" />
+            <KeyRound className="h-16 w-16 text-[var(--foreground-muted)] mx-auto mb-4" />
             <h3 className="text-lg font-medium text-[var(--foreground)] mb-2">No API keys yet</h3>
-            <p className="text-[var(--foreground)]/60">
+            <p className="text-[var(--foreground-muted)]">
               Create one to give developers access to the external API
             </p>
           </div>
@@ -358,26 +358,26 @@ export default function ApiKeysPage() {
           <div className="overflow-x-auto">
             <table className="w-full" role="grid">
               <thead>
-                <tr className="border-b border-[var(--muted)] bg-[var(--muted)]/40">
-                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider">
+                <tr className="border-b border-[var(--muted)] bg-[color:color-mix(in_srgb,var(--muted)_40%,transparent)]">
+                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground-muted)] uppercase tracking-wider">
                     Name
                   </th>
-                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider">
+                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground-muted)] uppercase tracking-wider">
                     Prefix
                   </th>
-                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider">
+                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground-muted)] uppercase tracking-wider">
                     Status
                   </th>
-                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider">
+                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground-muted)] uppercase tracking-wider">
                     Rate Limits
                   </th>
-                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider">
+                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground-muted)] uppercase tracking-wider">
                     Total Calls
                   </th>
-                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider">
+                  <th className="px-4 py-3.5 text-left text-xs font-semibold text-[var(--foreground-muted)] uppercase tracking-wider">
                     Last Used
                   </th>
-                  <th className="px-4 py-3.5 text-right text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider">
+                  <th className="px-4 py-3.5 text-right text-xs font-semibold text-[var(--foreground-muted)] uppercase tracking-wider">
                     Actions
                   </th>
                 </tr>
@@ -389,15 +389,15 @@ export default function ApiKeysPage() {
                     initial={{ opacity: 0, x: -20 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ duration: 0.3, delay: rowIndex * 0.02 }}
-                    className={`transition-colors hover:bg-[var(--accent)]/5 cursor-pointer ${
-                      selectedPrefix === k.prefix ? 'bg-[var(--accent)]/5' : ''
+                    className={`transition-colors hover:bg-[color:color-mix(in_srgb,var(--accent)_5%,transparent)] cursor-pointer ${
+                      selectedPrefix === k.prefix ? 'bg-[color:color-mix(in_srgb,var(--accent)_5%,transparent)]' : ''
                     }`}
                     onClick={() => setSelectedPrefix(k.prefix)}
                   >
                     <td className="px-4 py-3.5 font-medium text-[var(--foreground)]">
                       {k.name || '\u2014'}
                     </td>
-                    <td className="px-4 py-3.5 font-mono text-sm text-[var(--foreground)]/70">
+                    <td className="px-4 py-3.5 font-mono text-sm text-[var(--foreground-secondary)]">
                       {k.prefix}
                     </td>
                     <td className="px-4 py-3.5">
@@ -416,13 +416,13 @@ export default function ApiKeysPage() {
                         {k.is_active ? 'Active' : 'Revoked'}
                       </span>
                     </td>
-                    <td className="px-4 py-3.5 text-sm text-[var(--foreground)]/70">
+                    <td className="px-4 py-3.5 text-sm text-[var(--foreground-secondary)]">
                       {k.rate_limit_per_min}/min &middot; {k.bulk_limit_per_hour}/hr
                     </td>
                     <td className="px-4 py-3.5 text-sm font-mono text-[var(--foreground)]">
                       {k.total_calls.toLocaleString()}
                     </td>
-                    <td className="px-4 py-3.5 text-sm text-[var(--foreground)]/50">
+                    <td className="px-4 py-3.5 text-sm text-[var(--foreground-muted)]">
                       {formatDateTimeIST(k.last_used_at)}
                     </td>
                     <td className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
@@ -432,7 +432,7 @@ export default function ApiKeysPage() {
                             variant="ghost"
                             size="sm"
                             onClick={() => revokeMutation.mutate(k.prefix)}
-                            className="text-error hover:text-error hover:bg-error/10"
+                            className="text-error hover:text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)]"
                           >
                             Revoke
                           </Button>

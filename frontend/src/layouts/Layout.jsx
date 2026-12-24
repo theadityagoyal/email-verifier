@@ -1,4 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { ensureConfigLoaded } from '@/utils/statusBucket';
+import RouteFallback from '@/components/ui/RouteFallback';
+import { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -40,6 +42,11 @@ function useEscapeToClose(isOpen, onClose) {
     return () => window.removeEventListener('keydown', handler);
   }, [isOpen, onClose]);
 }
+
+const ConfiguredOutlet = lazy(async () => {
+  await ensureConfigLoaded();
+  return { default: Outlet };
+});
 
 export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -122,7 +129,7 @@ export default function Layout() {
                 {sidebarOpen && (
                   <div>
                     <h2 className="font-bold text-lg">{APP_INFO.name}</h2>
-                    <p className="text-xs text-[var(--foreground)]/50">Enterprise</p>
+                    <p className="text-xs text-[var(--foreground-muted)]">Enterprise</p>
                   </div>
                 )}
               </Link>
@@ -158,7 +165,7 @@ export default function Layout() {
                     className={`relative flex items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 cursor-pointer
                     ${active
                         ? 'text-white'
-                        : 'text-[var(--foreground)]/65 hover:bg-[var(--card-hover)] hover:text-[var(--foreground)] hover:translate-x-0.5'
+                        : 'text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] hover:text-[var(--foreground)] hover:translate-x-0.5'
                       }
                     ${!sidebarOpen ? 'justify-center' : ''}
                     `}
@@ -192,11 +199,11 @@ export default function Layout() {
                   <>
                     <div className="min-w-0 text-left">
                       <p className="text-sm font-medium text-[var(--foreground)] truncate">{APP_USER.name}</p>
-                      <p className="text-xs text-[var(--foreground)]/50 truncate">{APP_USER.email}</p>
+                      <p className="text-xs text-[var(--foreground-muted)] truncate">{APP_USER.email}</p>
                     </div>
                     <ChevronDown
                       size={16}
-                      className={`ml-auto text-[var(--foreground)]/40 flex-shrink-0 transition-transform duration-200 ${sidebarProfileOpen ? 'rotate-180' : ''}`}
+                      className={`ml-auto text-[var(--foreground-muted)] flex-shrink-0 transition-transform duration-200 ${sidebarProfileOpen ? 'rotate-180' : ''}`}
                     />
                   </>
                 )}
@@ -216,14 +223,14 @@ export default function Layout() {
                       <Link
                         to="/settings"
                         onClick={() => setSidebarProfileOpen(false)}
-                        className="flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground)]/80 hover:bg-[var(--card-hover)] cursor-pointer transition-colors"
+                        className="flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] cursor-pointer transition-colors"
                       >
                         <Settings size={15} /> Settings
                       </Link>
                       {isAdmin && (
                         <button
                           onClick={handleAdminLogout}
-                          className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-error/10 cursor-pointer transition-colors"
+                          className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] cursor-pointer transition-colors"
                         >
                           <LogOut size={15} /> Admin Logout
                         </button>
@@ -254,7 +261,7 @@ export default function Layout() {
             future) is contained to the header's own layer and can never
             visually bleed above/behind other page content while scrolling.
           */}
-          <header className="isolate sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]/85 backdrop-blur-xl">
+          <header className="isolate sticky top-0 z-30 border-b border-[var(--border)] bg-[color:color-mix(in_srgb,var(--surface)_85%,transparent)] backdrop-blur-xl">
 
             <div className="flex h-16 items-center justify-between px-4 sm:px-8">
 
@@ -287,7 +294,7 @@ export default function Layout() {
                     </div>
                     <ChevronDown
                       size={16}
-                      className={`text-[var(--foreground)]/50 transition-transform duration-200 ${headerProfileOpen ? 'rotate-180' : ''}`}
+                      className={`text-[var(--foreground-muted)] transition-transform duration-200 ${headerProfileOpen ? 'rotate-180' : ''}`}
                     />
                   </button>
 
@@ -304,19 +311,19 @@ export default function Layout() {
                         >
                           <div className="px-3.5 py-2 border-b border-[var(--border)]">
                             <p className="text-sm font-medium text-[var(--foreground)]">{APP_USER.name}</p>
-                            <p className="text-xs text-[var(--foreground)]/50">Admin</p>
+                            <p className="text-xs text-[var(--foreground-muted)]">Admin</p>
                           </div>
                           <Link
                             to="/settings"
                             onClick={() => setHeaderProfileOpen(false)}
-                            className="flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground)]/80 hover:bg-[var(--card-hover)] cursor-pointer transition-colors"
+                            className="flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] cursor-pointer transition-colors"
                           >
                             <Settings size={15} /> Settings
                           </Link>
                           {isAdmin && (
                             <button
                               onClick={handleAdminLogout}
-                              className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-error/10 cursor-pointer transition-colors"
+                              className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] cursor-pointer transition-colors"
                             >
                               <LogOut size={15} /> Admin Logout
                             </button>
@@ -332,11 +339,11 @@ export default function Layout() {
 
           </header>
 
-          <div id="main-content" className="p-4 sm:p-8 md:p-10 flex-1">
-            <Outlet />
+          <div id="main-content" className="[container-type:inline-size] min-w-0 p-4 sm:p-8 md:p-10 flex-1">
+            <Suspense fallback={<RouteFallback />}><ConfiguredOutlet /></Suspense>
           </div>
 
-          <footer className="text-center py-6 text-xs text-[var(--foreground)]/40">
+          <footer className="text-center py-6 text-xs text-[var(--foreground-muted)]">
             © 2026 {APP_INFO.name}. All rights reserved.
           </footer>
 

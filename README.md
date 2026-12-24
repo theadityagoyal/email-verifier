@@ -71,19 +71,21 @@ Two parallel API surfaces share the same underlying services:
 ### Prerequisites
 - Docker Desktop **or** Python 3.12+ and Node.js 18+ with a local/remote MySQL 8.0.x instance
 
+Compose runs the frontend and backend. Supply a separate MySQL server. For Docker Desktop, use `host.docker.internal` to reach MySQL on your computer. For manual setup, use your MySQL hostname or `localhost`. The backend runs migrations at startup. Use a dedicated development database.
+
 ### Option 1 — Docker Compose (recommended)
 
 ```powershell
-git clone <repository-url>
+git clone --branch development https://github.com/theadityagoyal/email-verifier.git
 cd email-verifier
 
 copy backend\.env.example backend\.env
 # edit backend\.env — set DATABASE_URL, SECRET_KEY, ADMIN_PASSWORD, CORS_ORIGINS
 
-docker-compose up -d --build
+docker compose up -d --build
 ```
 
-- Frontend: http://localhost
+- Frontend: http://localhost:8080
 - Backend API: http://localhost:8000
 - Swagger docs: http://localhost:8000/docs
 - Health check: http://localhost:8000/health
@@ -129,9 +131,11 @@ Vite dev server runs on `http://localhost:3000` and proxies `/api` → `http://l
 | `SMTP_SENDER_EMAIL` / `SMTP_HELO_DOMAIN` | No | placeholder | Used as the FROM/HELO for SMTP probes — set to your real domain |
 | `DISPOSABLE_CACHE_TTL` | No | 86400 (24h) | Refresh interval for the live disposable-domain list |
 | `DISPOSABLE_SOURCES` | No | 2 GitHub lists | JSON array of URLs to fetch disposable domains from |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `S3_BUCKET_NAME` | No | — | Only needed if you enable S3 uploads (`services/s3_service.py`) |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `S3_BUCKET_NAME` | No | — | Only needed to read older uploads stored in S3 |
 
-**Frontend (`frontend/.env`, optional):**
+**Frontend (optional for local Vite development)**
+
+Docker uses the same-origin `/api` proxy. Local environment files and uploaded sheets are excluded from Git and Docker builds. Back up `backend/uploads_data/` separately.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -260,7 +264,11 @@ For local/self-hosted production, the same `docker-compose.yml` applies — just
 
 ## Project Structure
 
-For the full file-by-file breakdown of both backend and frontend, see **[PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)**.
+- `backend/api/` contains the dashboard and external API routes.
+- `backend/services/`, `backend/tasks/` and `backend/validators/` handle verification and background jobs.
+- `backend/models/` and `backend/migrations/` define the database schema and its updates.
+- `frontend/src/pages/`, `frontend/src/components/` and `frontend/src/services/` contain the screens, shared controls and API client.
+- `backend/tests/` and `frontend/tests/` contain the automated tests.
 
 ---
 

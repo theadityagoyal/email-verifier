@@ -6,7 +6,7 @@ const isDevelopment = () => {
 
 // Single axios instance with interceptors, retry queue, and method overrides
 const apiEnhanced = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api/v1',
+  baseURL: (import.meta.env.VITE_API_URL || '').replace(/\/$/, '').replace(/\/api\/v1$/, '') + '/api/v1',
   timeout: 90000,  // 90 seconds - backend SMTP verification can take 36+ seconds worst case
 })
 
@@ -101,6 +101,7 @@ const getRetryKey = (config) => {
 const axiosRequest = async (config) => {
   const retryKey = getRetryKey({ ...config, baseURL: apiEnhanced.defaults.baseURL })
 
+  if (config.signal) return apiEnhanced.request(config)
   if (retryKey && retryQueue.has(retryKey)) {
     return retryQueue.get(retryKey)
   }
@@ -117,7 +118,6 @@ const axiosRequest = async (config) => {
 
   if (retryKey) {
     retryQueue.set(retryKey, promise)
-    promise.finally(() => retryQueue.delete(retryKey))
   }
 
   return promise
@@ -147,17 +147,11 @@ const normalizeEmail = (email) => ({
   normalized_status: normalizeStatus(email),
 })
 
-const normalizeEmailList = (response) => ({
-  ...response,
-  items: response.items?.map(normalizeEmail) || [],
-})
-
-const normalizeVerifyResponse = (data) => normalizeEmail(data)
 
 // ── Verification ─────────────────────────────────────────────────────────────
 
 export const verifyEmail = (email, forceFresh = false) =>
-  apiEnhanced.post('/verify-email', { email }, { params: { force_fresh: forceFresh } }).then((r) => normalizeVerifyResponse(r.data))
+  apiEnhanced.post('/verify-email', { email }, { params: { force_fresh: forceFresh } }).then((r) => normalizeEmail(r.data))
 
 export const bulkUpload = (file, forceFresh = false) => {
   const form = new FormData()
@@ -170,15 +164,47 @@ export const bulkUpload = (file, forceFresh = false) => {
 
 // ── Jobs ───────────────────────────────────────────────────────────────────
 
-export const getJobStatus = (jobId) =>
-  apiEnhanced.get(`/jobs/${jobId}`).then((r) => r.data)
+export const getJobActivity = (jobId, params, signal) =>
+  apiEnhanced.get('/jobs/'+encodeURIComponent(jobId)+'/activity', {params,signal}).then(r=>r.data)
 
-export const listJobs = () =>
-  apiEnhanced.get('/jobs').then((r) => r.data)
+export const getJobStatus = (jobId) =>
+  apiEnhanced.get(`/jobs/${encodeURIComponent(jobId)}`).then((r) => r.data)
+
+export const listJobs = (params, signal) =>
+  apiEnhanced.get('/jobs', { params, signal }).then((r) => r.data)
 
 // filter: 'all' | 'safe' | 'risky' | 'unsafe'
 export const exportJobResults = (jobId, filter = 'all') =>
   `${apiEnhanced.defaults.baseURL}/jobs/${jobId}/export${filter && filter !== 'all' ? `?filter=${filter}` : ''}`
+
+export async function downloadJobResults(jobId, filter, filename) {
+  const response = await fetch(exportJobResults(jobId, filter), {cache:'no-store'})
+  if (!response.ok) {
+    const error = new Error('Download failed. Please retry.')
+    error.status = response.status
+    throw error
+  }
+  const missing = response.headers.get('X-Original-Available') === 'no'
+  const available = Number(response.headers.get('X-Available-Results'))
+  const total = Number(response.headers.get('X-Job-Total'))
+  const stem = (filename || 'upload').replace(/\.(csv|xlsx?)$/i,'')
+  const prefix = filter === 'all' ? '' : filter+'_'
+  const href = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = href
+  link.download = prefix+(missing?'results_only_':'verified_')+stem+'.csv'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(()=>URL.revokeObjectURL(href),30000)
+  return {missing,available,total}
+}
+
+export const restoreJobOriginal = (jobId,file) => {
+  const body = new FormData()
+  body.append('file',file)
+  return apiEnhanced.post('/jobs/'+jobId+'/original',body)
+}
 
 export const deleteJob = (jobId) =>
   apiEnhanced.delete(`/jobs/${jobId}`).then((r) => r.data)
@@ -196,58 +222,67 @@ export const retryJob = (jobId) =>
 
 // ── Dashboard ────────────────────────────────────────────────────────────────
 
-export const getDashboardStats = (days = 7) =>
-  apiEnhanced.get('/dashboard/stats', { params: { days } }).then((r) => r.data)
+export const getOverview = signal => apiEnhanced.get('/dashboard/overview', {signal}).then(r => r.data)
+export const getActivity = (days,signal) => apiEnhanced.get('/dashboard/activity', { params: { days }, signal }).then(r => r.data)
 
-export const getNewDomainsPerDay = (days = 7) =>
-  apiEnhanced.get('/dashboard/domains/new-per-day', { params: { days } }).then((r) => r.data)
+export const getEmailRows = (params, signal) =>
+  apiEnhanced.get('/emails/rows', { params, signal }).then(r => r.data.map(normalizeEmail))
 
-// ── Emails ────────────────────────────────────────────────────────────────
-// FIX (audit #7): `params` is forwarded as-is to axios, so sort_by/sort_order
-// just need to be included by the caller (EmailListPage) — no change needed
-// here, listEmails already passes through whatever params object it's given.
-
-export const listEmails = (params) =>
-  apiEnhanced.get('/emails', { params }).then((r) => normalizeEmailList(r.data))
+export const getEmailInsights = (params, signal) =>
+  apiEnhanced.get('/emails/insights', { params, signal }).then(r => r.data)
 
 export const deleteEmail = (email) =>
   apiEnhanced.delete(`/emails/${encodeURIComponent(email)}`).then((r) => r.data)
 
 export const exportEmails = (params) => {
-  const qs = new URLSearchParams(params).toString()
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString()
   return `${apiEnhanced.defaults.baseURL}/emails/export?${qs}`
 }
 
 // FIX (audit #31): fetch+blob download with real error handling instead of
 // a bare window.open() on a GET URL, which silently fails with a blank tab
 // on server errors.
-export const downloadEmailsExport = async (params) => {
-  const url = exportEmails(params)
-  const response = await fetch(url)
-  if (!response.ok) {
-    throw new Error(`Export failed (HTTP ${response.status})`)
+async function saveExport(url, filename) {
+  // Stream into a user-selected file where available. Preserve the existing
+  // download and HTTP error handling on browsers without the file API.
+  let handle
+  if (window.showSaveFilePicker && window.isSecureContext) {
+    try {
+      handle = await window.showSaveFilePicker({ suggestedName: filename })
+    } catch (error) {
+      if (error.name === 'AbortError') return
+      if (error.name !== 'SecurityError') throw error
+    }
   }
-  const blob = await response.blob()
-  const objectUrl = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = objectUrl
-  a.download = 'emails-export.csv'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  URL.revokeObjectURL(objectUrl)
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`)
+  if (handle && response.body) {
+    await response.body.pipeTo(await handle.createWritable())
+    return
+  }
+  const href = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = href
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(href), 1000)
 }
+
+export const downloadEmailsExport = (params) =>
+  saveExport(exportEmails(params), 'emails-export.csv')
 
 // ── Domains ───────────────────────────────────────────────────────────────
 // listDomains forwards whatever params object it's given (page, size,
 // search, sort_by, sort_order, and now risk_filter/mx_status/flags/
 // min_emails for server-side filtering — fixes audit #2).
 
-export const listDomains = (params) =>
-  apiEnhanced.get('/domains', { params }).then((r) => r.data)
+export const listDomains = (params, signal) =>
+  apiEnhanced.get('/domains/report', { params, signal }).then((r) => r.data)
 
-export const getDomainOverview = () =>
-  apiEnhanced.get('/domains/overview').then((r) => r.data)
+export const getDomainDetails = (domain, signal, job_id) =>
+  apiEnhanced.get('/domains/details', { params: {domain,job_id}, signal }).then(r=>r.data)
 
 // FIX (audit #3): real bulk-delete wiring — previously this button called an
 // empty function. Deletes the domain(s) and every email under them.
@@ -257,26 +292,12 @@ export const bulkDeleteDomains = (domains) =>
 // FIX (audit #8): full server-side export (not just the current page),
 // respecting the same search/filter params as the table.
 export const exportDomainsUrl = (params) => {
-  const qs = new URLSearchParams(params).toString()
-  return `${apiEnhanced.defaults.baseURL}/domains/export?${qs}`
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString()
+  return `${apiEnhanced.defaults.baseURL}/domains/report?download=true&${qs}`
 }
 
-export const downloadDomainsExport = async (params) => {
-  const url = exportDomainsUrl(params)
-  const response = await fetch(url)
-  if (!response.ok) {
-    throw new Error(`Export failed (HTTP ${response.status})`)
-  }
-  const blob = await response.blob()
-  const objectUrl = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = objectUrl
-  a.download = 'domains-export.csv'
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  URL.revokeObjectURL(objectUrl)
-}
+export const downloadDomainsExport = (params) =>
+  saveExport(exportDomainsUrl(params), 'domains-export.csv')
 
 // ── Admin — auth ──────────────────────────────────────────────────────────
 
@@ -308,23 +329,10 @@ export const getApiKeyUsage = (prefix, days = 30) =>
     headers: getAdminHeaders(),
   }).then((r) => r.data)
 
-export const refreshDisposableList = () =>
-  apiEnhanced.post('/admin/disposable-list/refresh', {}, { headers: getAdminHeaders() }).then((r) => r.data)
-
 // ── Notifications ────────────────────────────────────────────────────────
 // Global (single-tenant) in-app notifications powering the header bell.
-// listNotifications' response already includes `unread_count`, so the bell
-// badge is derived from that same polled response instead of firing a
-// second dedicated request every cycle — keeps polling to one call per
-// interval. GET /notifications/unread-count still exists on the backend
-// (per spec) and is exposed here (getUnreadCount) for any future caller
-// that only wants the count.
-
 export const listNotifications = (params) =>
   apiEnhanced.get('/notifications', { params }).then((r) => r.data)
-
-export const getUnreadCount = () =>
-  apiEnhanced.get('/notifications/unread-count').then((r) => r.data)
 
 export const markNotificationRead = (id) =>
   apiEnhanced.post(`/notifications/${id}/read`).then((r) => r.data)

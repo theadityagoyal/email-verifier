@@ -1,3 +1,6 @@
+import asyncio
+from models.database import api_engine, bind_api_loop
+from sqlalchemy import text
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,7 +12,7 @@ from api.external.v1.router import api_external_router
 from utils.config import settings
 from utils.logging import configure_logging, get_logger
 from utils.executor import get_executor, shutdown_executor, init_executor
-from models.database import check_database_connection, AsyncSessionLocal
+from models.database import check_database_connection, ApiSession
 
 
 configure_logging()
@@ -37,7 +40,7 @@ async def _reconcile_orphaned_jobs() -> None:
     from models.models import Job, JobStatus
 
     try:
-        async with AsyncSessionLocal() as session:
+        async with ApiSession() as session:
             result = await session.execute(
                 select(Job.job_id).where(Job.status.in_([JobStatus.pending, JobStatus.processing]))
             )
@@ -72,6 +75,7 @@ async def _reconcile_orphaned_jobs() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    bind_api_loop(asyncio.get_running_loop())
     # Initialize executor
     init_executor()
     executor = get_executor()
@@ -119,7 +123,29 @@ async def lifespan(app: FastAPI):
     # handles the common case, this catches whatever slips through.
     start_job_watchdog()
 
+    async def warm_domains():
+        from api.v1.endpoints.dashboard import _report_rows
+        from services.domain_report import snapshot
+        try:
+            await snapshot(_report_rows)
+        except Exception:
+            logger.warning("domain_warmup_failed", exc_info=True)
+
+    async def warm_overview():
+        from api.v1.endpoints.dashboard import dashboard_overview, _activity
+        try:
+            async with ApiSession() as db:
+                await dashboard_overview(db=db)
+                await _activity(days=7, db=db)
+        except Exception:
+            logger.warning("dashboard_warmup_failed", exc_info=True)
+
+    warmup = asyncio.gather(warm_overview(), warm_domains())
     yield
+    warmup.cancel()
+    await asyncio.gather(warmup, return_exceptions=True)
+    bind_api_loop(None)
+    await api_engine.dispose()
     logger.info("application_shutdown")
     shutdown_executor(wait=True)
     stop_retry_scheduler(wait=True)
@@ -170,3 +196,13 @@ app.include_router(api_external_router)
 @app.get("/health", tags=["Health"])
 async def health():
     return {"status": "ok", "version": "1.0.0"}
+
+@app.get("/ready", tags=["Health"])
+async def ready():
+    try:
+        async with asyncio.timeout(3):
+            async with api_engine.connect() as connection:
+                await connection.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "database unavailable"})
+    return {"status": "ready"}

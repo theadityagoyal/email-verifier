@@ -3,9 +3,8 @@ External developer API — single email verification.
 Auth: X-API-Key header. Rate limit: api_key.rate_limit_per_min (default 60/min).
 """
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
 
-from models.database import get_db, AsyncSessionLocal
+from models.database import ApiSession
 from models.models import ApiKey
 from schemas.schemas import EmailVerifyRequest
 from services.email_service import verify_email
@@ -26,7 +25,7 @@ def _extract_domain(email: str) -> str:
 
 async def _mark_processing(email: str, domain: str, now) -> None:
     """Mark email as processing in a short-lived session."""
-    async with AsyncSessionLocal() as session:
+    async with ApiSession() as session:
         try:
             await async_upsert_email_processing(session, email, domain, job_id=None, now=now)
             await session.commit()
@@ -42,7 +41,6 @@ async def _mark_processing(email: str, domain: str, now) -> None:
 async def external_verify_email(
     payload: EmailVerifyRequest,
     force_fresh: bool = False,
-    db: AsyncSession = Depends(get_db),
     api_key: ApiKey = Depends(rate_limit_verify),
 ):
     """

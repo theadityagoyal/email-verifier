@@ -1,8 +1,8 @@
 from sqlalchemy import (
-    Column, BigInteger, String, Boolean, Integer,
+    Column, Computed, BigInteger, String, Boolean, Integer,
     DateTime, Float, Text, Enum as SAEnum, JSON, CheckConstraint, Index
 )
-from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.orm import DeclarativeBase, deferred
 import enum
 
 from utils.timezone import utc_now_naive
@@ -96,9 +96,25 @@ class Email(Base):
     # Human-readable message set only when status == EmailStatus.error
     # (verification pipeline crashed mid-run). NULL for every other status.
     verification_error = Column(Text, nullable=True)
+    verdict = deferred(Column(String(10), Computed("""CASE
+ WHEN status = 'processing' THEN 'processing'
+ WHEN status = 'error' THEN 'error'
+ WHEN disposable IS TRUE THEN 'unsafe'
+ WHEN status IN ('verified','deliverable','trusted','probably_valid') THEN
+   CASE WHEN role_based IS TRUE OR catch_all IS TRUE THEN 'risky' ELSE 'safe' END
+ WHEN status IN ('risky','unconfirmed','uncertain') THEN 'risky'
+ ELSE 'unsafe' END""", persisted=False)))
 
     __table_args__ = (
         CheckConstraint('score >= 0 AND score <= 100', name='check_score_range'),
+        Index('ix_emails_created_at', 'created_at'),
+        Index('ix_emails_verdict_created', 'verdict', 'created_at'),
+        Index('ix_emails_job_updated', 'job_id', 'updated_at'),
+        Index('ix_emails_verdict_reason', 'verdict', 'reason_code', 'smtp_outcome'),
+        Index('ix_emails_score', 'score'),
+        Index('ix_emails_reason_code', 'reason_code'),
+        Index('ix_emails_domain_created_at', 'domain', 'created_at'),
+        Index('ix_emails_domain_summary', 'domain', 'created_at', 'status', 'disposable', 'role_based', 'catch_all', 'verified_at'),
         Index('ix_emails_domain_status', 'domain', 'status'),
         Index('ix_emails_status', 'status'),
         Index('ix_emails_job_id_status', 'job_id', 'status'),

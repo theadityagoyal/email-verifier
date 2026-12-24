@@ -56,7 +56,6 @@ from validators.score_calculator import (
     determine_sub_status,
     determine_confidence,
     determine_reason_code,
-    TRUSTED_DOMAINS,
 )
 from validators.disposable_checker import is_disposable
 from validators.syntax_validator import is_role_based

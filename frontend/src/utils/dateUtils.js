@@ -18,7 +18,7 @@ const IST_TIMEZONE = 'Asia/Kolkata';
 function parseUTC(dateString) {
   if (!dateString) return null;
   // Append 'Z' to force UTC parsing, since backend stores naive UTC
-  return new Date(dateString + 'Z');
+  return new Date(/[zZ]$|[+-]\d\d:\d\d$/.test(dateString) ? dateString : dateString + 'Z');
 }
 
 /**
@@ -71,19 +71,6 @@ export function formatDateIST(dateString) {
 }
 
 /**
- * Format a UTC ISO string date for chart labels (IST).
- * Example: "31 Dec"
- */
-export function formatChartLabelIST(dateString) {
-  if (!dateString) return '';
-  return parseUTC(dateString).toLocaleDateString('en-IN', {
-    timeZone: IST_TIMEZONE,
-    day: '2-digit',
-    month: 'short',
-  });
-}
-
-/**
  * Get relative time string from UTC ISO string.
  * Example: "2 min ago", "3 hours ago", "5 days ago"
  * Uses browser local time for "now" but parses the input as UTC.
@@ -102,39 +89,6 @@ export function relativeTime(dateString) {
   if (diffHr < 24) return `${diffHr} hr ago`;
   const diffDay = Math.floor(diffHr / 24);
   return `${diffDay}d ago`;
-}
-
-/**
- * Format average processing time in human-readable form.
- * Example: "<1ms", "45ms", "1.2s", "2.5s"
- */
-export function formatAvgTime(timeMs) {
-  if (timeMs === null || timeMs === undefined) return '—';
-  if (timeMs === 0) return '<1ms';
-
-  if (timeMs >= 1000) {
-    const seconds = timeMs / 1000;
-    return `${seconds.toFixed(1)}s`;
-  }
-  if (timeMs >= 1) {
-    return `${Math.round(timeMs)}ms`;
-  }
-  return '<1ms';
-}
-
-/**
- * IST date key for grouping (YYYY-MM-DD in IST).
- * Used for date filtering in BulkUploadPage.
- */
-export function istDateKey(date) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: IST_TIMEZONE }).format(date);
-}
-
-/**
- * IST month key for grouping (YYYY-MM in IST).
- */
-export function istMonthKey(date) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: IST_TIMEZONE, year: 'numeric', month: '2-digit' }).format(date);
 }
 
 /**

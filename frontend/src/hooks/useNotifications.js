@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
@@ -19,99 +19,90 @@ const TOAST_ICON = {
   info: 'ℹ️',
 };
 
-/**
- * Single source of truth for the notification bell: one polling query
- * (every 15s) whose response carries both the page of notifications AND
- * `unread_count`, so the badge and the dropdown list share one fetch
- * instead of two. NotificationBell and NotificationDropdown both call this
- * hook with the SAME query key, so opening the dropdown reads from cache
- * instantly rather than triggering an extra request.
- *
- * Also owns "new notification -> toast" logic: on every successful poll it
- * diffs the incoming unread ids against ones already seen this session and
- * toasts only the truly-new ones, exactly once each (never on first load).
- */
 export function useNotifications() {
   const queryClient = useQueryClient();
-  const seenIdsRef = useRef(new Set());
-  const isFirstLoadRef = useRef(true);
+  const [page, setPage] = useState(1);
+  const previousPage = useRef(null);
+  const seen = useRef(new Set());
 
   const query = useQuery({
-    queryKey: NOTIFICATIONS_QUERY_KEY,
+    queryKey: [...NOTIFICATIONS_QUERY_KEY, 1],
     queryFn: () => listNotifications({ page: 1, size: 20 }),
-    refetchInterval: () => (document.visibilityState === 'visible' ? POLL_INTERVAL_MS : false),
-    refetchOnWindowFocus: true,
+    refetchInterval: POLL_INTERVAL_MS,
+    refetchOnWindowFocus: 'always',
     staleTime: 5000,
   });
+
+  const pages = Math.max(1, query.data?.pages || 1);
+  const current = Math.min(page, pages);
+  const history = useQuery({
+    queryKey: [...NOTIFICATIONS_QUERY_KEY, current],
+    queryFn: () => listNotifications({ page: current, size: 20 }),
+    enabled: current > 1,
+    staleTime: 5000,
+  });
+  const displayed = current === 1 ? query : history;
+
+  useEffect(() => {
+    if (page > pages) setPage(pages);
+  }, [page, pages]);
 
   useEffect(() => {
     const items = query.data?.items;
     if (!items) return;
-
-    if (isFirstLoadRef.current) {
-      // Don't toast for anything that already existed before this session
-      // started — only genuinely new arrivals after this point.
-      items.forEach((n) => seenIdsRef.current.add(n.id));
-      isFirstLoadRef.current = false;
-      return;
-    }
-
-    const newlyArrived = items.filter((n) => !seenIdsRef.current.has(n.id));
-    newlyArrived
-      .filter((n) => !n.is_read)
-      .forEach((n) => {
-        toast(`${TOAST_ICON[n.type] || TOAST_ICON.info}  ${n.title}`, {
-          id: `notification-toast-${n.id}`, // stable id -> react-hot-toast
-                                               // de-dupes automatically if this
-                                               // somehow fires twice for the
-                                               // same notification
-          duration: 5000,
-        });
+    const previous = previousPage.current;
+    previousPage.current = items;
+    // A deletion can pull an older row onto page one. Compare timestamps
+    // against the last unread row, allowing out-of-order commits above it.
+    const last = previous?.filter(item => !item.is_read).at(-1);
+    for (const item of items) {
+      const known = seen.current.has(item.id);
+      seen.current.add(item.id);
+      if (!previous || known || item.is_read) continue;
+      if (previous.length === 20 && last &&
+          (item.created_at < last.created_at ||
+           (item.created_at === last.created_at && item.id < last.id))) continue;
+      toast(item.title, {
+        icon: TOAST_ICON[item.type] || TOAST_ICON.info,
+        id: 'notification-toast-' + item.id,
+        duration: 5000,
       });
-
-    items.forEach((n) => seenIdsRef.current.add(n.id));
+    }
   }, [query.data]);
 
-  useEffect(() => {
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') query.refetch();
-    };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-    };
-  }, [query]);
-
-  const invalidate = () => {
+  const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: NOTIFICATIONS_QUERY_KEY });
-  };
 
   const markAsReadMutation = useMutation({
     mutationFn: markNotificationRead,
-    onSuccess: invalidate,
+    onSettled: invalidate,
+    onError: () => toast.error('Could not update notifications. Please try again.'),
   });
 
   const markAllAsReadMutation = useMutation({
     mutationFn: markAllNotificationsRead,
-    onSuccess: invalidate,
+    onSettled: invalidate,
+    onError: () => toast.error('Could not update notifications. Please try again.'),
   });
 
   const deleteOneMutation = useMutation({
     mutationFn: deleteNotification,
-    onSuccess: invalidate,
+    onSettled: invalidate,
+    onError: () => toast.error('Could not update notifications. Please try again.'),
   });
 
   const clearAllMutation = useMutation({
     mutationFn: clearAllNotifications,
-    onSuccess: invalidate,
+    onSettled: invalidate,
+    onError: () => toast.error('Could not update notifications. Please try again.'),
   });
 
   return {
-    notifications: query.data?.items || [],
+    page: current, pages, setPage,
+    notifications: displayed.data?.items || [],
     unreadCount: query.data?.unread_count || 0,
-    isLoading: query.isLoading,
-    isError: query.isError,
+    isLoading: displayed.isLoading,
+    isError: displayed.isError,
     error: query.error,
     refetch: query.refetch,
     markAsRead: markAsReadMutation.mutate,

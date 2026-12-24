@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, field_validator
+from pydantic import BaseModel, field_validator
 from typing import Optional, Dict, List
 from datetime import datetime, date
 from models.models import EmailStatus, JobStatus, NotificationType, NotificationPriority
@@ -133,6 +133,7 @@ class JobStatusResponse(BaseModel):
     risky: int
 
     # ── NEW: previously silently stripped from this response ──────────────
+    updated_at: Optional[datetime] = None
     current_stage: Optional[str] = None
     progress_percent: int = 0
     estimated_time_remaining: Optional[int] = None
@@ -157,7 +158,8 @@ class JobStatusResponse(BaseModel):
     smtp_checks_saved: int = 0
     unique_emails: int = 0          # == total (post-dedup count); aliased here for API clarity
     total_emails_seen: int = 0      # == total + duplicate_emails_removed (pre-dedup row count)
-    cache_hit_rate: float = 0.0     # == reused_results / unique_emails * 100
+    cache_hit_rate: float = 0.0     # fully reused / processed * 100
+    force_fresh: bool = False
 
     model_config = {"from_attributes": True}
 
@@ -201,6 +203,7 @@ class JobCancelResponse(BaseModel):
 # ── List/pagination schemas ───────────────────────────────────────────────────
 
 class PaginatedEmailsResponse(BaseModel):
+    bucket_counts: dict[str, int]
     items: list[EmailVerifyResponse]
     total: int
     page: int
@@ -229,7 +232,7 @@ class DomainStats(BaseModel):
 
     first_seen: Optional[datetime] = None
 
-    trend: str = "stable"
+    trend: Optional[str] = "stable"
     trend_delta_pct: Optional[float] = None
 
     is_new: bool = False
@@ -253,6 +256,7 @@ class DomainStats(BaseModel):
 
 
 class DailyVolumeStats(BaseModel):
+    error: int = 0
     date: str
     safe: int = 0
     risky: int = 0
@@ -334,6 +338,7 @@ class DomainOverview(BaseModel):
     disposable_domains: int
     catch_all_domains: int
     no_mx_domains: int
+    high_risk_domains: int = 0
     new_domains_count: int
     average_risk_percent: float
     average_trust_score: int
