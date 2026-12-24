@@ -1,5 +1,5 @@
 import { CheckCircle2, AlertTriangle, XCircle, Loader2, HelpCircle, Ban, AlertOctagon } from 'lucide-react';
-import { getStatusBucket, getBucketLabel, getBucketIcon } from '@/utils/statusBucket';
+import { getStatusBucket, getBucketLabel } from '@/utils/statusBucket';
 
 const BUCKET_CLASSES = {
   safe: 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-400/10 border-emerald-200 dark:border-emerald-400/20',

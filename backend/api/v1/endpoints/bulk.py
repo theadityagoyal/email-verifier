@@ -1,3 +1,5 @@
+import asyncio
+from pathlib import Path
 import uuid
 import os
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks, Query
@@ -5,22 +7,28 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, delete, func
 import io
+import csv
+from itertools import chain, islice
+from urllib.parse import quote
 import pandas as pd
 
 from models.database import get_db
-from models.models import Job, Email, JobStatus, NotificationType, NotificationPriority
+from utils import job_metrics
+from models.models import Job, Email, EmailStatus, JobStatus, NotificationType, NotificationPriority
 from schemas.schemas import JobStatusResponse, BulkUploadResponse, JobCancelResponse
 from services.notification_service import async_create_notification
 from utils.logging import get_logger
-from utils.status_buckets import email_bucket_case
+from utils.status_buckets import classify_email_bucket, email_bucket_case
 from utils.timezone import utc_now_naive
+from services.job_activity import running_checks
+from services.dashboard_cache import cached_read
 from utils.email_utils import detect_email_column
-from utils.file_utils import read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
+from utils.file_utils import upload_directory, local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 
 
 # Constants
 MAX_FILE_SIZE_MB = 50
-UPLOAD_BASE_DIR = "/uploads_data"
+
 
 
 VALID_EXPORT_FILTERS = {"all", "safe", "risky", "unsafe"}
@@ -55,11 +63,12 @@ async def _apply_live_job_bucket_counts(db: AsyncSession, responses: list[JobSta
         response.invalid = counts[response.job_id]["unsafe"]
 
 
+def _email_export_bucket(e: Email) -> str:
+    return classify_email_bucket(e.status, e.disposable, e.role_based, e.catch_all)
+
+
 # Import the sync processor
-from tasks.bulk_processor import (
-    process_bulk_job_sync,
-    verify_single_email_sync,
-)
+from tasks.bulk_processor import process_bulk_job_sync
 
 router = APIRouter(tags=["Bulk"])
 logger = get_logger(__name__)
@@ -119,21 +128,21 @@ async def bulk_upload(
         if not is_supported_filename(filename_lower):
             raise HTTPException(status_code=400, detail=f"Only {', '.join(SUPPORTED_EXTENSIONS)} files accepted.")
 
-        content = await file.read()
+        content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
         if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
             raise HTTPException(status_code=413, detail=f"File too large. Max {MAX_FILE_SIZE_MB} MB.")
 
         # Read file
-        df = _read_file(content, safe_filename)
+        df = await asyncio.to_thread(_read_file, content, safe_filename)
 
         if df.empty:
             raise HTTPException(status_code=400, detail="File is empty.")
 
         # Detect email column
-        email_col = _detect_email_column(df)
+        email_col = await asyncio.to_thread(_detect_email_column, df)
 
         # Count valid emails (normalise & deduplicate — mandatory bulk dedup)
-        unique_emails, duplicate_emails_removed = _count_unique_and_duplicates(df, email_col)
+        unique_emails, duplicate_emails_removed = await asyncio.to_thread(_count_unique_and_duplicates, df, email_col)
         total = len(unique_emails)
 
         if total == 0:
@@ -144,9 +153,9 @@ async def bulk_upload(
 
         # Upload to local storage (S3 optional)
         try:
-            os.makedirs(f"{UPLOAD_BASE_DIR}/{job_id}", exist_ok=True)
-            with open(f"{UPLOAD_BASE_DIR}/{job_id}/{safe_filename}", "wb") as f:
-                f.write(content)
+            folder = upload_directory() / job_id
+            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread((folder / safe_filename).write_bytes, content)
             s3_key = f"local:{job_id}/{safe_filename}"
             logger.info("file_saved_local", path=s3_key)
         except OSError as e:
@@ -210,16 +219,22 @@ async def bulk_upload(
 
 
 @router.get("/jobs", response_model=list[JobStatusResponse])
-async def list_jobs(db: AsyncSession = Depends(get_db)):
+@cached_read(5)
+async def list_jobs(offset: int = Query(0, ge=0), size: int = Query(500, ge=1, le=500), search: str = "", db: AsyncSession = Depends(get_db)):
     """
     Return all bulk upload jobs ordered by newest first.
     Used by the frontend to restore upload history after refresh/navigation.
-    Limited to 500 most recent jobs to prevent unbounded query growth.
+    Limited to 500 jobs per page to prevent unbounded query growth.
     """
     try:
+        stmt = select(Job)
+        if search.strip():
+            term = search.strip()
+            stmt = stmt.where(Job.file_name.contains(term, autoescape=True) |
+                              Job.job_id.startswith(term, autoescape=True))
         jobs = (
             await db.execute(
-                select(Job).order_by(desc(Job.created_at)).limit(500)
+                stmt.order_by(desc(Job.created_at), desc(Job.job_id)).offset(offset).limit(size)
             )
         ).scalars().all()
 
@@ -228,9 +243,10 @@ async def list_jobs(db: AsyncSession = Depends(get_db)):
         validated_jobs = []
         for job in jobs:
             response = JobStatusResponse.model_validate(job)
+            response.progress_percent = job_metrics.progress_percent(job.processed, job.total)
             response.unique_emails = job.total
             response.total_emails_seen = job.total + (job.duplicate_emails_removed or 0)
-            response.cache_hit_rate = round((job.reused_results / job.total * 100), 1) if job.total else 0.0
+            response.cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
             validated_jobs.append(response)
 
         await _apply_live_job_bucket_counts(db, validated_jobs)
@@ -250,9 +266,10 @@ async def get_job_status(job_id: str, db: AsyncSession = Depends(get_db)):
         response = JobStatusResponse.model_validate(job)
         # unique_emails/total_emails_seen/cache_hit_rate are derived, not
         # stored columns — computed here from the stored counters.
+        response.progress_percent = job_metrics.progress_percent(job.processed, job.total)
         response.unique_emails = job.total
         response.total_emails_seen = job.total + (job.duplicate_emails_removed or 0)
-        response.cache_hit_rate = round((job.reused_results / job.total * 100), 1) if job.total else 0.0
+        response.cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
         await _apply_live_job_bucket_counts(db, [response])
         return response
     except HTTPException:
@@ -260,6 +277,33 @@ async def get_job_status(job_id: str, db: AsyncSession = Depends(get_db)):
     except Exception as e:
         logger.error(f"Error retrieving job {job_id}: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Failed to retrieve job: {str(e)}")
+
+
+@router.get("/jobs/{job_id}/activity")
+async def job_activity(job_id: str, offset: int = Query(0, ge=0),
+                       search: str = Query("", max_length=320),
+                       db: AsyncSession = Depends(get_db)):
+    from api.v1.endpoints.dashboard import _email_row
+
+    job = await get_job_status(job_id, db)
+    active = job.status in (JobStatus.pending, JobStatus.processing)
+    checks = running_checks(job_id) if active else []
+    # Processing records can still contain an earlier score used for cache lookup.
+    query = select(Email).where(Email.job_id == job_id, Email.status != EmailStatus.processing)
+    if job.started_at:
+        query = query.where(Email.updated_at >= job.started_at)
+    if search.strip():
+        query = query.where(Email.email.contains(search.strip(), autoescape=True))
+    query = query.order_by(Email.updated_at.desc(), Email.id.desc()).offset(offset).limit(21)
+    rows = (await db.execute(query)).scalars().all() if job.processed else []
+    last = job.updated_at or job.started_at or job.created_at
+    return {
+        "job": job,
+        "running": checks,
+        "seconds_since_update": max(0, int((utc_now_naive() - last).total_seconds())) if last else None,
+        "results": [_email_row(row) for row in rows[:20]],
+        "has_more": len(rows) > 20,
+    }
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=JobCancelResponse)
@@ -341,7 +385,7 @@ async def retry_job(
         if original_s3_key.startswith("local:"):
             path_part = original_s3_key.replace("local:", "")
             job_id_part, filename = path_part.split("/", 1)
-            filepath = f"{UPLOAD_BASE_DIR}/{job_id_part}/{filename}"
+            filepath = local_upload_path(job_id_part, filename)
             with open(filepath, "rb") as f:
                 raw = f.read()
         else:
@@ -424,7 +468,7 @@ async def delete_job(
             if job.s3_key.startswith("local:"):
                 path_part = job.s3_key.replace("local:", "")
                 job_id_part, filename = path_part.split("/", 1)
-                filepath = f"{UPLOAD_BASE_DIR}/{job_id_part}/{filename}"
+                filepath = local_upload_path(job_id_part, filename)
                 try:
                     os.remove(filepath)
                 except OSError as e:
@@ -443,139 +487,207 @@ async def delete_job(
         raise HTTPException(status_code=500, detail=f"Failed to delete job: {str(e)}")
 
 
+def _original_sheet(s3_key, filename):
+    if s3_key.startswith("local:"):
+        folder, name = s3_key[len("local:"):].split("/", 1)
+        content = local_upload_path(folder, name).read_bytes()
+        filename = name
+    else:
+        from services.s3_service import download_file_from_s3
+        content = download_file_from_s3(s3_key)
+    return _sheet_rows(content, filename)
+
+
+def _sheet_rows(content, filename):
+    # Keep headers as data so blank and duplicate column names survive unchanged.
+    if filename.lower().endswith(".csv"):
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = content.decode("latin-1")
+        rows = csv.reader(io.StringIO(text, newline=""))
+    else:
+        frame = pd.read_excel(io.BytesIO(content), header=None, dtype=str, keep_default_na=False)
+        rows = frame.itertuples(index=False, name=None)
+    header = next((list(row) for row in rows if row), None)
+    if not header:
+        raise ValueError("Missing upload header")
+    sample = list(islice(rows, 30))
+    # Positional column names avoid ambiguous lookups for repeated headers.
+    preview = pd.DataFrame([list(row[:len(header)]) + [""] * max(0, len(header)-len(row))
+                            for row in sample if row])
+    if preview.empty:
+        raise ValueError("No data rows")
+    preview.columns = [f"{i}-{name}" for i, name in enumerate(header)]
+    exact = next((i for i, name in enumerate(header) if name.strip().lower() == "email"), None)
+    column = exact if exact is not None else preview.columns.get_loc(detect_email_column(preview))
+    return header, column, chain(sample, rows)
+
+
+# Only strip fields generated by previous verifier exports. A user's own
+# ev_* columns (for example ev_reference) are ordinary source data.
+_LEGACY_RESULT_FIELDS = {
+    "ev_status", "ev_score", "ev_disposable", "ev_role_based", "ev_catch_all",
+    "ev_mx_found", "ev_smtp_valid", "ev_verified_at", "ev_syntax_valid",
+    "ev_domain_exists", "ev_spf_valid", "ev_dmarc_valid", "ev_smtp_outcome",
+    "ev_smtp_response_code", "ev_sub_status", "ev_confidence", "ev_reason_code",
+}
+
+
+def _source_columns(header, sample):
+    names = [str(label).strip().lower() for label in header]
+    keep = [i for i, name in enumerate(names) if name not in _LEGACY_RESULT_FIELDS]
+    # Recognize a re-upload of the two-column export without removing business
+    # fields such as a sales Status or a lead Score.
+    while len(keep) >= 2:
+        a, b = keep[-2:]
+        if names[a] not in {"score", "verification score"} or names[b] not in {"status", "verification status"}:
+            break
+        values = [(str(row[a]).strip(), str(row[b]).strip().lower()) for row in sample if b < len(row)]
+        if not values or not all(
+            (not score and not status) or
+            (status in {"safe","unsafe","risky"} and (not score or
+             (score.isdecimal() and len(score) <= 3 and int(score) <= 100)))
+            for score, status in values
+        ):
+            break
+        keep = keep[:-2]
+    return keep
+
+
+def _scored_csv(sheet, results, selected):
+    header, column, rows = sheet
+    sample = list(islice(rows, 50))
+    keep = _source_columns(header, sample)
+    existing = {str(header[i]).strip().lower() for i in keep}
+    def extra(label):
+        if label.lower() not in existing:
+            return label
+        name = "Verification " + label
+        suffix = 2
+        while name.lower() in existing:
+            name = f"Verification {label} ({suffix})"
+            suffix += 1
+        return name
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow([*(header[i] for i in keep), extra("Score"), extra("Status")])
+    for row in chain(sample, rows):
+        address = row[column].strip().lower() if column < len(row) else ""
+        score, bucket = results.get(address, ("", ""))
+        if selected != "all" and bucket != selected:
+            continue
+        writer.writerow([*(row[i] if i < len(row) else "" for i in keep), score, bucket.title()])
+        if output.tell() >= 65536:
+            yield output.getvalue()
+            output.seek(0)
+            output.truncate()
+    yield output.getvalue()
+
+
+
+def _restore_original(job_id, stored_name, content, known, total, duplicates):
+    target = local_upload_path(job_id, stored_name)
+    if target.exists():
+        raise HTTPException(409, "Original file already exists.")
+    frame = _read_file(content, stored_name)
+    unique, skipped = _count_unique_and_duplicates(frame, _detect_email_column(frame))
+    if len(unique) != total or skipped != duplicates or not known.issubset(unique):
+        raise HTTPException(422, "Addresses or duplicate counts do not match this upload.")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with target.open("xb") as stream:
+            stream.write(content)
+    except FileExistsError:
+        raise HTTPException(409, "Original file already exists.")
+    except OSError:
+        target.unlink(missing_ok=True)
+        raise
+
+
+@router.post("/jobs/{job_id}/original")
+async def restore_original(job_id: str, file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
+    """Reconnect the user's source sheet without creating a verification job."""
+    job = await db.scalar(select(Job).where(Job.job_id == job_id))
+    if not job:
+        raise HTTPException(404, "Upload not found.")
+    if job.status != JobStatus.completed or not (job.s3_key or "").startswith(f"local:{job_id}/"):
+        raise HTTPException(409, "Only completed local uploads can be restored.")
+    name = job.s3_key.split("/", 1)[1]
+    if sanitize_filename(file.filename or "") != name or not is_supported_filename(name.lower()):
+        raise HTTPException(422, "Select the original file with the same filename.")
+    content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
+    if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
+        raise HTTPException(413, "File exceeds 50 MB.")
+    known = set((await db.scalars(select(Email.email).where(Email.job_id == job_id))).all())
+    await asyncio.to_thread(_restore_original, job_id, name, content, known, job.total,
+                            job.duplicate_emails_removed or 0)
+    return {"restored": True, "matched": len(known)}
+
+
+def _available_sheet(results):
+    return ["Email"], 0, iter((address,) for address in sorted(results))
+
+
 @router.get("/jobs/{job_id}/export")
 async def export_job_results(
     job_id: str,
     db: AsyncSession = Depends(get_db),
-    filter_status: str = Query(default="all", alias="filter", description=f"One of {sorted(VALID_EXPORT_FILTERS)}"),
+    filter_status: str = Query(default="all", alias="filter"),
 ):
-    """Export original file with verification results added as new columns.
-
-    `filter` query param (all|safe|risky|unsafe) narrows the export down to
-    only emails in that bucket — e.g. ?filter=safe downloads only Safe
-    results instead of the whole job.
-    """
+    """Preserve original columns and row order, appending only Score and Status."""
+    if filter_status not in VALID_EXPORT_FILTERS:
+        raise HTTPException(422, "Invalid result filter")
+    job = await db.scalar(select(Job).where(Job.job_id == job_id))
+    if not job:
+        raise HTTPException(404, "Job not found.")
     try:
-        job = (await db.execute(select(Job).where(Job.job_id == job_id))).scalar_one_or_none()
-        if not job:
-            raise HTTPException(status_code=404, detail="Job not found.")
+        sheet = await asyncio.to_thread(_original_sheet, job.s3_key, job.file_name)
+    except FileNotFoundError:
+        sheet = None
+    except Exception:
+        logger.exception("original_upload_unreadable", job_id=job_id)
+        raise HTTPException(422, "Could not read the original upload.")
 
-        resolved_filter = filter_status if filter_status in VALID_EXPORT_FILTERS else "all"
+    fields = select(Email.email, Email.score, Email.status, Email.disposable,
+                    Email.role_based, Email.catch_all)
+    results = {}
 
-        # Load original file
-        try:
-            s3_key = job.s3_key
-            if s3_key.startswith("local:"):
-                path_part = s3_key.replace("local:", "")
-                job_id_part, filename = path_part.split("/", 1)
-                try:
-                    with open(f"{UPLOAD_BASE_DIR}/{job_id_part}/{filename}", "rb") as f:
-                        content = f.read()
-                    original_df = _read_file(content, filename)
-                except OSError as e:
-                    if e.errno == 2:  # ENOENT - file not found
-                        logger.warning(f"File not found for job {job_id}: {str(e)}")
-                        # Fall through to fallback
-                        original_df = None
-                    else:
-                        raise  # Re-raise if it's not a "file not found" error
-            else:
-                from services.s3_service import download_file_from_s3
-                content = download_file_from_s3(s3_key)
-                original_df = _read_file(content, job.file_name)
+    def collect(records):
+        for row in records:
+            bucket = _email_export_bucket(row)
+            if bucket in {"safe", "risky", "unsafe"}:
+                results[row.email.strip().lower()] = (row.score, bucket)
 
-            email_col = _detect_email_column(original_df)
-
-        except Exception:
-            # Fallback — create fresh from DB
-            original_df = None
-            email_col = "email"
-
-        # Use the same SQL bucket expression as dashboard counts and the
-        # job-card metrics query.
-        email_query = select(Email).where(Email.job_id == job_id)
-        if resolved_filter != "all":
-            email_query = email_query.where(email_bucket_case() == resolved_filter)
-        emails_db = (await db.execute(email_query)).scalars().all()
-
-        results_map = {e.email: e for e in emails_db}
-
-        if original_df is not None:
-            # Add result columns to original sheet
-            df = original_df.copy()
-            emails_series = df[email_col].astype(str).str.strip().str.lower()
-
-            if resolved_filter != "all":
-                # Only keep rows whose email survived the bucket filter above.
-                # (This also naturally drops "not_processed" rows when a
-                # specific bucket was requested.)
-                mask = emails_series.isin(results_map.keys())
-                df = df[mask].copy()
-                emails_series = emails_series[mask]
-
-                # Job counters are on UNIQUE emails (bulk dedup), so a
-                # filtered download must also be unique — otherwise
-                # duplicate rows in the original file inflate the count
-                # (e.g. card says 1177 safe, file has 1588 rows).
-                keep = ~emails_series.duplicated(keep="first")
-                df = df[keep].copy()
-                emails_series = emails_series[keep]
-
-            df["ev_status"] = emails_series.map(lambda e: results_map[e].status.value if e in results_map else "not_processed")
-            df["ev_score"] = emails_series.map(lambda e: results_map[e].score if e in results_map else "")
-            df["ev_disposable"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].disposable else "No")
-            df["ev_role_based"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].role_based else "No")
-            df["ev_catch_all"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].catch_all else "No")
-            df["ev_mx_found"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].mx_found else "No")
-            df["ev_smtp_valid"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].smtp_valid else "No")
-            df["ev_verified_at"] = emails_series.map(lambda e: str(results_map[e].verified_at) if e in results_map and results_map[e].verified_at else "")
-            # --- Added missing columns ---
-            df["ev_syntax_valid"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].syntax_valid else "No")
-            df["ev_domain_exists"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].domain_exists else "No")
-            df["ev_spf_valid"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].spf_valid is True else ("No" if e in results_map and results_map[e].spf_valid is False else ""))
-            df["ev_dmarc_valid"] = emails_series.map(lambda e: "Yes" if e in results_map and results_map[e].dmarc_valid is True else ("No" if e in results_map and results_map[e].dmarc_valid is False else ""))
-            df["ev_smtp_outcome"] = emails_series.map(lambda e: results_map[e].smtp_outcome if e in results_map and results_map[e].smtp_outcome is not None else "")
-            df["ev_smtp_response_code"] = emails_series.map(lambda e: str(results_map[e].smtp_response_code) if e in results_map and results_map[e].smtp_response_code is not None else "")
-            df["ev_sub_status"] = emails_series.map(lambda e: results_map[e].sub_status if e in results_map and results_map[e].sub_status is not None else "")
-            df["ev_confidence"] = emails_series.map(lambda e: results_map[e].confidence if e in results_map and results_map[e].confidence is not None else "")
-            df["ev_reason_code"] = emails_series.map(lambda e: results_map[e].reason_code if e in results_map and results_map[e].reason_code is not None else "")
-        else:
-            # Fallback fresh sheet — emails_db is already filtered above.
-            df = pd.DataFrame([{
-                "email": e.email,
-                "ev_status": e.status.value if e.status else "",
-                "ev_score": e.score,
-                "ev_disposable": "Yes" if e.disposable else "No",
-                "ev_role_based": "Yes" if e.role_based else "No",
-                "ev_catch_all": "Yes" if e.catch_all else "No",
-                "ev_mx_found": "Yes" if e.mx_found else "No",
-                "ev_smtp_valid": "Yes" if e.smtp_valid else "No",
-                "ev_verified_at": str(e.verified_at) if e.verified_at else "",
-                # --- Added missing columns ---
-                "ev_syntax_valid": "Yes" if e.syntax_valid else "No",
-                "ev_domain_exists": "Yes" if e.domain_exists else "No",
-                "ev_spf_valid": "Yes" if e.spf_valid is True else ("No" if e.spf_valid is False else ""),
-                "ev_dmarc_valid": "Yes" if e.dmarc_valid is True else ("No" if e.dmarc_valid is False else ""),
-                "ev_smtp_outcome": e.smtp_outcome if e.smtp_outcome is not None else "",
-                "ev_smtp_response_code": str(e.smtp_response_code) if e.smtp_response_code is not None else "",
-                "ev_sub_status": e.sub_status if e.sub_status is not None else "",
-                "ev_confidence": e.confidence if e.confidence is not None else "",
-                "ev_reason_code": e.reason_code if e.reason_code is not None else "",
-            } for e in emails_db])
-
-        output = io.StringIO()
-        df.to_csv(output, index=False)
-        output.seek(0)
-
-        filename_prefix = f"{resolved_filter}_" if resolved_filter != "all" else ""
-
-        return StreamingResponse(
-            iter([output.getvalue()]),
-            media_type="text/csv",
-            headers={"Content-Disposition": f"attachment; filename={filename_prefix}verified_{sanitize_filename(job.file_name)}"},
-        )
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error exporting job results for {job_id}: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to export job results: {str(e)}")
+    collect(await db.execute(fields.where(Email.job_id == job_id)))
+    missing_file = sheet is None
+    if missing_file:
+        if not results:
+            raise HTTPException(410, "No saved rows remain. Attach the original file to restore the sheet.")
+        sheet = _available_sheet(results)
+    # Email is unique across jobs. Later checks can move a result to a different
+    # job. Only look up addresses present in this completed upload, in batches.
+    if not missing_file and job.status == JobStatus.completed and len(results) < job.total:
+        header, column, rows = sheet
+        original = await asyncio.to_thread(list, rows)
+        sheet = header, column, original
+        missing = list({r[column].strip().lower() for r in original
+                        if column < len(r) and "@" in r[column]} - results.keys())
+        for start in range(0, len(missing), 1000):
+            stmt = fields.where(Email.email.in_(missing[start:start+1000]))
+            if job.created_at:
+                stmt = stmt.where(Email.verified_at >= job.created_at)
+            collect(await db.execute(stmt))
+    prefix = "" if filter_status == "all" else filter_status + "_"
+    stem = Path(sanitize_filename(job.file_name or "upload")).stem
+    kind = "results_only" if missing_file else "verified"
+    filename = quote(f"{prefix}{kind}_{stem}.csv", safe="")
+    return StreamingResponse(
+        _scored_csv(sheet, results, filter_status),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+                 "X-Original-Available": "no" if missing_file else "yes",
+                 "X-Available-Results": str(len(results)), "X-Job-Total": str(job.total),
+                 "Cache-Control": "no-store"},
+    )

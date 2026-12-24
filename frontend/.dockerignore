@@ -1,0 +1,17 @@
+node_modules
+dist
+.git
+*.log
+
+# Never include local secrets in the build context
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/.aws
+**/.ssh
+.npmrc

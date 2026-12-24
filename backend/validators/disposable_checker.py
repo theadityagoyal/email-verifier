@@ -188,10 +188,18 @@ def _refresh_if_needed() -> None:
             logger.warning("disposable_list_using_fallback")
 
 
+_background_lock = threading.Lock()
+_background = None
+
+
 def _init_background() -> None:
-    """Fetch list in background thread on startup so API isn't blocked."""
-    t = threading.Thread(target=_refresh_if_needed, daemon=True)
-    t.start()
+    """Keep serving the last good list during a refresh."""
+    global _background
+    with _background_lock:
+        if _background is not None and _background.is_alive():
+            return
+        _background = threading.Thread(target=_refresh_if_needed, daemon=True)
+        _background.start()
 
 
 # Start background fetch immediately on import
@@ -259,7 +267,7 @@ def is_disposable(domain: str) -> bool:
     Matches subdomains of known disposable domains too, e.g. checking
     "xyz.mailinator.com" will match because "mailinator.com" is listed.
     """
-    domain = domain.lower().strip()
+    domain = (domain or "").strip().lower().rstrip(".")
     if not domain:
         return False
 
@@ -267,7 +275,11 @@ def is_disposable(domain: str) -> bool:
     if domain in FALLBACK_DOMAINS:
         return True
 
-    _refresh_if_needed()
+    if not _live_domains:
+        # On cold start wait for the first attempt to avoid false negatives.
+        _refresh_if_needed()
+    elif time.time() - _last_fetch_time >= _CACHE_TTL:
+        _init_background()
     if domain in _live_domains:
         return True
 

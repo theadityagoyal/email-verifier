@@ -3,9 +3,9 @@ __pycache__/
 *.py[cod]
 
 # Virtual environments
+.venv/
 venv/
 env/
-.env
 
 # IDE
 .vscode/
@@ -48,3 +48,17 @@ docker-compose*
 # Misc
 *.md
 !README.md
+uploads_data/
+
+# Never include local secrets in the build context
+.env
+.env.*
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/.aws
+**/.ssh
+.npmrc

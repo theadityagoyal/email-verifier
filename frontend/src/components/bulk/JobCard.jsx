@@ -1,252 +1,87 @@
-import { motion, AnimatePresence } from 'framer-motion';
-import {
-  Calendar, Clock, RotateCcw, StopCircle, ChevronDown, Copy, Ban, XCircle,
-  AlertCircle, TrendingUp,
-} from 'lucide-react';
-import toast from 'react-hot-toast';
-import Button from '@/components/ui/Button';
-import BulkStatusBadge, { getBulkStatusMeta } from './BulkStatusBadge';
-import JobActionsMenu from './JobActionsMenu';
-import JobDownloadMenu from './JobDownloadMenu';
-import ReuseMetricsPanel from './ReuseMetricsPanel';
-import { calculateJobStats, isJobActive } from '@/utils/jobUtils';
-import { formatDateTimeIST, formatDurationShort } from '@/utils/dateUtils';
-import { getFileExt, getFileExtBadgeClass } from '@/utils/fileHelpers';
+import { useState } from 'react'
+import { restoreJobOriginal } from '@/services/api'
+import { ChevronRight, RotateCcw, CircleStop, FileSpreadsheet } from 'lucide-react'
+import toast from 'react-hot-toast'
+import BulkStatusBadge from './BulkStatusBadge'
+import JobActionsMenu from './JobActionsMenu'
+import JobDownloadMenu from './JobDownloadMenu'
+import ReuseMetricsPanel from './ReuseMetricsPanel'
+import { calculateJobStats, isJobActive } from '@/utils/jobUtils'
+import { formatDateTimeShortIST, formatDurationShort } from '@/utils/dateUtils'
 
-export function StatTile({ label, value, colorClass }) {
-  return (
-    <div className="text-center">
-      <p className={`text-lg font-bold tabular-nums ${colorClass}`}>{value.toLocaleString()}</p>
-      <p className="text-[11px] text-[var(--foreground)]/50">{label}</p>
+export default function JobCard({job,onTrack,expanded,onToggleExpand,onRetry,onDelete,onCancel,isCancelling}){
+  const [missing,setMissing]=useState(null)
+  const [restoring,setRestoring]=useState(false)
+  async function restore(event){
+    const file=event.target.files?.[0]
+    event.target.value=''
+    if(!file || restoring) return
+    setRestoring(true)
+    try {
+      await restoreJobOriginal(job.job_id,file)
+      setMissing(null)
+      toast.success('Original attached. Download again to include all columns.')
+    } catch(err) {
+      toast.error(err.message || 'Could not attach this file.')
+    } finally {setRestoring(false)}
+  }
+  const s=calculateJobStats(job)
+  const active=isJobActive(job)
+  const stopping=isCancelling || job.cancel_requested
+  const name=job.file_name || 'Upload '+job.job_id.slice(0,8)
+  const duration=job.started_at && (active || job.completed_at) ? formatDurationShort(job.started_at,job.completed_at) : null
+  async function copy(){
+    try { await navigator.clipboard.writeText(job.job_id); toast.success('Job ID copied') }
+    catch { toast.error('Could not copy job ID') }
+  }
+  return <article className="border-t first:border-t-0">
+    <div className="flex flex-wrap items-center gap-3 p-4">
+      <button type="button" className="flex items-center gap-3 text-left flex-1 min-w-0 basis-full lg:basis-0 hover:text-[var(--primary)]"
+        onClick={()=>onToggleExpand(job.job_id)} aria-expanded={expanded}>
+        <ChevronRight size={18} className={'shrink-0 '+(expanded?'rotate-90':'')}/>
+        <FileSpreadsheet size={21} className="shrink-0 text-[var(--primary)] hidden sm:block"/>
+        <span className="min-w-0 flex-1">
+          <span title={name} className="block truncate text-sm font-semibold">{name}</span>
+          <span className="mt-1 block text-xs text-[var(--foreground-muted)]">{formatDateTimeShortIST(job.created_at)} IST{duration && ' / '+duration}</span>
+        </span>
+        <BulkStatusBadge status={job.status}/>
+      </button>
+      {onTrack && <button type="button" onClick={()=>onTrack(job.job_id)} className="text-sm font-semibold text-[var(--primary)] hover:underline">{active?"Track live":"Results"}</button>}
+      <dl className="grid grid-cols-4 w-full sm:w-auto sm:min-w-72 gap-2 text-center">
+        {[[s.total,'Unique',''],[s.safe,'Safe','text-emerald-700 dark:text-emerald-400'],[s.risky,'Risky','text-amber-700 dark:text-amber-400'],[s.unsafe,'Unsafe','text-red-600 dark:text-red-400']].map(([n,label,color])=>
+          <div key={label}><dt className="text-xs text-[var(--foreground-muted)]">{label}</dt>
+            <dd className={'font-semibold tabular-nums '+color}>{n.toLocaleString()}</dd></div>)}
+      </dl>
+      <div className="flex items-center gap-2 sm:ml-auto lg:w-44 lg:justify-end">
+        {job.status==='completed' && <JobDownloadMenu jobId={job.job_id} fileName={job.file_name} onMissing={setMissing}/>}
+        {job.status==='failed' && <button className="inline-flex gap-1 items-center text-sm font-medium" onClick={()=>onRetry(job.job_id)}><RotateCcw size={16}/>Retry</button>}
+        {active ? <button disabled={stopping} className="inline-flex items-center gap-1 text-sm disabled:opacity-50" onClick={()=>onCancel(job.job_id)}>
+          <CircleStop size={16}/>{stopping?'Stopping...':'Cancel'}
+        </button> : <JobActionsMenu jobId={job.job_id} onCopyId={copy} onDelete={onDelete}/>}
+      </div>
     </div>
-  );
-}
-
-export default function JobCard({
-  job,
-  index,
-  expanded,
-  onToggleExpand,
-  onRetry,
-  onDelete,
-  onCancel,
-  isCancelling,
-}) {
-  const { safeCount, riskyCount, unsafeCount, totalCount, processedCount, progressPct } = calculateJobStats(job);
-  const active = isJobActive(job);
-  const meta = getBulkStatusMeta(job.status);
-  const ext = getFileExt(job.file_name);
-
-  // started_at falls back to created_at (job may not have "started" yet in
-  // the DB sense but was created either way); completed_at stays null while
-  // still running, so formatDurationShort measures against "now" and keeps
-  // ticking up naturally on every 2s poll re-render — no separate timer needed.
-  const durationStart = job.started_at || job.created_at;
-  const duration = formatDurationShort(durationStart, job.completed_at || null);
-
-  const handleCopyId = async () => {
-    await navigator.clipboard.writeText(job.job_id);
-    toast.success('Job ID copied');
-  };
-
-  return (
-    <motion.div
-      layout
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.3, delay: Math.min(index * 0.03, 0.3) }}
-      className="card !p-0 overflow-hidden"
-    >
-      <div
-        role="button"
-        tabIndex={0}
-        onClick={() => onToggleExpand(job.job_id)}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggleExpand(job.job_id); } }}
-        className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 cursor-pointer hover:bg-[var(--card-hover)]/40 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-inset"
-        aria-expanded={expanded}
-      >
-        <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${meta.avatarClasses}`}>
-          <meta.icon className={`h-5 w-5 ${meta.spin ? 'animate-spin' : ''}`} aria-hidden="true" />
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2 flex-wrap">
-            <p className="font-medium text-[var(--foreground)] truncate max-w-[240px]">
-              {job.file_name || `Job ${job.job_id.slice(0, 8)}...`}
-            </p>
-            <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${getFileExtBadgeClass(ext)}`}>{ext}</span>
-            <BulkStatusBadge status={job.status} size="sm" />
-          </div>
-          <div className="flex items-center gap-3 mt-1 text-xs text-[var(--foreground)]/50 flex-wrap">
-            <span className="flex items-center gap-1 font-mono">
-              Job ID: {job.job_id.slice(0, 8)}...
-              <button
-                type="button"
-                onClick={(e) => { e.stopPropagation(); handleCopyId(); }}
-                className="text-[var(--foreground)]/30 hover:text-[var(--foreground)] transition-colors"
-                aria-label="Copy Job ID"
-              >
-                <Copy className="h-3 w-3" />
-              </button>
-            </span>
-            <span className="flex items-center gap-1">
-              <Calendar className="h-3 w-3" aria-hidden="true" /> {formatDateTimeIST(job.created_at)}
-            </span>
-            <span className="flex items-center gap-1">
-              <Clock className="h-3 w-3" aria-hidden="true" /> {duration}
-            </span>
-            {active && job.current_stage && (
-              <span className="flex items-center gap-1 text-[var(--primary)]">
-                <TrendingUp className="h-3 w-3" aria-hidden="true" /> {job.current_stage}
-              </span>
-            )}
-            {active && job.estimated_time_remaining && job.estimated_time_remaining > 0 && (
-              <span className="flex items-center gap-1 text-success">
-                <AlertCircle className="h-3 w-3" aria-hidden="true" />
-                ETA: {formatDurationShort(null, null, job.estimated_time_remaining)}
-              </span>
-            )}
-          </div>
-
-          {/* Requirement: progress must be visible on the COLLAPSED card, not
-              hidden behind an expand click. */}
-          {active && (
-            <div className="mt-2.5 max-w-md">
-              <div className="flex items-center justify-between text-[11px] text-[var(--foreground)]/50 mb-1">
-                <span>{processedCount.toLocaleString()} / {totalCount.toLocaleString()} processed</span>
-                <span className="font-semibold text-[var(--foreground)]">{progressPct}%</span>
-              </div>
-              <div className="h-1.5 bg-[var(--muted)] rounded-full overflow-hidden">
-                <motion.div
-                  initial={{ width: 0 }}
-                  animate={{ width: `${progressPct}%` }}
-                  transition={{ duration: 0.4, ease: 'easeOut' }}
-                  className="h-full rounded-full bg-[var(--primary)]"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-4 sm:gap-6 shrink-0">
-          <div className="hidden md:flex items-center gap-4">
-            <StatTile label="Safe" value={safeCount} colorClass="text-success" />
-            <StatTile label="Risky" value={riskyCount} colorClass="text-warning" />
-            <StatTile label="Unsafe" value={unsafeCount} colorClass="text-error" />
-            <StatTile label="Total" value={totalCount} colorClass="text-[var(--foreground)]" />
-          </div>
-
-          <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-            {job.status === 'completed' && (
-              <JobDownloadMenu jobId={job.job_id} />
-            )}
-            {active && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => onCancel(job.job_id)}
-                disabled={isCancelling || job.cancel_requested}
-                loading={isCancelling}
-                className="text-warning hover:text-warning hover:bg-warning/10"
-                title={job.cancel_requested ? 'Finishing emails already in flight — remaining ones are skipped' : 'Cancel remaining emails (already-processed ones are kept)'}
-              >
-                {!isCancelling && <StopCircle className="h-3.5 w-3.5" />}
-                {job.cancel_requested ? 'Cancelling…' : 'Cancel'}
-              </Button>
-            )}
-            {(job.status === 'failed' || job.status === 'pending') && (
-              <Button variant="ghost" size="sm" onClick={() => onRetry(job.job_id)}>
-                <RotateCcw className="h-3.5 w-3.5" /> Retry
-              </Button>
-            )}
-
-            <JobActionsMenu jobId={job.job_id} onCopyId={handleCopyId} onDelete={onDelete} />
-
-            <button
-              type="button"
-              onClick={(e) => { e.stopPropagation(); onToggleExpand(job.job_id); }}
-              className="p-1 rounded-lg text-[var(--foreground)]/40 hover:text-[var(--foreground)] hover:bg-[var(--muted)] transition-colors"
-              aria-label={expanded ? 'Collapse details' : 'Expand details'}
-              aria-expanded={expanded}
-            >
-              <motion.div
-                animate={{ rotate: expanded ? 180 : 0 }}
-                transition={{ duration: 0.2 }}
-              >
-                <ChevronDown className="h-4 w-4" />
-              </motion.div>
-            </button>
-          </div>
-        </div>
+    {(active || s.remaining>0 || s.unclassified>0) && <div className="px-4 pb-3 text-sm">
+      <div className="flex justify-between gap-2 flex-wrap">
+        <span>{s.processed.toLocaleString()} of {s.total.toLocaleString()} processed{active && s.total>0?' ('+s.progress+'%)':''}</span>
+        {active && !stopping && job.estimated_time_remaining>0 && <span>{formatDurationShort(null,null,job.estimated_time_remaining)} remaining</span>}
+        {s.unclassified>0 && <span>{s.unclassified.toLocaleString()} unclassified</span>}
       </div>
-
-      {/* Compact stat row for mobile, where the desktop inline columns are hidden */}
-      <div className="md:hidden flex items-center justify-around px-4 pb-3 -mt-1">
-        <StatTile label="Safe" value={safeCount} colorClass="text-success" />
-        <StatTile label="Risky" value={riskyCount} colorClass="text-warning" />
-        <StatTile label="Unsafe" value={unsafeCount} colorClass="text-error" />
-        <StatTile label="Total" value={totalCount} colorClass="text-[var(--foreground)]" />
+      {active && <progress className="block w-full mt-2 h-2 accent-[var(--primary)]" max={s.total || 1} value={s.total?s.processed:undefined} aria-label={'Verification progress for '+name}/>}
+    </div>}
+    {job.status==='failed' && <p className="px-4 pb-3 text-error text-sm break-words">{job.error_message || 'Verification stopped. Retry this upload.'}</p>}
+    {missing && <div className="mx-4 mb-4 rounded-lg border p-3 text-sm flex flex-wrap items-center gap-3" role="status">
+      <div className="flex-1 min-w-48">
+        <strong>Original file missing</strong>
+        <p>{missing.available.toLocaleString()} of {s.total.toLocaleString()} results available. {missing.available>0?'The CSV uses the latest saved scores and statuses, which can differ from the original totals. ':''}Attach the same file to restore its columns without rechecking addresses.</p>
       </div>
-
-      <AnimatePresence>
-        {expanded && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.25 }}
-            className="border-t border-[var(--muted)] overflow-hidden"
-          >
-            <div className="p-4 grid grid-cols-1 md:grid-cols-4 gap-3">
-              <div className="p-3 rounded-lg bg-[var(--muted)]/30">
-                <p className="text-xs text-[var(--foreground)]/50">Job ID</p>
-                <p className="font-mono text-sm text-[var(--foreground)] break-all">{job.job_id}</p>
-              </div>
-              <div className="p-3 rounded-lg bg-[var(--muted)]/30">
-                <p className="text-xs text-[var(--foreground)]/50">File Name</p>
-                <p className="font-medium text-sm text-[var(--foreground)] truncate">{job.file_name || 'Unknown'}</p>
-              </div>
-              <div className="p-3 rounded-lg bg-[var(--muted)]/30">
-                <p className="text-xs text-[var(--foreground)]/50">Created (IST)</p>
-                <p className="font-medium text-sm text-[var(--foreground)]">{formatDateTimeIST(job.created_at)}</p>
-              </div>
-              <div className="p-3 rounded-lg bg-[var(--muted)]/30">
-                <p className="text-xs text-[var(--foreground)]/50">Status</p>
-                <BulkStatusBadge status={job.status} size="sm" />
-              </div>
-            </div>
-
-            {job.status === 'cancelled' && (
-              <div className="px-4 pb-4">
-                <div className="flex items-start gap-2 rounded-lg bg-warning/10 border border-warning/20 px-3 py-2.5 text-sm text-warning">
-                  <Ban className="h-4 w-4 shrink-0" />
-                  <div>
-                    <p className="font-medium">Upload cancelled</p>
-                    <p className="text-warning/80 mt-0.5">Cancelled after processing {processedCount.toLocaleString()} of {totalCount.toLocaleString()} emails.</p>
-                    <p className="text-warning/80 mt-0.5">Results already processed are preserved and available above.</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {job.status === 'failed' && job.error_message && (
-              <div className="px-4 pb-4">
-                <div className="flex items-start gap-2 rounded-lg bg-error/10 border border-error/20 px-3 py-2.5 text-sm text-error">
-                  <XCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                  <div>
-                    <p className="font-medium">Upload failed</p>
-                    <p className="text-error/80 mt-0.5">{job.error_message}</p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Smart verification reuse metrics — only shown for completed jobs */}
-            <ReuseMetricsPanel job={job} />
-
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </motion.div>
-  );
+      <label className="cursor-pointer text-[var(--primary)] font-semibold underline focus-within:ring-2">
+        {restoring?'Attaching...':'Attach original'}
+        <input type="file" className="sr-only" accept=".csv,.xls,.xlsx" disabled={restoring} onChange={restore}/>
+      </label>
+    </div>}
+    {expanded && <section className="bg-[var(--background)] p-4 border-t">
+      <ReuseMetricsPanel job={job}/>
+      <button className="text-xs mt-3 underline break-all" onClick={copy}>Copy job ID &middot; {job.job_id}</button>
+    </section>}
+  </article>
 }

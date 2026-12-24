@@ -1,15 +1,21 @@
+import asyncio
+from models.tenant import organization_ids, organization_scope
+from models.database import api_engine, bind_api_loop
+from sqlalchemy import text
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import time
 
+from fastapi import Depends
+from api.v1.endpoints import auth
 from api.v1.router import api_router
 from api.external.v1.router import api_external_router
 from utils.config import settings
 from utils.logging import configure_logging, get_logger
 from utils.executor import get_executor, shutdown_executor, init_executor
-from models.database import check_database_connection, AsyncSessionLocal
+from models.database import check_database_connection, ApiSession
 
 
 configure_logging()
@@ -37,7 +43,7 @@ async def _reconcile_orphaned_jobs() -> None:
     from models.models import Job, JobStatus
 
     try:
-        async with AsyncSessionLocal() as session:
+        async with ApiSession() as session:
             result = await session.execute(
                 select(Job.job_id).where(Job.status.in_([JobStatus.pending, JobStatus.processing]))
             )
@@ -72,6 +78,7 @@ async def _reconcile_orphaned_jobs() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    bind_api_loop(asyncio.get_running_loop())
     # Initialize executor
     init_executor()
     executor = get_executor()
@@ -87,16 +94,12 @@ async def lifespan(app: FastAPI):
     # FIX: clean up any jobs left mid-flight by a previous crash/restart —
     # closes the "stuck at Processing forever" bug at its root.
     if db_connected:
-        await _reconcile_orphaned_jobs()
+        for org in await asyncio.to_thread(organization_ids):
+            with organization_scope(org):
+                await _reconcile_orphaned_jobs()
 
     # Check for weak default configurations
     warnings = []
-
-    if settings.SECRET_KEY == "change-me-in-production":
-        warnings.append("SECRET_KEY is still set to the default value. This is a security risk!")
-
-    if settings.ADMIN_PASSWORD == "change-me-admin-password":
-        warnings.append("ADMIN_PASSWORD is still set to the default value. This is a security risk!")
 
     if settings.DEBUG:
         warnings.append("DEBUG mode is enabled. This should be disabled in production!")
@@ -120,6 +123,8 @@ async def lifespan(app: FastAPI):
     start_job_watchdog()
 
     yield
+    bind_api_loop(None)
+    await api_engine.dispose()
     logger.info("application_shutdown")
     shutdown_executor(wait=True)
     stop_retry_scheduler(wait=True)
@@ -139,6 +144,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
+    expose_headers=["WWW-Authenticate"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -147,7 +153,10 @@ app.add_middleware(
 @app.middleware("http")
 async def add_process_time_header(request: Request, call_next):
     start = time.time()
-    response = await call_next(request)
+    with organization_scope(None):
+        response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
     duration = round((time.time() - start) * 1000, 2)
     response.headers["X-Process-Time-Ms"] = str(duration)
     logger.info("request", method=request.method, path=request.url.path, ms=duration)
@@ -163,10 +172,21 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-app.include_router(api_router)
+app.include_router(auth.router)
+app.include_router(api_router, dependencies=[Depends(auth.require_session)])
 app.include_router(api_external_router)
 
 
 @app.get("/health", tags=["Health"])
 async def health():
     return {"status": "ok", "version": "1.0.0"}
+
+@app.get("/ready", tags=["Health"])
+async def ready():
+    try:
+        async with asyncio.timeout(3):
+            async with api_engine.connect() as connection:
+                await connection.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse(status_code=503, content={"status": "database unavailable"})
+    return {"status": "ready"}

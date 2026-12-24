@@ -1,458 +1,164 @@
-import { useState, useMemo, useEffect, useCallback } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { motion } from 'framer-motion';
-import { useQuery } from '@tanstack/react-query';
-import toast from 'react-hot-toast';
+import UploadFilter from '@/components/pages/UploadFilter'
+import { useState, useEffect } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import toast from 'react-hot-toast'
+import { listDomains, bulkDeleteDomains, downloadDomainsExport } from '@/services/api'
+import DomainHeader from '@/components/pages/DomainHeader'
+import DomainStats from '@/components/pages/DomainStats'
+import DomainAnalytics from '@/components/pages/DomainAnalytics'
+import DomainFilters, { options } from '@/components/pages/DomainFilters'
+import DomainTable, { columns } from '@/components/pages/DomainTable'
+import DomainPagination from '@/components/pages/DomainPagination'
 
-import { listDomains, getDomainOverview, getDashboardStats, getNewDomainsPerDay, bulkDeleteDomains, downloadDomainsExport } from '@/services/api';
-import { reportError } from '@/utils/errorReporter';
-import { formatChartLabelIST } from '@/utils/dateUtils';
-import { useIsTabVisible } from '@/hooks/useIsTabVisible';
-import { getConfig } from '@/utils/statusBucket';
+const sorts = [['priority','Priority'], ...columns, ['first_seen','First seen']]
+const fields = sorts.map(([key])=>key)
+const defaultColumns = fields.slice(1,8)
+const columnKey = 'domains.columns.v1'
 
-import DomainHeader from '@/components/pages/DomainHeader';
-import DomainStats from '@/components/pages/DomainStats';
-import DomainAnalytics from '@/components/pages/DomainAnalytics';
-import DomainFilters from '@/components/pages/DomainFilters';
-import DomainTable from '@/components/pages/DomainTable';
-import DomainPagination from '@/components/pages/DomainPagination';
-
-import { Info } from 'lucide-react';
-
-// ── Server-side sort contract (must match backend SORTABLE_DOMAIN_FIELDS) ──
-const SORTABLE_FIELDS = new Set([
-  'domain', 'total_emails', 'safe', 'risky', 'unsafe',
-  'risk_percent', 'trend', 'mx_status', 'first_seen',
-]);
-const DEFAULT_SORT_BY = 'first_seen';
-const DEFAULT_SORT_ORDER = 'desc';
-
-// FIX (project-wide live-update audit): none of the 4 queries on this page
-// had a refetchInterval, so newly-verified emails changing a domain's
-// counts/risk% (from an active bulk job, or another tab/user verifying)
-// never showed up here without a manual page reload — inconsistent with
-// DashboardPage, which already auto-refreshes every 10s. isTabVisible
-// (shared hook, src/hooks/useIsTabVisible.js) pauses polling on background
-// tabs so this doesn't hammer the backend for no reason.
-const DOMAINS_REFETCH_INTERVAL_MS = 10000;
+function initialColumns(){
+  try {
+    const saved = JSON.parse(localStorage.getItem(columnKey))
+    if (Array.isArray(saved)) return ['domain','total_emails',...fields.slice(3).filter(key=>saved.includes(key))]
+  } catch { return defaultColumns }
+  return defaultColumns
+}
+const refresh = { staleTime: 30000, refetchInterval: 60000, retry: 1 }
+const defaultSort = {sort_by:'priority',sort_order:'desc'}
 
 export default function DomainsPage() {
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const isTabVisible = useIsTabVisible();
+  const [params, setParams] = useSearchParams()
+  const client = useQueryClient()
+  const [visible,setVisible] = useState(initialColumns)
+  const [showColumns,setShowColumns] = useState(false)
+  function updateColumns(next){
+    setVisible(next)
+    try { localStorage.setItem(columnKey, JSON.stringify(next)) }
+    catch { toast.error('Column choices could not be saved') }
+  }
+  const filters = {}
+  if(params.get('job_id')) filters.job_id=params.get('job_id')
+  for (const [key,values] of Object.entries(options)) {
+    if (values.includes(params.get(key))) filters[key] = params.get(key)
+  }
+  if (params.get('search')?.trim()) filters.search = params.get('search').trim()
+  if (/^[1-9]\d{0,8}$/.test(params.get('min_emails'))) filters.min_emails = params.get('min_emails')
+  const sort_by = fields.includes(params.get('sort_by')) ? params.get('sort_by') : defaultSort.sort_by
+  const sort_order = params.get('sort_order') === 'asc' ? 'asc' : 'desc'
+  const page = /^[1-9]\d{0,8}$/.test(params.get('page')) ? Number(params.get('page')) : 1
+  const size = [10,20,50,100].includes(Number(params.get('size'))) ? Number(params.get('size')) : 20
+  const query = { ...filters, sort_by, sort_order }
+  const [search,setSearch] = useState(filters.search || '')
+  const [minimum,setMinimum] = useState(filters.min_emails || '')
+  const [selected,setSelected] = useState([])
+  const [isDeleting,setDeleting] = useState(false)
+  const [isExporting,setExporting] = useState(false)
+  const filtered = Object.keys(filters).length > 0
+  const pending = search.trim() !== (filters.search || '') || Number(minimum) !== Number(filters.min_emails || 0)
 
-  const [page, setPage] = useState(() => {
-    const p = Number(searchParams.get('page'));
-    return Number.isFinite(p) && p > 0 ? p : 1;
-  });
-  const [size, setSize] = useState(20);
-  const [search, setSearch] = useState(() => searchParams.get('search') || '');
-  // FIX: raw textbox value, committed into the debounced `search` (used by
-  // the query key + URL sync) after 400ms — mirrors EmailListPage's pattern.
-  // Previously `search` itself was bound directly to the input, so every
-  // keystroke triggered an immediate, uncancelled /domains request.
-  const [searchInput, setSearchInput] = useState(() => searchParams.get('search') || '');
+  function change(patch, replace=false) {
+    const next = { ...query, size, page:1, ...patch }
+    for (const key in next) if (!next[key]) delete next[key]
+    setSelected([])
+    setParams(next,{replace})
+  }
+  function choose(preset) {
+    setSearch('')
+    setMinimum('')
+    setSelected([])
+    setParams({...defaultSort, size, ...preset})
+  }
+  useEffect(()=>{
+    setSearch(filters.search || '')
+    setMinimum(filters.min_emails || '')
+  },[filters.search,filters.min_emails])
+  useEffect(()=>{
+    if (!pending) return
+    const timer = setTimeout(()=>change({search:search.trim(),min_emails:Number(minimum) || ''},true),300)
+    return ()=>clearTimeout(timer)
+  },[search,minimum,params,pending])
 
-  const [sortBy, setSortBy] = useState(() => {
-    const fromUrl = searchParams.get('sort_by');
-    return fromUrl && SORTABLE_FIELDS.has(fromUrl) ? fromUrl : DEFAULT_SORT_BY;
-  });
-  const [sortOrder, setSortOrder] = useState(() => {
-    const fromUrl = searchParams.get('sort_order');
-    return fromUrl === 'asc' || fromUrl === 'desc' ? fromUrl : DEFAULT_SORT_ORDER;
-  });
-
-  const [showFilters, setShowFilters] = useState(false);
-  const [selected, setSelected] = useState([]);
-  const [openMenu, setOpenMenu] = useState(null);
-  const [isDeleting, setIsDeleting] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
-
-  // FIX (audit #2): these now feed server-side query params (backend
-  // /domains accepts risk_filter/mx_status/flags/min_emails and applies them
-  // BEFORE pagination), instead of only ever filtering the current page's 20
-  // already-fetched rows while pagination totals stayed unfiltered.
-  const [riskFilter, setRiskFilter] = useState('All');
-  const [mxFilter, setMxFilter] = useState('All');
-  const [flagsFilter, setFlagsFilter] = useState('All');
-  const [minEmails, setMinEmails] = useState('');
-  // FIX: same debounce pattern as searchInput above — min_emails is a
-  // typed number field and had the identical per-keystroke request problem.
-  const [minEmailsInput, setMinEmailsInput] = useState('');
-
-  const handleSearchInputChange = (value) => {
-    setSearchInput(value);
-  };
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSearch(searchInput);
-      setPage(1);
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
-
-  const handleMinEmailsInputChange = (value) => {
-    setMinEmailsInput(value);
-  };
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setMinEmails(minEmailsInput);
-      setPage(1);
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [minEmailsInput]);
-
-  const handleSort = useCallback((field, nextOrder) => {
-    if (nextOrder === null) {
-      setSortBy(DEFAULT_SORT_BY);
-      setSortOrder(DEFAULT_SORT_ORDER);
-    } else {
-      setSortBy(field);
-      setSortOrder(nextOrder);
-    }
-    setPage(1);
-  }, []);
-
-  // Any server-side filter change also resets to page 1 — otherwise a
-  // narrower filtered result set could leave `page` pointing past the end.
-  const handleRiskFilterChange = (v) => { setRiskFilter(v); setPage(1); };
-  const handleMxFilterChange = (v) => { setMxFilter(v); setPage(1); };
-  const handleFlagsFilterChange = (v) => { setFlagsFilter(v); setPage(1); };
-
-  useEffect(() => {
-    setSelected([]);
-  }, [page, search, sortBy, sortOrder, riskFilter, mxFilter, flagsFilter, minEmails]);
-
-  // Push current state into the URL...
-  useEffect(() => {
-    const next = new URLSearchParams(searchParams);
-    next.set('page', String(page));
-    if (search) next.set('search', search); else next.delete('search');
-    next.set('sort_by', sortBy);
-    next.set('sort_order', sortOrder);
-    setSearchParams(next, { replace: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, search, sortBy, sortOrder]);
-
-  // FIX (audit #13): ...and the reverse — when the URL changes from OUTSIDE
-  // this component (browser Back/Forward), re-sync local state from it.
-  // Previously page/search/sortBy/sortOrder were only ever seeded from the
-  // URL once at mount time (useState(() => ...) initializers), so hitting
-  // Back after sorting/filtering left the URL correct but the on-screen
-  // table/controls stuck on the old state.
-  useEffect(() => {
-    const urlPage = Number(searchParams.get('page'));
-    const urlSearch = searchParams.get('search') || '';
-    const urlSortBy = searchParams.get('sort_by');
-    const urlSortOrder = searchParams.get('sort_order');
-
-    if (Number.isFinite(urlPage) && urlPage > 0 && urlPage !== page) setPage(urlPage);
-    if (urlSearch !== search) { setSearch(urlSearch); setSearchInput(urlSearch); }
-    if (urlSortBy && SORTABLE_FIELDS.has(urlSortBy) && urlSortBy !== sortBy) setSortBy(urlSortBy);
-    if ((urlSortOrder === 'asc' || urlSortOrder === 'desc') && urlSortOrder !== sortOrder) setSortOrder(urlSortOrder);
-    // Only react to actual URL changes (popstate), not our own pushes above —
-    // safe because both effects converge to the same values either way.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchParams]);
-
-  // Server-side filter params sent to /domains, shared between the paginated
-  // list query and the full export so both always agree on "what matches".
-  const serverFilterParams = useMemo(() => ({
-    risk_filter: riskFilter !== 'All' ? riskFilter : undefined,
-    mx_status: mxFilter !== 'All' ? mxFilter : undefined,
-    flags: flagsFilter !== 'All' ? flagsFilter : undefined,
-    min_emails: minEmails ? Number(minEmails) : undefined,
-  }), [riskFilter, mxFilter, flagsFilter, minEmails]);
-
-  const {
-    data: domainsData,
-    isLoading,
-    isFetching,
-    error,
-    refetch,
-  } = useQuery({
-    queryKey: ['domains', page, size, search, sortBy, sortOrder, serverFilterParams],
-    queryFn: () =>
-      listDomains({
-        page,
-        size,
-        search: search || undefined,
-        sort_by: sortBy,
-        sort_order: sortOrder,
-        ...serverFilterParams,
-      }),
-    placeholderData: (previousData) => previousData,
-    // FIX: main domains table now stays live — was manual-refresh-only.
-    refetchInterval: isTabVisible ? DOMAINS_REFETCH_INTERVAL_MS : false,
-    refetchOnWindowFocus: true,
-  });
-
-  const isSorting = isFetching && !isLoading;
-
-  const { data: overview } = useQuery({
-    queryKey: ['domains-overview'],
-    queryFn: getDomainOverview,
-    // FIX: top stat cards (Total Domains/Emails/Safe/Risky+Unsafe/Flagged)
-    // now refresh with the rest of the page instead of freezing at
-    // whatever they were on initial load.
-    refetchInterval: isTabVisible ? DOMAINS_REFETCH_INTERVAL_MS : false,
-    refetchOnWindowFocus: true,
-  });
-
-  const { data: topRiskData } = useQuery({
-    queryKey: ['domains-top-risk'],
-    queryFn: () => listDomains({ page: 1, size: 5, sort_by: 'risk_percent', sort_order: 'desc', min_emails: getConfig().domainVerdictThresholds.lowSampleThreshold }),
-    // FIX: "Top 5 Riskiest Domains" card — same story, was static after
-    // first load.
-    refetchInterval: isTabVisible ? DOMAINS_REFETCH_INTERVAL_MS : false,
-    refetchOnWindowFocus: true,
-  });
-
-  const { data: trendStats } = useQuery({
-    queryKey: ['dashboard-stats', 7],
-    queryFn: () => getDashboardStats(7),
-    // FIX: powers the 7-Day Risk Trend chart + New Domains sparkline on
-    // this page — was static after first load.
-    refetchInterval: isTabVisible ? DOMAINS_REFETCH_INTERVAL_MS : false,
-    refetchOnWindowFocus: true,
-  });
-
-  const { data: newDomainsPerDay = [] } = useQuery({
-    queryKey: ['new-domains-per-day', 7],
-    queryFn: () => getNewDomainsPerDay(7),
-    // FIX: provides data for New Domains sparkline — was static after first load.
-    refetchInterval: isTabVisible ? DOMAINS_REFETCH_INTERVAL_MS : false,
-    refetchOnWindowFocus: true,
-  });
-
-  const domains = domainsData?.items || [];
-  const total = domainsData?.total || 0;
-  const pages = domainsData?.pages || 1;
-  const topRiskDomains = topRiskData?.items || [];
-
-  // Filtering is now server-side — `domains` already reflects every active
-  // filter. No client-side re-filter needed here anymore.
-  const filteredDomains = domains;
-
-  const toggleSelectAll = () => {
-    setSelected((prev) =>
-      prev.length === filteredDomains.length ? [] : filteredDomains.map((d) => d.domain)
-    );
-  };
-
-  const toggleSelectOne = (domain) => {
-    setSelected((prev) =>
-      prev.includes(domain) ? prev.filter((d) => d !== domain) : [...prev, domain]
-    );
-  };
-
-  const clearFilters = () => {
-    setRiskFilter('All');
-    setMxFilter('All');
-    setFlagsFilter('All');
-    setMinEmails('');
-    setMinEmailsInput('');
-    setPage(1);
-  };
-
-  const dailyRiskTrend = useMemo(() => {
-    const daily = trendStats?.daily_volume || [];
-    return daily
-      .filter((d) => d?.date)
-      .map((d) => {
-        const safe = d.safe || 0;
-        const risky = d.risky || 0;
-        const unsafe = d.unsafe || 0;
-        const denom = safe + risky + unsafe;
-        const riskPct = denom > 0 ? Math.round(((risky + unsafe) / denom) * 100 * 10) / 10 : 0;
-        return {
-          date: d.date,
-          label: formatChartLabelIST(d.date),
-          riskPct,
-        };
-      });
-  }, [trendStats]);
-
-  const overallTrendDelta = useMemo(() => {
-    if (dailyRiskTrend.length < 2) return null;
-    const first = dailyRiskTrend[0].riskPct;
-    const last = dailyRiskTrend[dailyRiskTrend.length - 1].riskPct;
-    return Math.round((last - first) * 10) / 10;
-  }, [dailyRiskTrend]);
-
-  const newDomainsSparkline = useMemo(() => {
-    return newDomainsPerDay
-      .filter((d) => d?.date)
-      .map((d) => ({
-        date: d.date,
-        count: d.count || 0,
-      }));
-  }, [newDomainsPerDay]);
-
-  const newDomainsPct =
-    overview && overview.total_domains > 0
-      ? Math.round((overview.new_domains_count / overview.total_domains) * 1000) / 10
-      : 0;
-
-  const safePct =
-    overview && overview.safe + overview.risky + overview.unsafe > 0
-      ? Math.round((overview.safe / (overview.safe + overview.risky + overview.unsafe)) * 1000) / 10
-      : 0;
-
-  const riskyUnsafe = overview ? overview.risky + overview.unsafe : 0;
-  const riskyUnsafePct =
-    overview && overview.safe + overview.risky + overview.unsafe > 0
-      ? Math.round((riskyUnsafe / (overview.safe + overview.risky + overview.unsafe)) * 1000) / 10
-      : 0;
-
-  // FIX (audit #8): real full server-side export — respects the current
-  // search + all active filters across the ENTIRE matching set, not just
-  // whatever 20 rows were on the currently-loaded page.
-  const exportFiltered = async () => {
-    if (isExporting) return;
-    setIsExporting(true);
+  const request = current=>({
+    ...refresh, queryKey:['domains','report',query,current,size],
+    queryFn:({signal})=>listDomains({...query,page:current,size},signal),
+  })
+  const list = useQuery({...request(page),placeholderData:(previous,old)=>old?.queryKey[2]?.job_id===filters.job_id?previous:undefined})
+  const updating = pending || list.isPlaceholderData
+  const rows = list.data?.items || []
+  const total = list.data?.total || 0
+  const pages = list.data?.pages || 1
+  const checked = filters.job_id ? [] : selected.filter(name=>rows.some(row=>row.domain===name))
+  useEffect(()=>{ if (!list.isPlaceholderData && list.data && page>pages) change({page:pages},true) },[page,pages,list.data,list.isPlaceholderData])
+  useEffect(()=>{
+    if (updating || list.error || page>=pages) return
+    const timer = setTimeout(()=>client.prefetchQuery(request(page+1)),400)
+    return ()=>clearTimeout(timer)
+  },[params,updating,pages,list.error,client])
+  useEffect(()=>{ setSelected([]) },[params])
+  async function exportRows() {
+    setExporting(true)
+    try { await downloadDomainsExport(query) }
+    catch { toast.error('Could not export domains. Please retry.') }
+    finally { setExporting(false) }
+  }
+  async function remove() {
+    const count = rows.reduce((n,row)=>n+(checked.includes(row.domain)?row.total_emails:0),0)
+    if (!checked.length || !confirm('Delete '+checked.length+' domains and all their emails ('+count+' currently listed)? This cannot be undone.')) return
+    setDeleting(true)
     try {
-      await downloadDomainsExport({ search: search || undefined, ...serverFilterParams });
-      toast.success('Export downloaded');
-    } catch (err) {
-      reportError('DomainsPage.export', err);
-      toast.error(err.message || 'Export failed');
-    } finally {
-      setIsExporting(false);
-    }
-  };
+      const result = await bulkDeleteDomains(checked)
+      toast.success(result.emails_deleted+' emails removed')
+      setSelected([])
+      for (const key of ['domains','domain-details','domains-overview','dashboard-stats','emails']) client.invalidateQueries({queryKey:[key]})
+    } catch { toast.error('Could not delete domains.') }
+    finally { setDeleting(false) }
+  }
 
-  // FIX (audit #3): "Delete Selected" now actually deletes — previously
-  // called an empty function with no backend support at all.
-  const handleDeleteSelected = async () => {
-    if (selected.length === 0 || isDeleting) return;
-    if (!confirm(`Delete ${selected.length} domain(s)? This removes every email under ${selected.length === 1 ? 'this domain' : 'these domains'} too. This cannot be undone.`)) return;
+  return <div className="space-y-4 min-w-0">
+    <DomainHeader selectedLength={checked.length} onDeleteSelected={remove} onExport={exportRows}
+      isDeleting={isDeleting} isExporting={isExporting} disabled={updating || !rows.length || !total || !!list.error || isDeleting} filtered={filtered}/>
+    <UploadFilter id={filters.job_id} target="emails" onChange={job_id=>change({job_id})}/>
+    <DomainStats overview={list.data?.overview} active={filters} choose={preset=>choose(filters.job_id?{job_id:filters.job_id,...preset}:preset)}/>
 
-    setIsDeleting(true);
-    try {
-      const result = await bulkDeleteDomains(selected);
-      toast.success(`Deleted ${selected.length} domain(s) (${result.emails_deleted} emails removed)`);
-      setSelected([]);
-      refetch();
-    } catch (err) {
-      reportError('DomainsPage.bulkDelete', err);
-      toast.error(err.message || 'Failed to delete domains');
-    } finally {
-      setIsDeleting(false);
-    }
-  };
-
-  return (
-    <div className="space-y-6" onClick={() => openMenu && setOpenMenu(null)}>
-      <DomainHeader
-        selected={selected}
-        selectedLength={selected.length}
-        onExport={exportFiltered}
-        isExporting={isExporting}
-        onDeleteSelected={handleDeleteSelected}
-        isDeleting={isDeleting}
-        openMenu={openMenu}
-        setOpenMenu={setOpenMenu}
-      />
-
-      <DomainStats
-        overview={overview}
-        safePct={safePct}
-        riskyUnsafePct={riskyUnsafePct}
-      />
-
-      <DomainAnalytics
-        overview={overview}
-        topRiskDomains={topRiskDomains}
-        dailyRiskTrend={dailyRiskTrend}
-        overallTrendDelta={overallTrendDelta}
-        newDomainsSparkline={newDomainsSparkline}
-        newDomainsPct={newDomainsPct}
-        navigate={navigate}
-      />
-
-      <DomainFilters
-        search={searchInput}
-        setSearch={handleSearchInputChange}
-        riskFilter={riskFilter}
-        setRiskFilter={handleRiskFilterChange}
-        mxFilter={mxFilter}
-        setMxFilter={handleMxFilterChange}
-        flagsFilter={flagsFilter}
-        setFlagsFilter={handleFlagsFilterChange}
-        minEmails={minEmailsInput}
-        setMinEmails={handleMinEmailsInputChange}
-        showFilters={showFilters}
-        setShowFilters={setShowFilters}
-        clearFilters={clearFilters}
-      />
-
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, delay: 0.2 }}
-        className="card overflow-hidden !p-0"
-      >
-        {isLoading ? (
-          <div className="p-8 text-center">
-            <div className="animate-spin h-8 w-8 border-3 border-[var(--accent)] border-t-transparent rounded-full mx-auto mb-4" />
-            <p className="text-[var(--foreground)]/60">Loading domains...</p>
+    <section className="card !p-0 overflow-hidden" aria-label="Domain results">
+      <div className="p-4 space-y-4">
+        <DomainFilters query={query} choose={choose} pending={pending} filters={filters} change={change} search={search} setSearch={setSearch}
+          minimum={minimum} setMinimum={value=>setMinimum(value.replace(/^0+/,''))} reset={()=>choose({})} dirty={filtered || pending}/>
+        <div className="flex flex-wrap justify-between items-center gap-2">
+          <div role="status" className="text-sm font-semibold">
+            {updating || list.isLoading ? 'Finding domains...' : list.data ? total.toLocaleString()+(filtered?' matching domains':' domains')+(list.isFetching?' (refreshing)':'') : ''}
           </div>
-        ) : error ? (
-          <div className="p-8 text-center text-error">
-            <p>Failed to load domains: {error.message}</p>
-            <button onClick={() => refetch()} className="mt-2 underline">Retry</button>
+          <div className="flex items-center flex-wrap gap-3 text-sm">
+            <label>Sort by <select className="rounded-lg border bg-[var(--background)] px-2 py-1.5" value={sort_by} onChange={e=>change({sort_by:e.target.value,sort_order:e.target.value==='domain'?'asc':'desc'})}>
+              {sorts.map(([key,label])=><option key={key} value={key}>{label}</option>)}
+            </select></label>
+            <button className="underline" onClick={()=>change({sort_order:sort_order==='asc'?'desc':'asc'})}>{sort_order==='asc'?'Ascending':'Descending'}</button>
+            <button className="border rounded-lg py-1.5 px-2" aria-expanded={showColumns} onClick={()=>setShowColumns(!showColumns)}>Columns</button>
           </div>
-        ) : filteredDomains.length === 0 ? (
-          <div className="p-12 text-center">
-            <p className="text-[var(--foreground)]/50">
-              {search || riskFilter !== 'All' || mxFilter !== 'All' || flagsFilter !== 'All' || minEmails
-                ? 'No domains match your filters'
-                : 'Upload emails via Bulk Upload to populate domain analytics'}
-            </p>
-          </div>
-        ) : (
-          <>
-            <DomainTable
-              filteredDomains={filteredDomains}
-              selected={selected}
-              setSelected={setSelected}
-              toggleSelectAll={toggleSelectAll}
-              toggleSelectOne={toggleSelectOne}
-              openMenu={openMenu}
-              setOpenMenu={setOpenMenu}
-              sortBy={sortBy}
-              sortOrder={sortOrder}
-              onSort={handleSort}
-              isSorting={isSorting}
-              navigate={navigate}
-            />
-
-            <DomainPagination
-              page={page}
-              pages={pages}
-              selectedLength={selected.length}
-              filteredDomainsLength={total}
-              onPageChange={(newPage) => setPage(newPage)}
-              onSizeChange={(newSize) => {
-                setSize(newSize);
-                setPage(1);
-              }}
-              size={size}
-              sizeOptions={[10, 20, 50, 100]}
-            />
-          </>
-        )}
-      </motion.div>
-
-      <div className="card !py-3 flex items-center justify-between gap-4 text-sm">
-        <div className="flex items-center gap-2 text-[var(--foreground)]/60">
-          <Info className="h-4 w-4 text-[var(--accent)] shrink-0" />
-          Click on any domain to view all emails from that domain in the Email List with filters applied.
+        </div>
+        {showColumns && <div className="flex flex-wrap gap-4 text-sm">
+          {columns.slice(2).map(([key,label])=><label className="flex gap-1 items-center" key={key}>
+            <input type="checkbox" checked={visible.includes(key)} onChange={()=>updateColumns(visible.includes(key)?visible.filter(k=>k!==key):[...visible,key])}/>{label}
+          </label>)}
+          <button className="underline" onClick={()=>updateColumns(defaultColumns)}>Restore defaults</button>
+        </div>}
+        <div className="flex flex-wrap gap-2 justify-between text-xs text-[var(--foreground-muted)]">
+          <span>Select a domain for DNS checks and failure reasons. Select a count to see its emails.</span>
+          <DomainAnalytics/>
         </div>
       </div>
-    </div>
-  );
+      {list.error && <p className="p-4 text-error" role="alert">{list.data?'Showing previous results.':'Could not load domains.'} <button className="underline" onClick={()=>list.refetch()}>Retry</button></p>}
+      {list.isLoading ? <div className="px-4 pb-4 space-y-3" aria-hidden="true">
+        {Array.from({length:Math.min(size,12)},(_,i)=><div key={i} className="rounded-lg bg-[var(--muted)] h-10 motion-safe:animate-pulse"/>)}
+      </div> : rows.length ? <div aria-busy={updating} inert={updating ? "" : undefined} className={updating ? "opacity-50 pointer-events-none" : ""}>
+        <DomainTable jobId={filters.job_id} visible={visible} rows={rows} selected={checked} setSelected={setSelected} sortBy={sort_by} sortOrder={sort_order}
+          onSort={(field,order)=>change({sort_by:field,sort_order:order || "asc"})}/>
+        <DomainPagination page={page} pages={pages} filteredDomainsLength={total} size={size}
+          onPageChange={page=>change({page})} onSizeChange={size=>change({size})}/>
+      </div> : !list.error && <div className="p-10 text-center">
+        {filtered ? <>No domains match these filters. <button className="underline" onClick={()=>choose({})}>Show all domains</button></>
+          : <Link to="/bulk" className="underline">Upload emails to see domains</Link>}
+      </div>}
+    </section>
+  </div>
 }

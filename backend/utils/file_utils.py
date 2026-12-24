@@ -9,12 +9,31 @@ copy-pasted (with small drift between copies) in three places:
 
 This module is the single source of truth for all three.
 """
+from pathlib import Path
+from models.tenant import current_org
 import io
 import os
 import re
 
 import pandas as pd
 from pandas.errors import ParserError
+
+# The project root is bind-mounted at /app in Compose; the container root is ephemeral.
+UPLOAD_BASE_DIR = Path(__file__).resolve().parents[1] / "uploads_data"
+
+
+def upload_directory():
+    org = current_org.get()
+    # Keep historical paths for the migrated organization.
+    return UPLOAD_BASE_DIR if org in (None, 1) else UPLOAD_BASE_DIR / f"org-{org}"
+
+
+def local_upload_path(folder, filename):
+    for part in (folder, filename):
+        if not part or part in {".", ".."} or "/" in part or chr(92) in part:
+            raise ValueError("Invalid upload path")
+    return upload_directory() / folder / filename
+
 
 SUPPORTED_EXTENSIONS = [".csv", ".xlsx", ".xls"]
 

@@ -36,6 +36,7 @@ idempotent (a plain UPDATE ... WHERE status='processing'), so it's harmless
 if more than one instance ends up racing to reconcile the same row.
 """
 import threading
+from models.tenant import organization_ids, organization_scope, organization_id
 import time
 
 from sqlalchemy import select, update
@@ -60,10 +61,11 @@ _watchdog_thread: threading.Thread | None = None
 _watchdog_stop = threading.Event()
 
 # job_id -> (processed_count, first_seen_at_this_count)
-_progress_watermarks: dict[str, tuple[int, float]] = {}
+_progress_watermarks: dict[int, dict[str, tuple[int, float]]] = {}
 
 
 def _reconcile_once() -> None:
+    watermarks = _progress_watermarks.setdefault(organization_id(), {})
     db = SyncSessionLocal()
     now_ts = time.monotonic()
     try:
@@ -75,12 +77,12 @@ def _reconcile_once() -> None:
 
         for job in processing_jobs:
             seen_job_ids.add(job.job_id)
-            watermark = _progress_watermarks.get(job.job_id)
+            watermark = watermarks.get(job.job_id)
 
             if watermark is None or watermark[0] != job.processed:
                 # First time we've seen this job, or it made progress since
                 # the last sweep — reset the clock.
-                _progress_watermarks[job.job_id] = (job.processed, now_ts)
+                watermarks[job.job_id] = (job.processed, now_ts)
                 continue
 
             stalled_for = now_ts - watermark[1]
@@ -89,7 +91,7 @@ def _reconcile_once() -> None:
 
             # No progress for STALE_THRESHOLD_SECONDS while still marked
             # "processing" → orphaned by a crash/restart.
-            _progress_watermarks.pop(job.job_id, None)
+            watermarks.pop(job.job_id, None)
 
             if job.total > 0 and job.processed >= job.total:
                 db.execute(
@@ -157,9 +159,9 @@ def _reconcile_once() -> None:
 
         # Forget watermarks for jobs that are no longer 'processing' (they
         # finished, were cancelled, or were reconciled above).
-        for stale_job_id in list(_progress_watermarks.keys()):
+        for stale_job_id in list(watermarks.keys()):
             if stale_job_id not in seen_job_ids:
-                _progress_watermarks.pop(stale_job_id, None)
+                watermarks.pop(stale_job_id, None)
 
     except Exception as exc:
         db.rollback()
@@ -171,7 +173,12 @@ def _reconcile_once() -> None:
 def _run_watchdog_thread() -> None:
     logger.info("job_watchdog_started", poll_interval=POLL_INTERVAL_SECONDS, stale_threshold=STALE_THRESHOLD_SECONDS)
     while not _watchdog_stop.is_set():
-        _reconcile_once()
+        try:
+            for org in organization_ids():
+                with organization_scope(org):
+                    _reconcile_once()
+        except Exception:
+            logger.exception("job_watchdog_directory_failed")
         for _ in range(POLL_INTERVAL_SECONDS * 10):
             if _watchdog_stop.is_set():
                 break

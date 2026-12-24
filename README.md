@@ -1,15 +1,37 @@
 # EmailVerifier Pro
 
-A production-ready, single-tenant email verification SaaS with an internal analytics dashboard **and** an external developer API. Verifies emails through a multi-step pipeline (syntax → DNS → MX → SMTP → disposable/role-based/catch-all detection → scoring), supports single and bulk (CSV/Excel) verification, and ships with in-app notifications, cooperative bulk-job cancellation, and API-key-based external access.
+An organization-based email verification service with an internal analytics dashboard **and** an external developer API. Verifies emails through a multi-step pipeline (syntax → DNS → MX → SMTP → disposable/role-based/catch-all detection → scoring), supports single and bulk (CSV/Excel) verification, and ships with in-app notifications, cooperative bulk-job cancellation, and API-key-based external access.
 
 ---
+
+## Organization signup and login
+
+One application and MySQL database serve all organizations. Open /signup to create an organization with a unique ID, display name, work email and password. Signup creates the organization and its first administrator in one transaction. An existing ID returns 409. A new signup cannot join an existing organization or claim its records.
+
+Admins can add members under Settings > Team members and manage API keys. Members share the organization's verification data, uploads, reports and notifications, including editing and deletion. Sign in at /login with the organization ID, email and password. Public signup does not verify ownership of the email address or company domain.
+
+The API derives organization_id from a bearer session or an external API key. Do not accept ownership or roles from dashboard input. Run one ASGI worker for the in-memory sessions and background jobs. Sign-out revokes the session. Sessions also expire after 12 hours or a backend restart.
+
+### Password recovery
+
+Set RESET_APP_URL to the frontend's public HTTPS origin (HTTP is accepted on localhost), RESET_MAIL_FROM to the approved sender in backend/.env. For the SES API, set RESET_SES_REGION to the sender identity region and supply RESET_SES_ACCESS_KEY_ID and RESET_SES_SECRET_ACCESS_KEY with ses:SendEmail permission. These settings are separate from storage credentials. For SMTP instead, leave RESET_SES_REGION empty and set RESET_SMTP_HOST to the outgoing relay. For SMTP, set RESET_SMTP_PORT to 587 for STARTTLS or 465 for implicit TLS. Supply RESET_SMTP_USER and RESET_SMTP_PASSWORD for authenticated delivery. After editing backend/.env, recreate the Compose backend with `docker compose up -d --force-recreate backend` when no jobs are active. For a manual installation restart Uvicorn. No database migration is required.
+
+Choose **Forgot password?** on the login page and enter the organization ID and work email. A link works once within 15 minutes. A newer request or a backend restart invalidates it. Recovery uses the same single-worker deployment as dashboard sessions. Changing the password signs that account out of all sessions for the selected organization.
+
+### One-time migration from a pre-tenant installation
+
+Back up MySQL and uploads first. Stop all old workers after active jobs finish. The migration assigns every historical row to one organization. Only pre-tenant installations need a temporary backend/.env.accounts seed. The first listed account becomes admin. If no file exists, prepare one with `python backend/accounts.py north owner@example.org` using the real historical owner. Mount it at /app/.env.accounts. Set LEGACY_ORGANIZATION to the matching ID for the migration only. Run `alembic upgrade head` from backend with the configured database. After migration the database is authoritative. Remove the temporary seed after verifying the migration. Never run an older backend against the new schema. Restore the backup for a rollback.
+
+An empty database needs no seed file. Use /signup after applying migrations. For an isolated integration test, point DATABASE_URL at a disposable migrated MySQL database and run `TEST_TENANTS=1 python -m pytest` from backend. This creates test workspaces.
+
+[API guide with curl examples](frontend/public/api-guide.html) is available at /api-guide.html and under Help > API Documentation. For dashboard access send JSON with organization, email and password to POST /api/v1/auth/login. Pass the returned token as `Authorization: Bearer <token>` on subsequent dashboard requests. GET /api/v1/auth/me checks identity and POST /api/v1/auth/logout revokes the session.
 
 ## Features
 
 - **Single Email Verification** — real-time, full validation pipeline with a live "scanning" UI
 - **Bulk Email Verification** — upload CSV/Excel, background-processed with progress %, ETA, and graceful cancellation
 - **External Developer API** — `X-API-Key` auth, per-key rate limits (verify: per-minute, bulk: per-hour), usage logging
-- **Admin Panel** — password-protected API key management (create/revoke/activate) with a usage chart
+- **Admin Panel** — organization admin API key management (create/revoke/activate) with a usage chart
 - **In-App Notifications** — bulk job lifecycle, API key events, surfaced via a polling header bell
 - **Dashboard Analytics** — trust score, safe/risky/unsafe breakdown, daily volume chart, flagged-email feed, domain risk leaderboard
 - **Domain Analytics** — per-domain reputation, risk %, MX status, 7-day trend, flags (disposable/catch-all/role-based)
@@ -19,7 +41,7 @@ A production-ready, single-tenant email verification SaaS with an internal analy
 
 **Backend**
 - FastAPI (Python 3.12), async SQLAlchemy (FastAPI request handlers) + sync SQLAlchemy (background workers)
-- MySQL 8.0.x, Alembic migrations
+- MySQL 8.x, Alembic migrations
 - `ThreadPoolExecutor` for background/bulk processing — **no Celery, no Redis**
 - `structlog` for structured logging
 - `pandas` for CSV/Excel parsing
@@ -36,7 +58,7 @@ A production-ready, single-tenant email verification SaaS with an internal analy
 **Infrastructure**
 - Docker & Docker Compose
 - Nginx (frontend static serving + `/api/` reverse proxy)
-- Optional S3 for file storage (local `/tmp/uploads` by default)
+- Uploaded files live under `backend/uploads_data/`. Older S3 uploads require storage credentials.
 
 ---
 
@@ -55,35 +77,47 @@ Client (Browser)
                                     │
                     ┌───────────────┼────────────────────┐
                     ▼               ▼                    ▼
-              MySQL 8.0.x    ThreadPoolExecutor      Local /tmp
-           (async + sync)   (bulk verification,   or S3 (uploads)
+              MySQL 8.x    ThreadPoolExecutor      Local uploads
+           (async + sync)   (bulk verification,   or legacy S3
                               SMTP probes)
 ```
 
 Two parallel API surfaces share the same underlying services:
-- **`/api/v1`** — used by the React dashboard, no auth
+- **`/api/v1`** — used by the React dashboard, workspace bearer token required
 - **`/api/external/v1`** — used by external developers, `X-API-Key` header required
 
 ---
 
 ## Getting Started (Windows / PowerShell)
 
+### Configuration files
+
+Keep two private configuration files. Git ignores both. For a fresh checkout create `backend/.env` with the following settings, substituting your database connection details. Keep existing installations on their configured database.
+
+```dotenv
+DATABASE_URL=mysql+pymysql://user:password@host:3306/email_verifier
+CORS_ORIGINS='["http://localhost:3000","http://localhost:8080"]'
+RESET_APP_URL=http://localhost:8080
+```
+
+Configure outgoing mail as described under Password recovery. Use port 3000 for RESET_APP_URL when running Vite directly. Create `frontend/.env` with `VITE_API_URL=` for the default same-origin proxy. Keep credentials on the backend.
+
 ### Prerequisites
-- Docker Desktop **or** Python 3.12+ and Node.js 18+ with a local/remote MySQL 8.0.x instance
+- Docker Desktop **or** Python 3.12+ and Node.js 18+ with a local/remote MySQL 8.x instance
+
+Compose runs the frontend and backend. Supply a separate MySQL server. For Docker Desktop, use `host.docker.internal` to reach MySQL on your computer. For manual setup, use your MySQL hostname or `localhost`. The backend runs migrations at startup. Use a dedicated development database.
 
 ### Option 1 — Docker Compose (recommended)
 
 ```powershell
-git clone <repository-url>
+git clone --branch development https://github.com/theadityagoyal/email-verifier.git
 cd email-verifier
 
-copy backend\.env.example backend\.env
-# edit backend\.env — set DATABASE_URL, SECRET_KEY, ADMIN_PASSWORD, CORS_ORIGINS
 
-docker-compose up -d --build
+docker compose up -d --build
 ```
 
-- Frontend: http://localhost
+- Frontend: http://localhost:8080
 - Backend API: http://localhost:8000
 - Swagger docs: http://localhost:8000/docs
 - Health check: http://localhost:8000/health
@@ -97,8 +131,6 @@ python -m venv venv
 .\venv\Scripts\activate
 pip install -r requirements.txt
 
-copy .env.example .env
-# edit .env with your local MySQL DATABASE_URL etc.
 
 alembic upgrade head
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
@@ -120,18 +152,18 @@ Vite dev server runs on `http://localhost:3000` and proxies `/api` → `http://l
 |---|---|---|---|
 | `DATABASE_URL` | Yes | — | `mysql+pymysql://user:pass@host:3306/dbname` |
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` / `DB_POOL_TIMEOUT` / `DB_POOL_RECYCLE` | No | 10 / 20 / 30 / 1800 | SQLAlchemy connection pool tuning |
-| `SECRET_KEY` | Yes (prod) | `change-me-in-production` | Signs admin tokens — **must** be changed in production |
-| `ADMIN_PASSWORD` | Yes (prod) | `change-me-admin-password` | Login password for `/admin/login` |
 | `DEBUG` | No | `false` | Enables human-readable logs; keep `false` in prod |
 | `LOG_LEVEL` | No | `INFO` | |
 | `CORS_ORIGINS` | Yes (prod) | `["http://localhost:3000"]` | JSON array — must match your real frontend domain in prod |
-| `SMTP_TIMEOUT` / `SMTP_RETRIES` / `SMTP_MAX_WORKERS` / `SMTP_MAX_MX_TO_TRY` | No | 3 / 2 / 20 / 2 | Live SMTP probe tuning |
+| `SMTP_TIMEOUT` / `SMTP_RETRIES` / `SMTP_MAX_WORKERS` / `SMTP_MAX_MX_TO_TRY` | No | 6 / 2 / 20 / 2 | Live SMTP probe tuning |
 | `SMTP_SENDER_EMAIL` / `SMTP_HELO_DOMAIN` | No | placeholder | Used as the FROM/HELO for SMTP probes — set to your real domain |
 | `DISPOSABLE_CACHE_TTL` | No | 86400 (24h) | Refresh interval for the live disposable-domain list |
 | `DISPOSABLE_SOURCES` | No | 2 GitHub lists | JSON array of URLs to fetch disposable domains from |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `S3_BUCKET_NAME` | No | — | Only needed if you enable S3 uploads (`services/s3_service.py`) |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_REGION` / `S3_BUCKET_NAME` | No | — | Only needed to read older uploads stored in S3 |
 
-**Frontend (`frontend/.env`, optional):**
+**Frontend (optional for local Vite development)**
+
+Docker uses the same-origin `/api` proxy. Local environment files and uploaded sheets are excluded from Git and Docker builds. Back up `backend/uploads_data/` separately.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -141,7 +173,7 @@ Vite dev server runs on `http://localhost:3000` and proxies `/api` → `http://l
 
 ## API Reference
 
-### Internal Dashboard API (`/api/v1`) — no auth
+### Internal Dashboard API (`/api/v1`) — workspace bearer token required
 
 | Endpoint | Method | Purpose |
 |---|---|---|
@@ -149,27 +181,45 @@ Vite dev server runs on `http://localhost:3000` and proxies `/api` → `http://l
 | `/bulk-upload` | POST | Upload CSV/Excel for bulk verification |
 | `/jobs` | GET | List all bulk jobs |
 | `/jobs/{job_id}` | GET | Poll job status/progress |
+| `/jobs/{job_id}/activity` | GET | Inspect running and finished checks |
+| `/jobs/{job_id}/retry` | POST | Retry a bulk job |
+| `/jobs/{job_id}/original` | POST | Restore a missing original upload |
 | `/jobs/{job_id}/cancel` | POST | Request graceful cancellation |
 | `/jobs/{job_id}` | DELETE | Delete a job + its emails + uploaded file |
 | `/jobs/{job_id}/export` | GET | Download job results as CSV |
+| `/dashboard/overview` | GET | Get verification totals and active job |
+| `/dashboard/summary` | GET | Read trust score, volume and processing time |
+| `/config/status-mapping` | GET | Map verification results to dashboard categories |
 | `/dashboard/stats` | GET | Full dashboard payload (trust score, breakdowns, trends) |
-| `/dashboard/trends` | GET | Verification trend series |
+| `/dashboard/activity` | GET | Verification activity by day |
 | `/dashboard/domains/new-per-day` | GET | New-domain sparkline data |
 | `/emails` | GET | Paginated/filterable/sortable email list |
+| `/emails/rows` | GET | Fetch email result rows |
+| `/emails/insights` | GET | Get filtered result counts and breakdowns |
 | `/emails/export` | GET | Export filtered emails as CSV |
 | `/emails/{email}` | DELETE | Delete a single email record |
 | `/domains` | GET | Paginated/filterable/sortable domain list |
 | `/domains/overview` | GET | Aggregate domain stats |
+| `/domains/report` | GET | Filter or download the domain report |
+| `/domains/details` | GET | Inspect a domain's verification results |
 | `/domains/export` | GET | Export filtered domains as CSV |
 | `/domains/delete` | POST | Bulk-delete domains (+ their emails) |
 | `/notifications` | GET | Paginated notifications + unread count |
 | `/notifications/unread-count` | GET | Just the unread count |
 | `/notifications/read-all` | POST | Mark all as read |
-| `/notifications/{id}/read` | POST | Mark one as read |
-| `/notifications/{id}` | DELETE | Delete one notification |
+| `/notifications/{notification_id}/read` | POST | Mark one as read |
+| `/notifications/{notification_id}` | DELETE | Delete one notification |
 | `/notifications/clear-all` | DELETE | Delete all notifications |
-| `/admin/login` | POST | Exchange `ADMIN_PASSWORD` for a 24h token |
-| `/admin/api-keys` | GET / POST | List / create external API keys *(requires `X-Admin-Token`)* |
+| `/auth/forgot-password` | POST | Request a reset email for an organization and work email |
+| `/auth/reset-password` | POST | Set a new password using a single-use token |
+| `/auth/me` | GET | Read the signed-in user, organization and role |
+| `/auth/logout` | POST | Revoke the current session |
+| `/auth/signup` | POST | Register organization and first admin |
+| `/auth/login` | POST | Sign in with organization ID, email and password |
+| `/auth/members` | GET / POST | List or create members (admin) |
+| `/admin/disposable-list-health` | GET | Check disposable-domain list health (admin) |
+| `/admin/disposable-list/refresh` | POST | Refresh the disposable-domain list (admin) |
+| `/admin/api-keys` | GET / POST | List / create external API keys *(admin)* |
 | `/admin/api-keys/{prefix}/activate` | POST | Reactivate a revoked key *(admin)* |
 | `/admin/api-keys/{prefix}/revoke` | POST | Revoke a key *(admin)* |
 | `/admin/api-keys/{prefix}/usage` | GET | Daily usage chart data *(admin)* |
@@ -198,9 +248,9 @@ Rate limits are per-key (`rate_limit_per_min` for `/verify`, `bulk_limit_per_hou
 
 **Managing API keys via CLI** (before or alongside the admin UI):
 ```powershell
-docker exec -it <backend-container-name> python scripts/manage_api_keys.py create --name "Acme Corp"
-docker exec -it <backend-container-name> python scripts/manage_api_keys.py list
-docker exec -it <backend-container-name> python scripts/manage_api_keys.py revoke --prefix evp_a1b2c3d4
+docker compose exec backend python scripts/manage_api_keys.py --organization north create --name "Acme Corp"
+docker compose exec backend python scripts/manage_api_keys.py --organization north list
+docker compose exec backend python scripts/manage_api_keys.py --organization north revoke --prefix evp_a1b2c3d4
 ```
 
 ---
@@ -233,41 +283,38 @@ Bulk jobs run on a global `ThreadPoolExecutor` (not Celery/Redis, for simpler si
 
 - **External API**: `X-API-Key` → SHA-256 hash lookup → per-key rate limiting
 - **API keys**: stored only as SHA-256 hashes; the plaintext key is shown exactly once at creation
-- **Admin auth**: password → signed HMAC token (24h validity), required via `X-Admin-Token` on all admin routes; login itself is rate-limited (5/min/IP)
+- **Admin access** requires the admin role in the logged-in organization.
 - **SQL injection**: fully parameterized via SQLAlchemy; all `sort_by`/`sort_order` query params are whitelisted
-- **CORS**: explicit origin list — `main.py` logs a startup warning if it's wildcarded or if `SECRET_KEY`/`ADMIN_PASSWORD` are left at their defaults
+- **CORS** uses an explicit origin list.
 - **File uploads**: extension whitelist (`.csv`, `.xlsx`, `.xls`), 50 MB size cap, filenames sanitized before touching the filesystem
 
 ---
 
 ## Testing
 
+From the repository root, with the Compose backend running and frontend dependencies installed, run the following checks.
+
 ```powershell
-cd backend
-pytest
-pytest --cov=backend
+docker compose exec backend python -m pytest -q
+Set-Location frontend
+npm.cmd test
+npm.cmd run build
 ```
 
----
+The cross-organization integration test is opt-in. Run it only against a disposable migrated MySQL database with `TEST_TENANTS=1`. It creates organizations, users, API keys and verification records.
 
 ## Deployment
 
-See **`aws-deployment.md`** for a full step-by-step guide (EC2 + Docker Compose + RDS MySQL + Route 53 + host-level Nginx/Certbot) written specifically for this codebase's actual architecture — not the older ECS/CloudFront reference doc.
+Use `docker-compose.yml` with a writable MySQL database such as a dedicated RDS instance. Check the target database before starting the backend. Its entrypoint runs Alembic automatically. See [the migration steps](#one-time-migration-from-a-pre-tenant-installation) before upgrading historical installations.
 
-For local/self-hosted production, the same `docker-compose.yml` applies — just make sure `backend/.env` has real secrets and `CORS_ORIGINS` points to your real domain.
+Keep a single backend worker. Wait for bulk jobs to finish before recreating containers. Back up both MySQL and `backend/uploads_data/`. For public access, serve the frontend over HTTPS, restrict direct backend access, and set `CORS_ORIGINS` and `RESET_APP_URL` to match the deployed frontend. A localhost reset link only works on the host running the app.
 
----
+Verify database readiness at [GET /ready](http://localhost:8000/ready), then check [sign in](http://localhost:8080/login), [password recovery](http://localhost:8080/forgot-password) and the [API guide](http://localhost:8080/api-guide.html).
 
 ## Project Structure
 
-For the full file-by-file breakdown of both backend and frontend, see **[PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md)**.
-
----
-
-## License
-
-[Specify your license — e.g., MIT, Apache 2.0]
-
-## Contact
-
-[Your name / team / repository URL]
+- `backend/api/` contains the dashboard and external API routes.
+- `backend/services/`, `backend/tasks/` and `backend/validators/` handle verification and background jobs.
+- `backend/models/` and `backend/migrations/` define the database schema and its updates.
+- `frontend/src/pages/`, `frontend/src/components/` and `frontend/src/services/` contain the screens, shared controls and API client.
+- `backend/tests/` and `frontend/tests/` contain the automated tests.

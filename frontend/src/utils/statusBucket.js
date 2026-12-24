@@ -16,6 +16,8 @@
  */
 
 // ── Embedded defaults (must match backend config.py at build time) ──
+import { sessionHeaders } from '../services/session.js'
+
 const EMBEDDED_DEFAULTS = {
   emailStatusBuckets: {
     safeStatuses: ["verified", "deliverable", "trusted", "probably_valid"],
@@ -77,8 +79,10 @@ let moduleConfig = { ...EMBEDDED_DEFAULTS, loaded: false };
 export async function loadConfig() {
   try {
     const base = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
-    const res = await fetch(`${base}/api/v1/config/status-mapping`, {
-      credentials: "include",
+    const root = base.endsWith('/api/v1') ? base : base + '/api/v1';
+    const res = await fetch(root + '/config/status-mapping', {
+      signal: AbortSignal.timeout(3000),
+      headers: sessionHeaders(),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();
@@ -94,8 +98,9 @@ export async function loadConfig() {
  * Safe to call multiple times — subsequent calls return immediately.
  * App bootstrap should: await ensureConfigLoaded()
  */
+let configPromise;
 export function ensureConfigLoaded() {
-  return moduleConfig.loaded ? Promise.resolve() : loadConfig();
+  return configPromise ??= loadConfig();
 }
 
 /**
@@ -109,6 +114,9 @@ export function getStatusBucket({ status, disposable, role_based, catch_all }) {
   const statusLower = (status || "").toLowerCase();
   const { safeStatuses, riskyStatuses, unsafeStatuses, processingStatus, errorStatus } =
     moduleConfig.emailStatusBuckets;
+
+  if (statusLower === processingStatus) return "processing";
+  if (statusLower === (errorStatus || "error")) return "error";
 
   // 1. Disposable is always unsafe (highest priority)
   if (disposable === true) {
@@ -169,29 +177,6 @@ export function getBucketIcon(bucket) {
   return moduleConfig.bucketIcons[bucket] || moduleConfig.bucketIcons.unknown || "HelpCircle";
 }
 
-/**
- * Get domain verdict label from risk percent and total emails.
- * Mirrors backend's _verdict() logic in dashboard.py.
- *
- * @param {number} riskPercent - 0-100
- * @param {number} totalEmails - total emails for this domain
- * @returns {string} - 'Low Sample' | 'Healthy' | 'Watch' | 'High Risk'
- */
-export function getDomainVerdict(riskPercent, totalEmails) {
-  const { lowSampleThreshold, riskHealthyMax, riskWatchMax } =
-    moduleConfig.domainVerdictThresholds;
-
-  if (totalEmails < lowSampleThreshold) {
-    return moduleConfig.domainVerdicts.lowSample;
-  }
-  if (riskPercent <= riskHealthyMax) {
-    return moduleConfig.domainVerdicts.healthy;
-  }
-  if (riskPercent <= riskWatchMax) {
-    return moduleConfig.domainVerdicts.watch;
-  }
-  return moduleConfig.domainVerdicts.highRisk;
-}
 
 /**
  * Export config getters for advanced use (not needed by most components).

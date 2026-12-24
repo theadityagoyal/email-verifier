@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, func, delete, update
+from sqlalchemy import case, select, func, delete, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import get_db
@@ -35,9 +35,7 @@ def _to_item(n: Notification) -> NotificationItem:
 
 async def _unread_count(db: AsyncSession) -> int:
     result = await db.execute(
-        select(func.count()).select_from(
-            select(Notification.id).where(Notification.is_read.is_(False)).subquery()
-        )
+        select(func.count(Notification.id)).where(Notification.is_read.is_(False))
     )
     return result.scalar_one()
 
@@ -55,8 +53,12 @@ async def list_notifications(
     if unread_only:
         query = query.where(Notification.is_read.is_(False))
 
-    total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one()
-    unread_count = await _unread_count(db)
+    total, unread_count = (await db.execute(select(
+        func.count(Notification.id),
+        func.count(case((Notification.is_read.is_(False), 1))),
+    ))).one()
+    if unread_only:
+        total = unread_count
 
     offset = (page - 1) * size
     rows = (

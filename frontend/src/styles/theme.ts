@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
 export type Theme = {
   background: string;
@@ -34,6 +34,36 @@ function readThemeFromCSS(): Theme {
   return theme;
 }
 
-export const useTheme = (): Theme => {
-  return useMemo(() => readThemeFromCSS(), []);
-};
+function isDark() {
+  return document.documentElement.classList.contains('dark');
+}
+
+function subscribe(listener: () => void) {
+  const sync = (event: StorageEvent) => {
+    if (event.key === 'theme') {
+      document.documentElement.classList.toggle('dark', event.newValue === 'dark');
+      listener();
+    }
+  };
+  window.addEventListener('storage', sync);
+  window.addEventListener('themechange', listener);
+  return () => {
+    window.removeEventListener('storage', sync);
+    window.removeEventListener('themechange', listener);
+  };
+}
+
+export function toggleTheme() {
+  const dark = document.documentElement.classList.toggle('dark');
+  window.dispatchEvent(new Event('themechange'));
+  try {
+    localStorage.setItem('theme', dark ? 'dark' : 'light');
+  } catch {
+    // The theme still applies when browser storage is unavailable.
+  }
+}
+
+export function useTheme() {
+  const dark = useSyncExternalStore(subscribe, isDark);
+  return useMemo(() => ({ ...readThemeFromCSS(), dark }), [dark]);
+}

@@ -102,7 +102,17 @@ def main():
     p_activate = sub.add_parser("activate", help="Re-activate a revoked API key")
     p_activate.add_argument("--prefix", required=True)
 
+    parser.add_argument("--organization", required=True, help="Organization ID")
     args = parser.parse_args()
+    from models.tenant import current_org
+    from models.database import sync_engine
+    from models.identity import organizations
+    from sqlalchemy import select
+    with sync_engine.connect() as db:
+        org = db.scalar(select(organizations.c.id).where(organizations.c.slug == args.organization))
+    if not org:
+        parser.error("Unknown organization")
+    current_org.set(org)
 
     if args.command == "create":
         create_key(args.name, args.rate_limit, args.bulk_limit)

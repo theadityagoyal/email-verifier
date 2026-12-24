@@ -2,10 +2,11 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, ChevronDown, Layers, ShieldCheck, ShieldAlert, ShieldX } from 'lucide-react';
 import Button from '@/components/ui/Button';
-import { exportJobResults } from '@/services/api';
+import { downloadJobResults } from '@/services/api';
+import toast from 'react-hot-toast'
 
 const FILTER_OPTIONS = [
-  { key: 'all', label: 'All Results', icon: Layers, iconColor: 'text-[var(--foreground)]/50' },
+  { key: 'all', label: 'All Results', icon: Layers, iconColor: 'text-[var(--foreground-muted)]' },
   { key: 'safe', label: 'Safe Only', icon: ShieldCheck, iconColor: 'text-success' },
   { key: 'risky', label: 'Risky Only', icon: ShieldAlert, iconColor: 'text-warning' },
   { key: 'unsafe', label: 'Unsafe Only', icon: ShieldX, iconColor: 'text-error' },
@@ -25,10 +26,26 @@ const MENU_WIDTH = 192; // matches w-48
  * from the trigger button's real screen position, so it always paints on
  * top of everything regardless of any ancestor's overflow/clipping.
  */
-export default function JobDownloadMenu({ jobId, block = false }) {
+export default function JobDownloadMenu({ jobId, fileName, onMissing, block = false }) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState({ top: 0, left: 0 });
   const triggerRef = useRef(null);
+  const [busy,setBusy] = useState(false)
+  async function download(key){
+    if(busy) return
+    setOpen(false)
+    setBusy(true)
+    try {
+      const result=await downloadJobResults(jobId,key,fileName)
+      if(result.missing) {
+        onMissing(result)
+        toast('Original sheet missing. Download includes saved results only.')
+      }
+    } catch (err) {
+      if(err.status===410) onMissing({available:0})
+      else toast.error('Could not download results. Please retry.')
+    } finally { setBusy(false) }
+  }
 
   const updatePosition = useCallback(() => {
     if (!triggerRef.current) return;
@@ -37,8 +54,8 @@ export default function JobDownloadMenu({ jobId, block = false }) {
       ? rect.left
       : Math.max(8, rect.right - MENU_WIDTH); // right-align to trigger, never off-screen left
     setCoords({
-      top: rect.bottom + 6,
-      left,
+      top: rect.bottom + 205 > window.innerHeight ? Math.max(8, rect.top - 205) : rect.bottom + 5,
+      left: Math.max(8,Math.min(left,window.innerWidth-MENU_WIDTH-8)),
     });
   }, [block]);
 
@@ -69,8 +86,8 @@ export default function JobDownloadMenu({ jobId, block = false }) {
         <button
           ref={triggerRef}
           type="button"
-          onClick={toggleOpen}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-[var(--primary)]/10 text-[var(--primary)] rounded-lg hover:bg-[var(--primary)]/20 transition-colors text-sm font-medium"
+          disabled={busy} onClick={toggleOpen}
+          className="inline-flex items-center gap-2 px-4 py-2 bg-[color:color-mix(in_srgb,var(--primary)_10%,transparent)] text-[var(--primary)] rounded-lg hover:bg-[color:color-mix(in_srgb,var(--primary)_20%,transparent)] transition-colors text-sm font-medium"
           aria-haspopup="true"
           aria-expanded={open}
         >
@@ -83,12 +100,12 @@ export default function JobDownloadMenu({ jobId, block = false }) {
           <Button
             variant="outline"
             size="sm"
-            onClick={toggleOpen}
+            disabled={busy} onClick={toggleOpen}
             aria-haspopup="true"
             aria-expanded={open}
           >
             <Download className="h-3.5 w-3.5" />
-            Download
+            {busy?'Saving...':'Download'}
             <ChevronDown className={`h-3 w-3 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
           </Button>
         </div>
@@ -104,15 +121,14 @@ export default function JobDownloadMenu({ jobId, block = false }) {
               style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
             >
               {FILTER_OPTIONS.map(({ key, label, icon: Icon, iconColor }) => (
-                <a
+                <button type="button"
                   key={key}
-                  href={exportJobResults(jobId, key)}
-                  onClick={() => setOpen(false)}
-                  className="flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground)]/80 hover:bg-[var(--card-hover)] transition-colors"
+                  onClick={() => download(key)}
+                  className="w-full flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] transition-colors"
                 >
                   <Icon className={`h-3.5 w-3.5 ${iconColor}`} />
                   {label}
-                </a>
+                </button>
               ))}
             </div>
           </>,

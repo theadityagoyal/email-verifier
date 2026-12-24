@@ -1,8 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from fastapi import APIRouter, HTTPException, status
 
-from models.database import get_db, AsyncSessionLocal
-from models.models import EmailStatus
+from models.database import ApiSession
 from schemas.schemas import EmailVerifyRequest, EmailVerifyResponse
 from services.email_service import verify_email
 from services.domain_service import async_upsert_email_processing
@@ -20,7 +18,7 @@ def _extract_domain(email: str) -> str:
 
 async def _mark_processing(email: str, domain: str, now) -> None:
     """Mark email as processing in a short-lived session."""
-    async with AsyncSessionLocal() as session:
+    async with ApiSession() as session:
         try:
             await async_upsert_email_processing(session, email, domain, job_id=None, now=now)
             await session.commit()

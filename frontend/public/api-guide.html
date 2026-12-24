@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>API guide · EmailVerifier</title>
+<style>
+*{box-sizing:border-box} body{margin:0;color:#17213b;background:#f4f6fc;font:16px/1.6 system-ui,sans-serif}
+main,header div{max-width:880px;padding:24px;margin:auto}header{background:#111b39;color:white}
+header a{color:#c7d2fe;float:right}h1{font-size:clamp(26px,5vw,38px);letter-spacing:-.04em;margin:20px 0 6px}
+h2{margin:0;font-size:20px;overflow-wrap:anywhere}section{background:white;border:1px solid #dbe2f0;border-radius:16px;padding:clamp(16px,4vw,28px);margin-bottom:18px}
+pre{overflow:auto;background:#111b39;color:#e0e7ff;padding:16px;border-radius:10px;font-size:14px}
+code,b{color:#4338ca;overflow-wrap:anywhere}p:last-child{margin-bottom:0}a{color:#4338ca}
+</style></head>
+<body><header><div><a href="/">Dashboard</a><strong>EmailVerifier &nbsp; / &nbsp; v1</strong>
+<h1>Verification API</h1>Verify an address or submit a spreadsheet and download the results.</div></header>
+<main>
+<section><h2>Connect your application</h2>
+<p>Sign in to your organization's dashboard. As the organization administrator, open <a href="/admin/api-keys">API Keys</a> and select Create Key. Store the full key when it appears. Keep it on your server and send it in <code>X-API-Key</code> over HTTPS.</p>
+<p>Use your organization's host. Each active key can access jobs across that organization. These shell examples read <code>EV_KEY</code> from your environment.</p>
+<pre>BASE="https://your-host.example/api/external/v1"</pre>
+<p>For local Docker use <code>http://localhost:8080/api/external/v1</code>. Both POST endpoints accept <code>?force_fresh=true</code> to bypass cached DNS and SMTP checks.</p></section>
+<section><h2><b>POST</b> /verify</h2>
+<pre>curl -sS "$BASE/verify" -H "X-API-Key: $EV_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"person@example.com"}'</pre>
+<p>Check <code>success</code> even on HTTP 200. An illustrative response excerpt follows.</p>
+<pre>{"success":true,"data":{"email":"person@example.com",
+  "status":"verified","score":95,"mx_found":true,"smtp_valid":true}}</pre>
+<p>Inspect <code>data.reason_code</code>, <code>confidence</code>, <code>smtp_outcome</code> and <code>reuse</code> for more detail. A null check means no result is available.</p></section>
+<section><h2><b>POST</b> /bulk</h2>
+<p>Send a multipart field named <code>file</code>. Use CSV, XLS or XLSX up to 50 MB with an <code>email</code> column. Duplicate addresses are removed.</p>
+<pre>curl -sS "$BASE/bulk" -H "X-API-Key: $EV_KEY" -F "file=@contacts.csv"</pre>
+<p>HTTP 202 means processing has started. Save <code>data.job_id</code>.</p>
+<pre>{"success":true,"data":{"job_id":"…","status":"processing",
+  "total_emails":100,"duplicate_emails_removed":4}}</pre></section>
+<section><h2><b>GET</b> /jobs/{job_id}</h2>
+<pre>JOB="replace-with-job-id"
+curl -sS "$BASE/jobs/$JOB" -H "X-API-Key: $EV_KEY"</pre>
+<p>Poll every few seconds while <code>data.status</code> is pending or processing. Track <code>processed</code>, <code>total</code> and <code>progress_percent</code>. Stop at completed, failed or cancelled. Check <code>error_message</code> for failures.</p></section>
+<section><h2><b>GET</b> /jobs/{job_id}/export</h2>
+<pre>curl -fS "$BASE/jobs/$JOB/export" -H "X-API-Key: $EV_KEY" -o results.csv</pre>
+<p>Completed jobs return CSV with one row per result, including email, domain, status, score and verification checks.</p></section>
+<section><h2>Errors and limits</h2>
+<p>For HTTP errors read <code>detail</code>, which may contain a code and message or validation details. For single verification with <code>success: false</code>, read <code>error.message</code>.</p>
+<p><b>400 / 422</b> Check the input, file format and email column.<br>
+<b>401</b> Check the key and organization host.<br>
+<b>404 / 409</b> Check the job ID or wait for completion.<br>
+<b>413</b> Split the file into smaller batches.<br>
+<b>429</b> Respect the per-key limit and wait for Retry-After when present.<br>
+<b>5xx</b> Check service availability before resubmitting a job.</p></section>
+<section><h2>Organization signup and membership</h2>
+<p><code>POST /api/v1/auth/signup</code> creates a new organization and signs in its first admin (201). Choose an ID with up to 48 lowercase letters, digits or hyphens, starting with a letter. Existing organization IDs return 409.</p>
+<pre>{"name":"Acme Ltd","organization":"acme","email":"owner@example.org",
+ "password":"replace-with-a-private-password"}</pre>
+<p>Admins can use <code>GET /api/v1/auth/members</code> to list their team and <code>POST /api/v1/auth/members</code> with email and password to add a member (201). New passwords must be 12 to 256 characters. Members cannot add other users or manage keys (403). The server derives ownership from the session or API key.</p></section>
+<section><h2>Forgot password</h2>
+<p>Send <code>organization</code> and <code>email</code> to <code>POST /api/v1/auth/forgot-password</code>. A 202 response does not confirm whether the account exists. A 503 means recovery mail is unavailable.</p>
+<p>The email link opens a form to submit <code>token</code> and a new <code>password</code> (12–256 characters) to <code>POST /api/v1/auth/reset-password</code>. Only the latest link works, once, for 15 minutes. A 204 revokes that account's active sessions. A 400 means you need a new link.</p></section>
+<section><h2>Dashboard sessions</h2>
+<p>The browser uses a separate API. Send JSON with <code>organization</code>, <code>email</code> and <code>password</code> to <code>POST /api/v1/auth/login</code>. Use the returned token as <code>Authorization: Bearer &lt;token&gt;</code> for <code>GET /api/v1/auth/me</code> and <code>POST /api/v1/auth/logout</code> (204). Sessions expire after 12 hours or a backend restart. Only organization administrators can manage API keys and members.</p>
+<p>On the direct backend host, open <code>/docs</code> for Swagger UI or <code>/openapi.json</code> for the complete endpoint schema.</p></section>
+</main></body></html>

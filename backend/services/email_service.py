@@ -1,16 +1,16 @@
-import json
 from datetime import datetime, timedelta
 from typing import Optional, List
 
 from sqlalchemy import select
+from services.job_activity import set_stage
 
 from validators.syntax_validator import validate_syntax, is_role_based
 from validators.dns_validator import async_check_domain_exists, async_get_mx_records, async_get_spf_record, async_get_dmarc_record
 from validators.smtp_validator import async_verify_smtp, SmtpResult, SmtpOutcome
 from validators.disposable_checker import is_disposable
-from validators.score_calculator import calculate_score, determine_status, determine_sub_status, determine_confidence, determine_reason_code, TRUSTED_DOMAINS, HIGH_RISK_SMTP_PROVIDERS
+from validators.score_calculator import calculate_score, determine_status, determine_sub_status, determine_confidence, determine_reason_code, TRUSTED_DOMAINS
 from schemas.schemas import EmailVerifyResponse
-from models.database import AsyncSessionLocal
+from models.database import verification_session
 from models.models import Email as EmailModel, Domain as DomainModel, SmtpRetryQueue, EmailStatus
 from services.domain_service import async_upsert_email, async_upsert_domain, async_upsert_email_error_terminal
 from utils.config import settings
@@ -37,32 +37,20 @@ def _is_fresh(checked_at: Optional[datetime], ttl_days: int, now: datetime) -> b
     return (now - checked_at) < timedelta(days=ttl_days)
 
 
-async def _fetch_existing_email(email: str) -> Optional[EmailModel]:
+async def _fetch_existing_email(email: str, domain: str):
     """Short-lived read of the current DB row for this email, if any."""
     try:
-        async with AsyncSessionLocal() as session:
-            result = await session.execute(select(EmailModel).where(EmailModel.email == email))
-            return result.scalar_one_or_none()
+        async with verification_session() as session:
+            result = await session.execute(
+                select(EmailModel, DomainModel.mx_records)
+                .outerjoin(DomainModel, DomainModel.domain == domain)
+                .where(EmailModel.email == email)
+            )
+            row = result.first()
+            return (row[0], row[1] or []) if row else (None, [])
     except Exception as exc:
         logger.error("fetch_existing_email_failed", email=email, error=str(exc), exc_info=True)
-        return None
-
-
-async def _fetch_domain_mx_records(domain: str) -> List[str]:
-    """
-    Read cached MX hostnames for a domain from the `domains` table
-    (this is the ONLY place MX hostnames are cached — the `emails` table
-    only stores the domain_exists/mx_found booleans, not the raw hostname list).
-    Used when DNS is being reused (fresh) but SMTP still needs a real connection
-    — we need real MX hostnames to connect to, even though we skipped the DNS
-    lookup itself.
-    """
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(
-            select(DomainModel.mx_records).where(DomainModel.domain == domain)
-        )
-        row = result.scalar_one_or_none()
-        return row or []
+        return None, []
 
 
 async def _persist_result(response: EmailVerifyResponse, job_id: Optional[str], now: datetime) -> None:
@@ -94,7 +82,7 @@ async def _persist_result(response: EmailVerifyResponse, job_id: Optional[str], 
     """
     from models.models import EmailStatus
     try:
-        async with AsyncSessionLocal() as session:
+        async with verification_session() as session:
             try:
                 if response.status == EmailStatus.error:
                     await async_upsert_email_error_terminal(
@@ -158,7 +146,7 @@ async def _enqueue_greylist_retry(
     now = utc_now_naive()
     next_retry_at = now + timedelta(seconds=delay)
 
-    async with AsyncSessionLocal() as session:
+    async with verification_session() as session:
         try:
             queue_entry = SmtpRetryQueue(
                 email=email,
@@ -211,10 +199,12 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
     try:
         # 1. Syntax validation (always fresh, no I/O, no lock needed)
+        set_stage("Checking syntax")
         syntactic_valid, normalized, domain = validate_syntax(email)
         logger.info("syntax_checked", email=email, syntax_valid=syntactic_valid, domain=domain)
         if not syntactic_valid:
             response = _build_invalid_response(email=email, syntax_valid=False)
+            set_stage("Saving result")
             await _persist_result(response, job_id, utc_now_naive())
             return response
 
@@ -223,6 +213,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
         lock_entry = None
         if reuse_enabled:
+            set_stage("Waiting for address lock")
             lock_entry = await email_lock_manager.acquire(email)
 
         try:
@@ -234,13 +225,16 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
             # 3. Disposable check (no I/O, always fresh)
             # FIX: Run in thread to avoid blocking the event loop
+            set_stage("Checking domain type")
             disposable = await asyncio.to_thread(is_disposable, domain)
             logger.info("disposable_checked", email=email, disposable=disposable)
 
             # 4. Look up any existing record for reuse decisions
             existing: Optional[EmailModel] = None
+            cached_mx = []
             if reuse_enabled:
-                existing = await _fetch_existing_email(email)
+                set_stage("Checking saved results")
+                existing, cached_mx = await _fetch_existing_email(email, domain)
 
             record_existed = existing is not None
             is_trusted = domain.lower() in TRUSTED_DOMAINS
@@ -254,6 +248,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             )
             smtp_fresh = (
                 reuse_enabled and existing is not None
+                and existing.smtp_outcome in ("valid", "invalid", "catch_all")
                 and _is_fresh(existing.smtp_checked_at, smtp_ttl_days, now)
             )
 
@@ -268,7 +263,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             if dns_fresh:
                 domain_exists = bool(existing.domain_exists)
                 mx_found = bool(existing.mx_found)
-                mx_records_for_smtp = await _fetch_domain_mx_records(domain) if mx_found else []
+                mx_records_for_smtp = cached_mx if mx_found else []
                 dns_reused = True
                 logger.info("dns_reused", email=email, domain=domain,
                             checked_at=str(existing.dns_checked_at))
@@ -278,6 +273,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 spf_valid = bool(existing.spf_valid) if existing and existing.spf_valid is not None else None
                 dmarc_valid = bool(existing.dmarc_valid) if existing and existing.dmarc_valid is not None else None
             else:
+                set_stage("Checking DNS and mail records")
                 domain_exists = await async_check_domain_exists(domain)
                 logger.info("domain_checked", email=email, domain_exists=domain_exists)
                 mx_records_for_smtp = await async_get_mx_records(domain) if domain_exists else []
@@ -324,10 +320,12 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 ambiguous_outcomes = {SmtpOutcome.TIMEOUT, SmtpOutcome.GREYLISTED, SmtpOutcome.TEMP_FAILURE, SmtpOutcome.BLOCKED, SmtpOutcome.UNKNOWN}
                 if is_trusted and smtp_outcome in {o.value for o in ambiguous_outcomes}:
                     smtp_ambiguous_trusted = True
+                    smtp_valid = None
                 logger.info("smtp_reused", email=email, checked_at=str(existing.smtp_checked_at))
             else:
                 # Use shorter timeout for trusted domains
                 smtp_timeout = settings.SMTP_TIMEOUT_TRUSTED if is_trusted else settings.SMTP_TIMEOUT
+                set_stage("Checking mailbox (SMTP)")
                 smtp_result: SmtpResult = await async_verify_smtp(email, mx_records_for_smtp, timeout=smtp_timeout)
 
                 smtp_outcome = smtp_result.outcome.value
@@ -341,7 +339,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
                 if is_trusted and smtp_result.outcome in ambiguous_outcomes:
                     # Ambiguous result for trusted domain — don't penalize, treat as couldn't verify
-                    smtp_valid = True  # Keep base_score path available for scoring
+                    smtp_valid = None
                     catch_all = False
                     smtp_ambiguous_trusted = True
                     logger.info("smtp_ambiguous_trusted", email=email, outcome=smtp_outcome, code=smtp_response_code)
@@ -352,6 +350,9 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
                 logger.info("smtp_checked", email=email, smtp_valid=smtp_valid, catch_all=catch_all,
                             smtp_outcome=smtp_outcome, smtp_code=smtp_response_code, ambiguous=smtp_ambiguous_trusted, probe_mismatch=probe_mismatch)
+
+            if smtp_outcome not in (None, "valid", "invalid", "catch_all"):
+                smtp_valid = None
 
             # Phase 4: Enqueue for delayed retry if greylisted (and not a trusted-domain ambiguous)
             greylist_enqueued = False
@@ -476,6 +477,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             # prevents a duplicate concurrent verification: the next
             # waiter (blocked on email_lock_manager.acquire below) won't
             # see this row as "existing" until it's actually committed.
+            set_stage("Saving result")
             await _persist_result(response, job_id, now)
 
             return response
@@ -495,6 +497,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             syntax_valid=syntactic_valid,
             error_msg=error_summary,
         )
+        set_stage("Saving result")
         await _persist_result(response, job_id, utc_now_naive())
         return response
 

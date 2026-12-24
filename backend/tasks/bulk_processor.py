@@ -30,21 +30,23 @@ Fix, two parts:
      own short-lived session per call — unchanged, was never the problem.
 """
 import asyncio
+from contextvars import copy_context
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
 
 from sqlalchemy import select, update, case
 from sqlalchemy.exc import OperationalError, DBAPIError
 
 from models.database import SyncSessionLocal
+from utils import job_metrics
 from models.models import Job, JobStatus, NotificationType, NotificationPriority
 from services.email_service import verify_email
+from services.job_activity import track_verification
 from services.domain_service import sync_upsert_email_processing
 from services.notification_service import sync_create_notification
 from utils.email_utils import detect_email_column
-from utils.file_utils import read_upload_file, FileReadError
+from utils.file_utils import local_upload_path, read_upload_file, FileReadError
 from utils.logging import get_logger
 from utils.status_buckets import classify_email_bucket
 from utils.executor import get_executor, init_executor
@@ -171,6 +173,7 @@ def _is_cancel_requested(job_id: str) -> bool:
         return False
 
 
+@track_verification
 def verify_single_email_sync(email: str, job_id: str | None = None, force_fresh: bool = False):
     """Verify a single email synchronously (for thread pool execution).
 
@@ -267,14 +270,8 @@ def _update_job_counter(db, job_id: str, result) -> None:
     risky_inc = 1 if bucket == "risky" else 0
     invalid_inc = 1 if bucket == "unsafe" else 0
 
-    dns_satisfied = (not result.dns_check_applicable) or result.dns_reused
-    smtp_satisfied = (not result.smtp_check_applicable) or result.smtp_reused
-    fully_reused = bool(result.record_existed and dns_satisfied and smtp_satisfied)
-
-    reused_inc = 1 if fully_reused else 0
-    newly_verified_inc = 0 if fully_reused else 1
-    dns_saved_inc = 1 if (result.dns_check_applicable and result.dns_reused) else 0
-    smtp_saved_inc = 1 if (result.smtp_check_applicable and result.smtp_reused) else 0
+    reused_inc, dns_saved_inc, smtp_saved_inc = job_metrics.check_reuse(result)
+    newly_verified_inc = int(bucket in {"safe", "risky", "unsafe"} and not reused_inc)
 
     last_exc = None
     for attempt in range(3):
@@ -323,26 +320,15 @@ def _update_job_counter(db, job_id: str, result) -> None:
     new_status = None
 
     if job.total > 0:
-        progress = (job.processed / job.total) * 100
-        progress_percent = int(progress)
-
-        if progress < 10:
-            current_stage = 'uploading'
-        elif progress < 40:
-            current_stage = 'validating'
-        elif progress < 80:
-            current_stage = 'processing'
-        elif progress < 100:
-            current_stage = 'cleaning'
-        else:
-            current_stage = 'completed'
+        progress_percent = job_metrics.progress_percent(job.processed, job.total)
+        current_stage = 'processing' if job.processed < job.total else 'completed'
 
         if job.processed > 0 and job.started_at:
             elapsed = (now - job.started_at).total_seconds()
             if elapsed > 0:
                 rate = job.processed / elapsed
                 if rate > 0:
-                    estimated_time_remaining = int((job.total - job.processed) / rate)
+                    estimated_time_remaining = max(0, int((job.total - job.processed) / rate))
 
         if job.processed >= job.total:
             completed_at = completed_at or now
@@ -399,6 +385,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
         if not job:
             return None
         job.status = JobStatus.processing
+        job.started_at = utc_now_naive()
         db.commit()
         return {
             "s3_key": job.s3_key,
@@ -421,7 +408,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
         if s3_key.startswith("local:"):
             path_part = s3_key.replace("local:", "")
             job_id_part, filename = path_part.split("/", 1)
-            filepath = f"/uploads_data/{job_id_part}/{filename}"
+            filepath = local_upload_path(job_id_part, filename)
             with open(filepath, "rb") as f:
                 raw = f.read()
             filename_for_parsing = filename
@@ -481,10 +468,21 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
             logger.warning("Executor not initialized, initializing now")
             executor = init_executor()
 
-        from concurrent.futures import as_completed
+        from concurrent.futures import wait, FIRST_COMPLETED
 
         job_force_fresh = job_info["force_fresh"]
-        futures = {executor.submit(verify_single_email_sync, email, job_id, force_fresh=job_force_fresh): email for email in emails}
+        remaining = iter(emails)
+        futures = {}
+
+        def refill():
+            while len(futures) < 2 * executor._max_workers:
+                email = next(remaining, None)
+                if email is None:
+                    break
+                future = executor.submit(copy_context().run, verify_single_email_sync, email, job_id, force_fresh=job_force_fresh)
+                futures[future] = email
+
+        refill()
 
         # ── Cooperative cancellation ─────────────────────────────────────
         # NOTE: this loop touches NO shared long-lived `db` session — every
@@ -497,30 +495,25 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
         # Scaled down for small jobs — see _cancel_check_interval_for().
         cancel_check_interval = _cancel_check_interval_for(len(emails))
 
-        for future in as_completed(futures):
-            email = futures[future]
-            try:
-                future.result()
-            except Exception as e:
-                logger.error("email_verification_failed", email=email, error=str(e), exc_info=True)
+        while futures:
+            done, _ = wait(futures, return_when=FIRST_COMPLETED)
+            for future in done:
+                email = futures.pop(future)
+                try:
+                    future.result()
+                except Exception as e:
+                    logger.error("email_verification_failed", email=email, error=str(e), exc_info=True)
+                completed_count += 1
+                if not cancelled and completed_count % cancel_check_interval == 0:
+                    cancelled = _is_cancel_requested(job_id)
+            if cancelled:
+                for pending in list(futures):
+                    if pending.cancel():
+                        futures.pop(pending)
+            else:
+                refill()
 
-            completed_count += 1
-
-            if not cancelled and completed_count % cancel_check_interval == 0:
-                if _is_cancel_requested(job_id):
-                    cancelled = True
-                    still_pending = sum(1 for f in futures if not f.done())
-                    for pending_future in futures:
-                        pending_future.cancel()
-                    logger.info(
-                        "bulk_job_cancellation_detected",
-                        job_id=job_id,
-                        processed_so_far=completed_count,
-                        total=len(emails),
-                        futures_cancelled=still_pending,
-                    )
-
-        # ── Step 3: finalize — cancelled ─────────────────────────────────
+        # Step 3: finalize — cancelled ─────────────────────────────────
         if cancelled or _is_cancel_requested(job_id):
             def _finalize_cancelled(db, job_id):
                 job = db.execute(select(Job).where(Job.job_id == job_id).with_for_update()).scalar_one_or_none()
@@ -575,8 +568,11 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
             job = db.execute(select(Job).where(Job.job_id == job_id).with_for_update()).scalar_one_or_none()
             if not job:
                 return None
+            if job.total <= 0 or job.processed != job.total:
+                raise RuntimeError(f"Only {job.processed} of {job.total} addresses were processed. Retry the upload.")
             job.status = JobStatus.completed
             job.completed_at = utc_now_naive()
+            job.estimated_time_remaining = None
             job.current_stage = 'completed'
             job.progress_percent = 100
             db.commit()
@@ -606,7 +602,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
                 smtp_checks_saved=job_snapshot["smtp_checks_saved"],
             )
 
-            cache_hit_rate = round((job_snapshot["reused_results"] / job_snapshot["total"] * 100), 1) if job_snapshot["total"] else 0.0
+            cache_hit_rate = job_metrics.cache_hit_rate(job_snapshot["reused_results"], job_snapshot["total"])
 
             def _notify_completed(db, job_snapshot, cache_hit_rate):
                 sync_create_notification(
@@ -648,6 +644,9 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
             if not job:
                 return None
             job.status = JobStatus.failed
+            job.completed_at = utc_now_naive()
+            job.current_stage = 'failed'
+            job.estimated_time_remaining = None
             job.error_message = str(exc)
             job.error_details = {"error": str(exc), "type": "FileReadError"}
             db.commit()
@@ -677,6 +676,9 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
             if not job:
                 return None
             job.status = JobStatus.failed
+            job.completed_at = utc_now_naive()
+            job.current_stage = 'failed'
+            job.estimated_time_remaining = None
             job.error_message = str(exc)
             job.error_details = {"error": str(exc), "type": type(exc).__name__}
             db.commit()

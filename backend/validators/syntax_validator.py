@@ -138,16 +138,10 @@ def validate_syntax(email: str) -> tuple[bool, str | None, str | None]:
         return False, None, None
 
     # Invalid special characters check (also catches quotes/backticks in local part)
-    if INVALID_CHARS.search(local):
-        logger.warning("syntax_invalid_special_chars", email=email, local=local)
+    # Let email-validator validate ASCII dot-atoms, including apostrophes.
+    if not local.isascii():
         return False, None, None
 
-    # Only allowed chars in local part
-    if not ALLOWED_LOCAL_CHARS.match(local):
-        logger.warning("syntax_invalid_chars", email=email)
-        return False, None, None
-
-    # Consecutive dots check
     if ".." in email:
         logger.warning("syntax_invalid_consecutive_dots", email=email)
         return False, None, None
@@ -194,7 +188,7 @@ def validate_syntax(email: str) -> tuple[bool, str | None, str | None]:
 
 def is_role_based(email: str) -> bool:
     try:
-        local = email.split("@")[0].lower()
+        local = email.partition("@")[0].partition("+")[0].lower()
         # Exact match
         if local in ROLE_BASED_PREFIXES:
             return True

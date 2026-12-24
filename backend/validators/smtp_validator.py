@@ -3,7 +3,7 @@ import socket
 import asyncio
 import random
 import string
-from typing import Tuple, List, Optional
+from typing import List, Optional
 from dataclasses import dataclass
 from enum import Enum
 from utils.config import settings
@@ -151,6 +151,11 @@ def _classify_outcome(
     catch_all = False
     probe_mismatch = False
 
+    # Temporary responses do not establish a mailbox verdict.
+    if target_code == 250 and any(400 <= code < 500 for code in (obvious_code, realistic_code) if code):
+        return SmtpResult(outcome=SmtpOutcome.UNKNOWN, smtp_code=target_code,
+                          raw_response=target_text, catch_all_outcome=False, probe_mismatch=False)
+
     # Case 1: CATCH_ALL — target accepted, BOTH probes accepted
     if target_code == 250 and obvious_code == 250 and realistic_code == 250:
         return SmtpResult(
@@ -162,7 +167,7 @@ def _classify_outcome(
         )
 
     # Case 2: VALID — target accepted, BOTH probes rejected (genuine mailbox)
-    if target_code == 250 and obvious_code != 250 and realistic_code != 250:
+    if target_code == 250 and all(code and 500 <= code < 600 for code in (obvious_code, realistic_code)):
         return SmtpResult(
             outcome=SmtpOutcome.VALID,
             smtp_code=250,
@@ -195,10 +200,10 @@ def _classify_outcome(
         )
 
     # Mailbox full / quota exceeded (452)
-    if target_code == 452:
+    if target_code == 452 or (target_code == 552 and "5.2.2" in (target_text or "")):
         return SmtpResult(
             outcome=SmtpOutcome.MAILBOX_FULL,
-            smtp_code=452,
+            smtp_code=target_code,
             raw_response=target_text,
             catch_all_outcome=False,
             probe_mismatch=False,
@@ -228,10 +233,10 @@ def _classify_outcome(
     if _is_permanent_error(target_code):
         # Heuristic: 550 with "blocked"/"blacklist" in text
         text_lower = (target_text or "").lower()
-        if target_code == 550 and ("blocked" in text_lower or "blacklist" in text_lower):
+        if any(token in text_lower for token in ("blocked", "blacklist", "5.7.", "policy", "access denied")):
             return SmtpResult(
                 outcome=SmtpOutcome.BLOCKED,
-                smtp_code=550,
+                smtp_code=target_code,
                 raw_response=target_text,
                 catch_all_outcome=False,
                 probe_mismatch=False,

@@ -1,372 +1,81 @@
-import { useEffect } from 'react';
-import { motion } from 'framer-motion';
-import {
-  Globe,
-  ExternalLink,
-  Sparkles,
-  Trash2,
-  Mail,
-  Ban,
-  MoreVertical,
-  RefreshCw,
-  AlertTriangle,
-  ShieldCheck,
-  ShieldAlert,
-  ShieldX,
-  TrendingUp,
-  TrendingDown,
-  Minus,
-} from 'lucide-react';
-import Button from '@/components/ui/Button';
-import SortHeader from './SortHeader';
-import { RISK_THRESHOLDS, riskBarColorClass } from '@/utils/scoreThresholds';
-import { formatDateIST } from '@/utils/dateUtils';
+import { useState } from 'react'
+import DomainPanel, { rate } from './DomainPanel'
+import { formatDateIST } from '@/utils/dateUtils'
+import { Link } from 'react-router-dom'
+import { ChevronRight, ArrowUpRight } from 'lucide-react'
+import SortHeader from './SortHeader'
 
-const VERDICT_CONFIG = {
-  Healthy: {
-    icon: ShieldCheck,
-    badge: 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400',
-  },
-  Watch: {
-    icon: ShieldAlert,
-    badge: 'bg-amber-100 text-amber-600 dark:bg-amber-900/20 dark:text-amber-400',
-  },
-  'High Risk': {
-    icon: ShieldX,
-    badge: 'bg-red-100 text-red-600 dark:bg-red-900/20 dark:text-red-400',
-  },
-  'Low Sample': {
-    icon: AlertTriangle,
-    badge: 'bg-slate-100 text-slate-500 dark:bg-slate-800/40 dark:text-slate-400',
-  },
-};
+const base = 'px-3 py-3 tabular-nums'
+const muted = 'text-[var(--foreground-muted)]'
+const colors = {
+  Healthy: 'text-emerald-700 dark:text-emerald-400',
+  Watch: 'text-amber-700 dark:text-amber-400',
+  'High Risk': 'text-red-600 dark:text-red-400',
+  'Low Sample': muted,
+}
+const labels = {Healthy:'Low',Watch:'Review','High Risk':'High','Low Sample':'Limited data'}
+export const columns = [['domain','Domain'],['total_emails','Emails'],['safe','Safe'],['risky','Risky'],['unsafe','Unsafe'],['risk_percent','Risk'],['mx_status','Mail servers'],['unsafe_rate','Unsafe %'],['risky_rate','Risky %'],['last_verified','Verified']]
+const mx = {Valid:'MX found','No MX':'No MX',Unknown:'Unknown'}
 
-const TREND_CONFIG = {
-  up: { icon: TrendingUp, color: 'text-red-500' },
-  down: { icon: TrendingDown, color: 'text-emerald-500' },
-  stable: { icon: Minus, color: 'text-[var(--foreground)]/40' },
-};
+function Row({ jobId, row, checked, toggle, open, visible }) {
+  const url = '/emails?domain=' + encodeURIComponent(row.domain) + '&domain_exact=1'+(jobId?'&job_id='+encodeURIComponent(jobId):'')
+  const classified = row.safe_count + row.risky_count + row.unsafe_count
+  const errors = row.total_emails - classified - row.processing_count
+  const flags = [['disposable','Disposable'],['role_based','Role accounts'],['catch_all','Catch-all']]
+  const reasons = flags.filter(([key])=>row[key+'_count'] > 0)
+  const details = [...reasons.map(([,label])=>label)]
+  if (row.processing_count) details.push(row.processing_count + ' pending')
+  if (row.stale) details.push(row.stale+' due')
+  if (errors) details.push(errors + ' errors')
+  return <tr className="domain-row border-t hover:bg-[var(--card-hover)]">
+      <td className="pl-4">{!jobId && <input type="checkbox" aria-label={'Select '+row.domain} checked={checked} onChange={toggle}/>}</td>
+      <td className={base}>
+        <button className="flex items-center gap-1.5 text-left font-semibold hover:text-[var(--primary)]" aria-haspopup="dialog" onClick={()=>open(row.domain)}>
+          <ChevronRight size={15} />
+          <span className="max-w-[min(15rem,50vw)] break-all">{row.domain}</span>
+        </button>
+        {details.length>0 && <div className={'pl-5 mt-1 text-xs '+muted}>{details.join(' / ')}</div>}
+      </td>
+      <td data-label="Emails" className={base+' text-right font-medium'}>{row.total_emails.toLocaleString()}</td>
+      {['safe','risky','unsafe'].map((key,i)=>{
+        if (!visible.includes(key)) return null
+        const count = row[key+'_count']
+        return <td data-label={key} key={key} className={base+' text-right'}>
+          {count ? <Link className={'font-semibold hover:underline '+[colors.Healthy,colors.Watch,colors['High Risk']][i]}
+            aria-label={'View '+count+' '+key+' emails at '+row.domain} to={url+'&status='+key}>{count.toLocaleString()}</Link> : <span className={muted}>0</span>}
+        </td>
+      })}
+      {visible.includes("risk_percent") && <td data-label="Risk" className={base}>
+        <div className={'font-medium '+colors[row.verdict]}>{labels[row.verdict]}{!row.low_sample && ' '+rate(row.risk_percent)}</div>
+        {row.low_sample && <div className={'text-xs '+muted}>{classified} classified</div>}
+        {!row.low_sample && <div className="mt-1 h-1 rounded-full bg-[var(--muted)]"><div className={'h-full rounded-full bg-current '+colors[row.verdict]} style={{width:row.risk_percent+'%'}}/></div>}
+      </td>}
+      {visible.includes('mx_status') && <td data-label="Mail servers" className={base+' '+(row.mx_status==='No MX' ? colors.Watch : muted)}>{mx[row.mx_status]}</td>}
+      {['unsafe_rate','risky_rate'].map(key=>visible.includes(key) && <td key={key} data-label={key.replace('_',' ')} className={base}>{rate(row[key])}</td>)}
+      {visible.includes('last_verified') && <td data-label="Verified" className={base}>{formatDateIST(row.last_verified)}</td>}
+      <td className={base}><Link to={url} className="inline-flex items-center gap-1 whitespace-nowrap text-[var(--primary)] font-medium hover:underline">View emails <ArrowUpRight size={15}/></Link></td>
+    </tr>
 
-const MX_STATUS_COLOR = {
-  Valid: 'text-emerald-600',
-  'No MX': 'text-red-600',
-  Unknown: 'text-[var(--foreground)]/40',
-};
+}
 
-export default function DomainTable({
-  filteredDomains,
-  selected,
-  setSelected,
-  toggleSelectAll,
-  toggleSelectOne,
-  openMenu,
-  setOpenMenu,
-  sortBy,
-  sortOrder,
-  onSort,
-  isSorting = false,
-  // FIX (audit #9): navigate is now passed down from DomainsPage (which owns
-  // useNavigate()) instead of this component reaching for
-  // window.location.href, which caused a full page reload / lost SPA state
-  // every time a row or "View Emails" was clicked.
-  navigate,
-}) {
-  // FIX (audit #29): Escape closes the open row-actions menu.
-  useEffect(() => {
-    if (!openMenu) return;
-    const handler = (e) => {
-      if (e.key === 'Escape') setOpenMenu(null);
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [openMenu, setOpenMenu]);
-
-  const goToDomainEmails = (domain) => {
-    navigate(`/emails?domain=${encodeURIComponent(domain)}&domain_exact=1`);
-  };
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 20 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.5, delay: 0.2 }}
-      className="card overflow-hidden !p-0"
-    >
-      {filteredDomains.length === 0 ? (
-        <div className="p-12 text-center">
-          <Globe className="h-16 w-16 text-[var(--foreground)]/20 mx-auto mb-4" />
-          <h3 className="text-lg font-medium text-[var(--foreground)] mb-2">No domains found</h3>
-          <p className="text-[var(--foreground)]/50">
-            Upload emails via Bulk Upload to populate domain analytics
-          </p>
-        </div>
-      ) : (
-        <>
-          <div className="overflow-x-auto relative">
-            {isSorting && (
-              <div className="absolute inset-0 z-10 bg-[var(--background)]/40 backdrop-blur-[1px] pointer-events-none flex items-start justify-center pt-10">
-                <div className="flex items-center gap-2 rounded-full bg-[var(--background)] border border-[var(--muted)] px-3 py-1.5 text-xs text-[var(--foreground)]/60 shadow-sm">
-                  <span className="h-3 w-3 border-2 border-[var(--accent)] border-t-transparent rounded-full animate-spin" />
-                  Sorting…
-                </div>
-              </div>
-            )}
-
-            <table className="w-full" role="grid">
-              <thead>
-                <tr className="border-b border-[var(--muted)] bg-[var(--muted)]/30">
-                  <th className="px-4 py-3 w-10">
-                    <input
-                      type="checkbox"
-                      checked={selected.length === filteredDomains.length && filteredDomains.length > 0}
-                      onChange={toggleSelectAll}
-                      aria-label="Select all domains"
-                    />
-                  </th>
-
-                  <SortHeader label="Domain" field="domain" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="min-w-[180px]" />
-                  <SortHeader label="Total Emails" field="total_emails" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-24" />
-                  <SortHeader label="Safe" field="safe" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-20" />
-                  <SortHeader label="Risky" field="risky" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-20" />
-                  <SortHeader label="Unsafe" field="unsafe" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-20" />
-                  <SortHeader label="Risk %" field="risk_percent" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-32" />
-                  <SortHeader label="7D Trend" field="trend" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-24" />
-                  <SortHeader label="MX Status" field="mx_status" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-24" />
-
-                  <th className="px-4 py-3 text-left text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider w-24">
-                    Flags
-                  </th>
-
-                  <SortHeader label="First Seen" field="first_seen" sortBy={sortBy} sortOrder={sortOrder} onSort={onSort} className="w-28" />
-
-                  <th className="px-4 py-3 text-right text-xs font-semibold text-[var(--foreground)]/50 uppercase tracking-wider w-40">
-                    Actions
-                  </th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--muted)]">
-                {filteredDomains.map((domain, rowIndex) => {
-                  const verdictConfig = VERDICT_CONFIG[domain.verdict] || VERDICT_CONFIG.Healthy;
-                  const trendConfig = TREND_CONFIG[domain.trend] || TREND_CONFIG.stable;
-                  const VerdictIcon = verdictConfig.icon;
-                  const TrendIcon = trendConfig.icon;
-                  const isRisky = domain.verdict === 'High Risk' || domain.verdict === 'Watch';
-                  const isLowSample = domain.low_sample;
-
-                  return (
-                    <motion.tr
-                      key={domain.domain}
-                      initial={{ opacity: 0, x: -20 }}
-                      animate={{ opacity: 1, x: 0 }}
-                      transition={{ duration: 0.3, delay: rowIndex * 0.02 }}
-                      className="hover:bg-[var(--muted)]/30 transition-colors cursor-pointer"
-                      onClick={() => goToDomainEmails(domain.domain)}
-                    >
-                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          type="checkbox"
-                          checked={selected.includes(domain.domain)}
-                          onChange={() => toggleSelectOne(domain.domain)}
-                          aria-label={`Select ${domain.domain}`}
-                        />
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-2 font-medium text-[var(--foreground)]">
-                          <Globe className="h-4 w-4 text-[var(--foreground)]/40 shrink-0" />
-                          {domain.domain}
-                          <ExternalLink
-                            className="h-3 w-3 text-[var(--foreground)]/30 hover:text-[var(--accent)]"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              // FIX (audit #15): explicit noopener,noreferrer
-                              // — without it, the opened page can access
-                              // window.opener and redirect this tab
-                              // (reverse tabnabbing).
-                              window.open(`https://${domain.domain}`, '_blank', 'noopener,noreferrer');
-                            }}
-                          />
-                        </div>
-                        <div className="flex items-center gap-1.5 mt-1">
-                          <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${verdictConfig.badge}`}>
-                            <VerdictIcon className="h-3 w-3" />
-                            {domain.verdict}
-                          </span>
-                          {domain.is_new && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 dark:bg-indigo-900/20 text-indigo-600 px-2 py-0.5 text-[10px] font-semibold">
-                              <Sparkles className="h-3 w-3" />
-                              New
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 font-mono tabular-nums text-[var(--foreground)]">
-                        {(domain.total_emails || 0).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="font-medium text-success tabular-nums">
-                          {(domain.safe_count || 0).toLocaleString()}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="font-medium text-warning tabular-nums">
-                          {(domain.risky_count || 0).toLocaleString()}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="font-medium text-error tabular-nums">
-                          {(domain.unsafe_count || 0).toLocaleString()}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        {isLowSample ? (
-                          <div>
-                            <span className="text-sm text-[var(--foreground)]/40">—</span>
-                            <p className="text-[10px] text-[var(--foreground)]/40">Low volume</p>
-                          </div>
-                        ) : (
-                          <div className="min-w-[90px]">
-                            <span className="text-sm font-semibold tabular-nums text-[var(--foreground)]">
-                              {(domain.risk_percent ?? 0).toFixed(1)}%
-                            </span>
-                            {/* FIX (audit #26): thresholds now come from the
-                                shared scoreThresholds.js constants instead of
-                                magic numbers 30/10 hardcoded here (and
-                                independently in 4 other places). */}
-                            <div className="h-1.5 rounded-full bg-[var(--muted)] overflow-hidden mt-1">
-                              <div
-                                className={`h-full rounded-full ${riskBarColorClass(domain.risk_percent ?? 0)}`}
-                                style={{ width: `${Math.min(domain.risk_percent ?? 0, 100)}%` }}
-                              />
-                            </div>
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        {domain.trend_delta_pct === null || domain.trend_delta_pct === undefined ? (
-                          <span className="text-sm text-[var(--foreground)]/40">—</span>
-                        ) : (
-                          <span className={`inline-flex items-center gap-1 text-sm font-medium tabular-nums ${trendConfig.color}`}>
-                            <TrendIcon className="h-3.5 w-3.5" />
-                            {domain.trend_delta_pct > 0 ? '+' : ''}
-                            {domain.trend_delta_pct}%
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className={`text-xs font-medium ${MX_STATUS_COLOR[domain.mx_status] || ''}`}>
-                          {domain.mx_status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-1">
-                          {domain.disposable_count > 0 && (
-                            <span title="Disposable" className="p-1 rounded bg-red-100 dark:bg-red-900/20">
-                              <Trash2 className="h-3.5 w-3.5 text-red-500" />
-                            </span>
-                          )}
-                          {domain.catch_all_count > 0 && (
-                            <span title="Catch All" className="p-1 rounded bg-indigo-100 dark:bg-indigo-900/20">
-                              <Mail className="h-3.5 w-3.5 text-indigo-500" />
-                            </span>
-                          )}
-                          {domain.role_based_count > 0 && (
-                            <span title="Role Based" className="p-1 rounded bg-amber-100 dark:bg-amber-900/20">
-                              <AlertTriangle className="h-3.5 w-3.5 text-amber-500" />
-                            </span>
-                          )}
-                          {!domain.disposable_count && !domain.catch_all_count && !domain.role_based_count && (
-                            <span className="text-xs text-[var(--foreground)]/40">—</span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-sm text-[var(--foreground)]/60">
-                        {formatDateIST(domain.first_seen)}
-                      </td>
-                      <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-1 relative">
-                          {isRisky ? (
-                            // FIX (audit #10): "Block Domain" had no
-                            // onClick at all — clicking silently did
-                            // nothing. Disabled with an explicit "Coming
-                            // soon" tooltip instead of a dead, misleading
-                            // affordance.
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled
-                              title="Coming soon"
-                              className="text-error border-error/40 opacity-60 cursor-not-allowed"
-                            >
-                              <Ban className="h-3.5 w-3.5" />
-                              Block Domain
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => goToDomainEmails(domain.domain)}
-                            >
-                              <Mail className="h-3.5 w-3.5" />
-                              View Emails
-                            </Button>
-                          )}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOpenMenu(openMenu === domain.domain ? null : domain.domain);
-                            }}
-                            className="p-1.5 rounded-lg text-[var(--foreground)]/50 hover:bg-[var(--muted)] hover:text-[var(--foreground)]"
-                            aria-label={`More actions for ${domain.domain}`}
-                          >
-                            <MoreVertical className="h-4 w-4" />
-                          </button>
-                          {openMenu === domain.domain && (
-                            <div className="absolute right-0 top-8 z-10 w-44 rounded-lg border border-[var(--muted)] bg-[var(--background)] shadow-lg py-1">
-                              <button
-                                onClick={() => goToDomainEmails(domain.domain)}
-                                className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[var(--foreground)]/80 hover:bg-[var(--muted)]/40"
-                              >
-                                <Mail className="h-3.5 w-3.5" />
-                                View Emails
-                              </button>
-                              {/* FIX (audit #10): "Reverify" had no
-                                  onClick — disabled + labeled instead of a
-                                  silent no-op. */}
-                              <button
-                                disabled
-                                title="Coming soon"
-                                className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[var(--foreground)]/40 cursor-not-allowed"
-                              >
-                                <RefreshCw className="h-3.5 w-3.5" />
-                                Reverify (coming soon)
-                              </button>
-                              <button
-                                onClick={() => window.open(`https://${domain.domain}`, '_blank', 'noopener,noreferrer')}
-                                className="flex w-full items-center gap-2 px-3 py-2 text-sm text-[var(--foreground)]/80 hover:bg-[var(--muted)]/40"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                                Website
-                              </button>
-                              <button
-                                disabled
-                                title="Coming soon"
-                                className="flex w-full items-center gap-2 px-3 py-2 text-sm text-error/40 cursor-not-allowed"
-                              >
-                                <Ban className="h-3.5 w-3.5" />
-                                Block Domain (coming soon)
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                    </motion.tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </>
-      )}
-    </motion.div>
-  );
+export default function DomainTable({ jobId, rows, selected, setSelected, sortBy, sortOrder, onSort, visible }) {
+  const [domain,open] = useState(null)
+  const current = rows.find(r=>r.domain===domain)
+  const all = rows.every(row=>selected.includes(row.domain))
+  return <div className="overflow-auto max-h-[70vh] max-[850px]:max-h-none">
+    {current && <DomainPanel jobId={jobId} row={current} close={()=>open(null)}/>}
+    <table className="domains-table w-full min-w-[780px] text-sm text-left">
+      <thead className="sticky top-0 z-10 bg-[var(--background)]">
+        <tr>
+          <th className="pl-4">{!jobId && <input type="checkbox" checked={all} aria-label="Select this page"
+            onChange={()=>setSelected(all ? [] : rows.map(r=>r.domain))}/>}</th>
+          {columns.filter(([key])=>visible.includes(key)).map(([field,label])=><SortHeader key={field} field={field} label={label} sortBy={sortBy} sortOrder={sortOrder}
+            align={['total_emails','safe','risky','unsafe'].includes(field) ? 'right':'left'} className={'!px-3 whitespace-nowrap '+(['total_emails','safe','risky','unsafe'].includes(field)?'text-right':'text-left')} onSort={onSort}/>)}
+          <th className="px-3 text-xs font-medium">Action</th>
+        </tr>
+      </thead>
+      <tbody>{rows.map(row=><Row jobId={jobId} key={row.domain} row={row} visible={visible} open={open} checked={selected.includes(row.domain)}
+        toggle={()=>setSelected(old=>old.includes(row.domain)?old.filter(d=>d!==row.domain):[...old,row.domain])}/>)}</tbody>
+    </table>
+  </div>
 }

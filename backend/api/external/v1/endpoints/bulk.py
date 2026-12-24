@@ -1,3 +1,5 @@
+import asyncio
+from pathlib import Path
 """
 External developer API — bulk email verification.
 Auth: X-API-Key header. Rate limit: api_key.bulk_limit_per_hour (default 5/hour).
@@ -7,21 +9,19 @@ Flow (async job pattern, same as the internal dashboard):
   2. GET  /jobs/{job_id}   -> poll status until status == "completed"
   3. GET  /jobs/{job_id}/export -> download CSV of results
 """
-import io
-import os
 import uuid
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks
-from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from models.database import get_db
+from utils import job_metrics
 from models.models import Job, Email, JobStatus, ApiKey
 from api.external.v1.dependencies import rate_limit_bulk, get_api_key
 from utils.email_utils import detect_email_column
-from utils.file_utils import read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
+from utils.file_utils import upload_directory, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 from utils.usage_logger import log_api_usage
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
@@ -31,7 +31,7 @@ router = APIRouter(tags=["External API - Bulk"])
 logger = get_logger(__name__)
 
 MAX_FILE_SIZE_MB = 50
-UPLOAD_BASE_DIR = "/uploads_data"
+
 
 
 def _read_file(content: bytes, filename: str) -> pd.DataFrame:
@@ -83,23 +83,23 @@ async def external_bulk_upload(
                 detail={"code": "unsupported_format", "message": f"Only {', '.join(SUPPORTED_EXTENSIONS)} files accepted"},
             )
 
-        content = await file.read()
+        content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
         if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
             raise HTTPException(
                 status_code=413,
                 detail={"code": "file_too_large", "message": f"File too large. Max {MAX_FILE_SIZE_MB} MB"},
             )
 
-        df = _read_file(content, safe_filename)
+        df = await asyncio.to_thread(_read_file, content, safe_filename)
         if df.empty:
             raise HTTPException(status_code=400, detail={"code": "empty_file", "message": "File is empty"})
 
         try:
-            email_col = detect_email_column(df)
+            email_col = await asyncio.to_thread(detect_email_column, df)
         except ValueError as e:
             raise HTTPException(status_code=400, detail={"code": "no_email_column", "message": str(e)})
 
-        unique_emails, duplicate_emails_removed = _count_unique_and_duplicates(df, email_col)
+        unique_emails, duplicate_emails_removed = await asyncio.to_thread(_count_unique_and_duplicates, df, email_col)
         total = len(unique_emails)
 
         if total == 0:
@@ -111,9 +111,9 @@ async def external_bulk_upload(
         s3_key = f"local:{job_id}/{safe_filename}"
 
         try:
-            os.makedirs(f"{UPLOAD_BASE_DIR}/{job_id}", exist_ok=True)
-            with open(f"{UPLOAD_BASE_DIR}/{job_id}/{safe_filename}", "wb") as f:
-                f.write(content)
+            folder = upload_directory() / job_id
+            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread((folder / safe_filename).write_bytes, content)
             s3_key = f"local:{job_id}/{safe_filename}"
             logger.info("external_bulk_save_success", job_id=job_id, path=s3_key)
         except OSError as e:
@@ -172,7 +172,7 @@ async def external_get_job_status(
     if not job:
         raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job not found"})
 
-    cache_hit_rate = round((job.reused_results / job.total * 100), 1) if job.total else 0.0
+    cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
 
     return {
         "success": True,
@@ -180,7 +180,7 @@ async def external_get_job_status(
             "job_id": job.job_id,
             "status": job.status.value,
             "current_stage": job.current_stage,
-            "progress_percent": job.progress_percent,
+            "progress_percent": job_metrics.progress_percent(job.processed, job.total),
             "total": job.total,
             "processed": job.processed,
             "verified": job.verified,
@@ -224,37 +224,33 @@ async def external_export_job_results(
             },
         )
 
-    emails_db = (await db.execute(select(Email).where(Email.job_id == job_id))).scalars().all()
+    from api.v1.endpoints.dashboard import _csv_export
 
-    out_df = pd.DataFrame([{
-        "email": e.email,
-        "domain": e.domain,
-        "status": e.status.value if e.status else "",
-        "score": e.score,
-        "disposable": e.disposable,
-        "role_based": e.role_based,
-        "catch_all": e.catch_all,
-        "mx_found": e.mx_found,
-        "smtp_valid": e.smtp_valid,
-        "verified_at": str(e.verified_at) if e.verified_at else "",
-        # New columns:
-        "syntax_valid": "Yes" if e.syntax_valid else "No",
-        "domain_exists": "Yes" if e.domain_exists else "No",
-        "spf_valid": "Yes" if e.spf_valid is True else ("No" if e.spf_valid is False else ""),
-        "dmarc_valid": "Yes" if e.dmarc_valid is True else ("No" if e.dmarc_valid is False else ""),
-        "smtp_outcome": e.smtp_outcome if e.smtp_outcome is not None else "",
-        "smtp_response_code": str(e.smtp_response_code) if e.smtp_response_code is not None else "",
-        "sub_status": e.sub_status if e.sub_status is not None else "",
-        "confidence": e.confidence if e.confidence is not None else "",
-        "reason_code": e.reason_code if e.reason_code is not None else "",
-    } for e in emails_db])
+    fields = ["email","domain","status","score","disposable","role_based","catch_all","mx_found","smtp_valid","verified_at","syntax_valid","domain_exists","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code"]
+    statement = select(*(getattr(Email, key) for key in fields)).where(Email.job_id == job_id)
 
-    output = io.StringIO()
-    out_df.to_csv(output, index=False)
-    output.seek(0)
+    def serialize(e):
+        return {
+            "email": e.email,
+            "domain": e.domain,
+            "status": e.status.value if e.status else "",
+            "score": e.score,
+            "disposable": e.disposable,
+            "role_based": e.role_based,
+            "catch_all": e.catch_all,
+            "mx_found": e.mx_found,
+            "smtp_valid": e.smtp_valid,
+            "verified_at": str(e.verified_at) if e.verified_at else "",
+            "syntax_valid": "Yes" if e.syntax_valid else "No",
+            "domain_exists": "Yes" if e.domain_exists else "No",
+            "spf_valid": "Yes" if e.spf_valid is True else ("No" if e.spf_valid is False else ""),
+            "dmarc_valid": "Yes" if e.dmarc_valid is True else ("No" if e.dmarc_valid is False else ""),
+            "smtp_outcome": e.smtp_outcome if e.smtp_outcome is not None else "",
+            "smtp_response_code": str(e.smtp_response_code) if e.smtp_response_code is not None else "",
+            "sub_status": e.sub_status if e.sub_status is not None else "",
+            "confidence": e.confidence if e.confidence is not None else "",
+            "reason_code": e.reason_code if e.reason_code is not None else "",
+        }
 
-    return StreamingResponse(
-        iter([output.getvalue()]),
-        media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename=verified_{sanitize_filename(job.file_name)}"},
-    )
+    return await _csv_export(db, statement, fields, serialize,
+                             f"verified_{sanitize_filename(job.file_name)}", scalar=False)

@@ -1,3 +1,4 @@
+from pydantic import field_validator, TypeAdapter
 from pydantic_settings import BaseSettings
 from typing import List
 import json
@@ -6,6 +7,7 @@ import json
 class Settings(BaseSettings):
     # Database
     DATABASE_URL: str
+    DB_CONNECT_TIMEOUT: int = 10
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
     DB_POOL_TIMEOUT: int = 30
@@ -19,13 +21,21 @@ class Settings(BaseSettings):
     S3_BUCKET_NAME: str = "email-verifier-uploads"
 
     # Application
-    SECRET_KEY: str = "change-me-in-production"
     DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
     CORS_ORIGINS: str = '["http://localhost:3000"]'
 
-    # Admin dashboard (API Keys management)
-    ADMIN_PASSWORD: str = "change-me-admin-password"
+
+    # Outgoing account mail is separate from SMTP verification probes.
+    RESET_APP_URL: str = ""
+    RESET_MAIL_FROM: str = ""
+    RESET_SES_REGION: str = ""
+    RESET_SES_ACCESS_KEY_ID: str = ""
+    RESET_SES_SECRET_ACCESS_KEY: str = ""
+    RESET_SMTP_HOST: str = ""
+    RESET_SMTP_PORT: int = 587
+    RESET_SMTP_USER: str = ""
+    RESET_SMTP_PASSWORD: str = ""
 
     # SMTP
     SMTP_TIMEOUT: int = 6
@@ -50,7 +60,7 @@ class Settings(BaseSettings):
 
     # Disposable email checker
     DISPOSABLE_CACHE_TTL: int = 86400  # 24 hours
-    DISPOSABLE_SOURCES: List[str] = [
+    DISPOSABLE_SOURCES: List[str] | str = [
         "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/master/disposable_email_blocklist.conf",
         "https://raw.githubusercontent.com/FGRibreau/mailchecker/master/list.txt",
     ]
@@ -68,6 +78,14 @@ class Settings(BaseSettings):
     # SMTP acceptance + catch-all behavior can change more often (mailbox
     # provisioning, greylisting, catch-all toggled) — shorter TTL.
     SMTP_TTL_DAYS: int = 30
+
+    @field_validator("DISPOSABLE_SOURCES", mode="before")
+    @classmethod
+    def parse_sources(cls, value):
+        if isinstance(value, str):
+            # Some .env writers percent-encode JSON delimiter quotes.
+            value = json.loads(value.replace("%22", '"'))
+        return TypeAdapter(List[str]).validate_python(value)
 
     class Config:
         env_file = ".env"

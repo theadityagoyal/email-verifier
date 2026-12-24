@@ -22,6 +22,8 @@ UNSAFE_STATUS_VALUES = frozenset(status.value for status in UNSAFE_STATUSES)
 
 def email_bucket_case(email_model=Email):
     return case(
+        (email_model.status == EmailStatus.processing, "processing"),
+        (email_model.status == EmailStatus.error, "error"),
         (email_model.disposable.is_(True), "unsafe"),
         (
             and_(
@@ -36,8 +38,6 @@ def email_bucket_case(email_model=Email):
         (email_model.status.in_(SAFE_STATUSES), "safe"),
         (email_model.status.in_(RISKY_STATUSES), "risky"),
         (email_model.status.in_(UNSAFE_STATUSES), "unsafe"),
-        (email_model.status == EmailStatus.processing, "processing"),
-        (email_model.status == EmailStatus.error, "error"),
         else_="unsafe",
     )
 
@@ -46,6 +46,10 @@ def classify_email_bucket(status, disposable=False, role_based=False, catch_all=
     status_value = getattr(status, "value", status)
     status_value = str(status_value or "").lower()
 
+    if status_value == EmailStatus.processing.value:
+        return "processing"
+    if status_value == EmailStatus.error.value:
+        return "error"
     if disposable is True:
         return "unsafe"
     if status_value in SAFE_STATUS_VALUES and (
@@ -58,8 +62,4 @@ def classify_email_bucket(status, disposable=False, role_based=False, catch_all=
         return "risky"
     if status_value in UNSAFE_STATUS_VALUES:
         return "unsafe"
-    if status_value == EmailStatus.processing.value:
-        return "processing"
-    if status_value == EmailStatus.error.value:
-        return "error"
     return "unsafe"

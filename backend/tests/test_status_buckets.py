@@ -19,6 +19,8 @@ def test_python_and_sql_bucket_rules_match():
         (EmailStatus.undeliverable, False, False, False, "unsafe"),
         (EmailStatus.processing, False, False, False, "processing"),
         (EmailStatus.error, False, False, False, "error"),
+        (EmailStatus.processing, True, False, False, "processing"),
+        (EmailStatus.error, True, True, True, "error"),
         ("unexpected_status", False, False, False, "unsafe"),
     ]
 

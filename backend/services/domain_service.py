@@ -45,6 +45,7 @@ row with status='processing', same as before.
 from __future__ import annotations
 
 import json
+from models.tenant import organization_id
 from datetime import datetime
 from typing import Optional
 
@@ -66,14 +67,14 @@ logger = get_logger(__name__)
 # ON DUPLICATE KEY UPDATE (NULL to clear any stale error from prior runs).
 _EMAIL_UPSERT_SQL = text("""
     INSERT INTO emails
-        (email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
+        (organization_id, email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
          disposable, role_based, catch_all, score, job_id, verified_at,
          dns_checked_at, smtp_checked_at, smtp_outcome, smtp_response_code,
          sub_status, confidence, reason_code,
          spf_valid, dmarc_valid, verification_error,
          created_at, updated_at)
     VALUES
-        (:email, :domain, :status, :syntax_valid, :domain_exists, :mx_found, :smtp_valid,
+        (:organization_id, :email, :domain, :status, :syntax_valid, :domain_exists, :mx_found, :smtp_valid,
          :disposable, :role_based, :catch_all, :score, :job_id, :verified_at,
          :dns_checked_at, :smtp_checked_at, :smtp_outcome, :smtp_response_code,
          :sub_status, :confidence, :reason_code,
@@ -108,6 +109,7 @@ _EMAIL_UPSERT_SQL = text("""
 
 def _email_params(result: EmailVerifyResponse, job_id: Optional[str], now: datetime) -> dict:
     return {
+        "organization_id": organization_id(),
         "email": result.email,
         "domain": result.domain,
         "status": result.status.value,
@@ -143,11 +145,11 @@ def _email_params(result: EmailVerifyResponse, job_id: Optional[str], now: datet
 # full zero-value placeholder row exactly as before.
 _EMAIL_MARK_PROCESSING_SQL = text("""
     INSERT INTO emails
-        (email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
+        (organization_id, email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
          disposable, role_based, catch_all, score, job_id, verified_at,
          dns_checked_at, smtp_checked_at, created_at, updated_at)
     VALUES
-        (:email, :domain, :status, 0, 0, 0, 0, 0, 0, 0, 0, :job_id, NULL, NULL, NULL, :now, :now)
+        (:organization_id, :email, :domain, :status, 0, 0, 0, 0, 0, 0, 0, 0, :job_id, NULL, NULL, NULL, :now, :now)
     ON DUPLICATE KEY UPDATE
         status = VALUES(status),
         job_id = VALUES(job_id),
@@ -168,13 +170,13 @@ _EMAIL_MARK_PROCESSING_SQL = text("""
 # Uses COALESCE on optional fields so existing non-NULL values aren't clobbered.
 _EMAIL_ERROR_TERMINAL_SQL = text("""
     INSERT INTO emails
-        (email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
+        (organization_id, email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
          disposable, role_based, catch_all, score, job_id, verified_at,
          dns_checked_at, smtp_checked_at, smtp_outcome, smtp_response_code,
          sub_status, confidence, reason_code, spf_valid, dmarc_valid,
          verification_error, created_at, updated_at)
     VALUES
-        (:email, :domain, :status, :syntax_valid, NULL, NULL, NULL,
+        (:organization_id, :email, :domain, :status, :syntax_valid, NULL, NULL, NULL,
          NULL, NULL, NULL, NULL, :job_id, NULL, NULL, NULL, NULL, NULL,
          NULL, NULL, NULL, NULL, :verification_error, :now, :now)
     ON DUPLICATE KEY UPDATE
@@ -194,8 +196,8 @@ _EMAIL_ERROR_TERMINAL_SQL = text("""
 # path, OR a reused/cached DNS decision) never clobbers a previously
 # known-good value.
 _DOMAIN_UPSERT_SQL = text("""
-    INSERT INTO domains (domain, mx_records, total_emails, created_at, updated_at)
-    VALUES (:domain, :mx_records, 1, :now, :now)
+    INSERT INTO domains (organization_id, domain, mx_records, total_emails, created_at, updated_at)
+    VALUES (:organization_id, :domain, :mx_records, 1, :now, :now)
     ON DUPLICATE KEY UPDATE
         mx_records = COALESCE(VALUES(mx_records), mx_records),
         total_emails = total_emails + 1,
@@ -210,6 +212,7 @@ def _email_params_processing(email: str, domain: str, job_id: Optional[str], now
     BUGFIX note)."""
     from models.models import EmailStatus
     return {
+        "organization_id": organization_id(),
         "email": email,
         "domain": domain,
         "status": EmailStatus.processing.value,
@@ -227,6 +230,7 @@ def _email_params_error_terminal(
     TTL-based reuse cache (all optional signal columns stay NULL)."""
     from models.models import EmailStatus
     return {
+        "organization_id": organization_id(),
         "email": email,
         "domain": domain,
         "status": EmailStatus.error.value,
@@ -239,6 +243,7 @@ def _email_params_error_terminal(
 
 def _domain_params(domain: str, mx_records: Optional[list[str]], now: datetime) -> dict:
     return {
+        "organization_id": organization_id(),
         "domain": domain,
         "mx_records": json.dumps(mx_records) if mx_records is not None else None,
         "now": now,
@@ -247,6 +252,12 @@ def _domain_params(domain: str, mx_records: Optional[list[str]], now: datetime) 
 
 # ── Async (FastAPI request handlers) ────────────────────────────────────────
 
+def _track_result(db, domain):
+    # SQL text upserts bypass the ORM flush / bulk-change events.
+    db.info["dashboard_changed"] = True
+    db.info.setdefault("changed_domains", set()).add(domain)
+
+
 async def async_upsert_email(
     db: AsyncSession, result: EmailVerifyResponse, job_id: Optional[str], now: datetime
 ) -> None:
@@ -254,6 +265,7 @@ async def async_upsert_email(
     Race-safe under concurrent requests for the same address (no
     check-then-insert window)."""
     await db.execute(_EMAIL_UPSERT_SQL, _email_params(result, job_id, now))
+    _track_result(db, result.domain)
 
 
 async def async_upsert_email_processing(
@@ -264,6 +276,7 @@ async def async_upsert_email_processing(
     immediately. Does NOT wipe any existing verification result — see
     module docstring BUGFIX note."""
     await db.execute(_EMAIL_MARK_PROCESSING_SQL, _email_params_processing(email, domain, job_id, now))
+    _track_result(db, domain)
 
 
 async def async_upsert_email_error_terminal(
@@ -278,6 +291,7 @@ async def async_upsert_email_error_terminal(
     await db.execute(_EMAIL_ERROR_TERMINAL_SQL, _email_params_error_terminal(
         email, domain, syntax_valid, job_id, verification_error, now
     ))
+    _track_result(db, domain)
 
 
 async def async_upsert_domain(
@@ -293,21 +307,6 @@ async def async_upsert_domain(
 
 
 # ── Sync (bulk / background thread pool processing) ─────────────────────────
-# NOTE: these sync helpers are still used for the "mark processing" pre-step
-# in tasks/bulk_processor.py (kept on the sync session for consistency with
-# the rest of that module's DB access). The FINAL result upsert for bulk
-# jobs now happens inside services/email_service.py (async, shared with the
-# single-verify / external API paths) — see verify_single_email_sync() in
-# bulk_processor.py, which no longer calls sync_upsert_email/sync_upsert_domain.
-
-def sync_upsert_email(
-    db: Session, result: EmailVerifyResponse, job_id: Optional[str], now: datetime
-) -> None:
-    """Atomically insert-or-update an Email row with the FINAL result (sync
-    session variant)."""
-    db.execute(_EMAIL_UPSERT_SQL, _email_params(result, job_id, now))
-
-
 def sync_upsert_email_processing(
     db: Session, email: str, domain: str, job_id: Optional[str], now: datetime
 ) -> None:
@@ -315,13 +314,4 @@ def sync_upsert_email_processing(
     (sync variant). Does NOT wipe any existing verification result — see
     module docstring BUGFIX note."""
     db.execute(_EMAIL_MARK_PROCESSING_SQL, _email_params_processing(email, domain, job_id, now))
-
-
-def sync_upsert_domain(
-    db: Session, domain: str, mx_records: Optional[list[str]], now: datetime
-) -> None:
-    """Atomically insert-or-update a Domain row's total_emails + mx_records (sync session variant)."""
-    try:
-        db.execute(_DOMAIN_UPSERT_SQL, _domain_params(domain, mx_records, now))
-    except Exception as exc:
-        logger.warning("domain_upsert_failed", domain=domain, error=str(exc))
+    _track_result(db, domain)
