@@ -70,6 +70,13 @@ test('domain and email reports render scoped counts, reasons and exact address l
       smtp_diagnostics:{provider:'Microsoft 365',replies:[{stage:'target',code:250},{stage:'control_a',code:550,enhanced:'5.7.1'}]}})
     assert.match(unknown,/Unknown/)
     assert.match(unknown,/Microsoft 365/)
+    for (const sub_status of ['smtp_inconclusive','smtp_recipient_limit']) {
+      const limited = report({status:'uncertain',score:null,sub_status,smtp_valid:null,
+        smtp_diagnostics:{provider:'Microsoft 365',replies:[{stage:'target',code:250},{stage:'control_a',code:452,enhanced:'4.5.3'}]}})
+      assert.match(limited,/Recipient limit reached/)
+      assert.match(limited,/accepted this recipient but temporarily limited/)
+      assert.doesNotMatch(limited,/Mailbox full|\/100/)
+    }
     assert.match(unknown,/catch-all check was inconclusive/)
     assert.doesNotMatch(unknown,/\/100|Unknown Error/)
     assert.match(report({score:0,status:'invalid',syntax_valid:false,sub_status:'syntax_invalid'}),/>0<\/strong>/)

@@ -35,6 +35,7 @@ class SmtpOutcome(str, Enum):
     CATCH_ALL = "catch_all"      # 250 on target RCPT AND 250 on random probe
     GREYLISTED = "greylisted"    # 450/451 on target RCPT
     MAILBOX_FULL = "mailbox_full"  # 452 (mailbox full / quota exceeded)
+    RECIPIENT_LIMIT = "recipient_limit"  # 452 4.5.3 on target or controls
     RATE_LIMITED = "rate_limited"  # 421 (service not available, too many connections)
     TEMP_FAILURE = "temp_failure"  # Other 4xx (transient server error)
     TIMEOUT = "timeout"          # Socket/connection timeout
@@ -162,6 +163,10 @@ def _recipient_missing(code: int | None, text: str, provider: str = "Other") -> 
     )
 
 
+def _recipient_limit(code: int | None, text: str) -> bool:
+    return code == 452 and bool(re.match(r"^4\.5\.3\b", text.strip()))
+
+
 def _classify_outcome(
     target_code: int,
     target_text: str,
@@ -185,6 +190,14 @@ def _classify_outcome(
     Returns:
         SmtpResult with outcome, code, raw_response, catch_all flag, probe_mismatch flag
     """
+    if _recipient_limit(target_code, target_text) or (
+        target_code == 250 and (
+            _recipient_limit(obvious_code, obvious_text) or
+            _recipient_limit(realistic_code, realistic_text)
+        )
+    ):
+        # Keep the original RCPT code. The limit may be on a later control.
+        return SmtpResult(SmtpOutcome.RECIPIENT_LIMIT, target_code, "", False, False)
     if target_code == 250:
         details = (f"{target_text} | obvious {obvious_code}: {obvious_text}"
                    f" | realistic {realistic_code}: {realistic_text}")
@@ -230,7 +243,9 @@ def _smtp_check(email: str, mx_host: str, timeout: int) -> SmtpResult:
         result = SmtpResult(SmtpOutcome.TIMEOUT, 0, "", False, False)
     except (OSError, smtplib.SMTPException):
         result = SmtpResult(SmtpOutcome.UNKNOWN, 0, "", False, False)
-    if result.outcome == SmtpOutcome.UNKNOWN and result.smtp_code == 250:
+    if result.outcome == SmtpOutcome.RECIPIENT_LIMIT:
+        trace["reason"] = "recipient_limit"
+    elif result.outcome == SmtpOutcome.UNKNOWN and result.smtp_code == 250:
         trace["reason"] = "inconclusive_controls"
     elif result.smtp_code == 251:
         trace["reason"] = "forwarding"
@@ -268,11 +283,25 @@ def _session(email, mx_host, timeout, provider, record) -> SmtpResult:
         if target[0] != 250:
             return _classify_outcome(*target, None, "", None, "", provider)
 
+        def control(stage: str, address: str) -> tuple[int, str]:
+            # Exchange may only allow one RCPT in an envelope. End the previous
+            # envelope without sending DATA, then start the next on this connection.
+            if provider == "Microsoft 365":
+                for label, command, args in (("reset", server.rset, ()),
+                                             ("mail", server.mail, (SENDER_EMAIL,))):
+                    code, msg = command(*args)
+                    text = msg.decode(errors="replace") if isinstance(msg, bytes) else str(msg)
+                    record(label, code, text)
+                    if code != 250:
+                        # Envelope failures are never evidence of a missing recipient.
+                        return 0, ""
+            return recipient(stage, address)
+
         def check_controls() -> SmtpResult:
-            obvious = recipient("control_a", _random_email(domain))
+            obvious = control("control_a", _random_email(domain))
             if obvious[0] != 250 and not _recipient_missing(*obvious, provider):
                 return _classify_outcome(*target, *obvious, None, "", provider)
-            realistic = recipient("control_b", _realistic_fake_email(domain))
+            realistic = control("control_b", _realistic_fake_email(domain))
             return _classify_outcome(*target, *obvious, *realistic, provider)
 
         first = check_controls()

@@ -71,7 +71,7 @@ REASON_FILTER_MAP = {
     "domain_not_found": ["DOMAIN_NOT_FOUND"],
     "invalid_syntax": ["SYNTAX_INVALID"],
     "mx_missing": ["NO_MX_RECORDS"],
-    "temp_failure": ["SMTP_TIMEOUT", "SMTP_BLOCKED", "SMTP_TEMP_FAILURE", "SMTP_RATE_LIMITED", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
+    "temp_failure": ["SMTP_TIMEOUT", "SMTP_BLOCKED", "SMTP_TEMP_FAILURE", "SMTP_RATE_LIMITED", "SMTP_RECIPIENT_LIMIT", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
     # FIX: determine_sub_status() can return "smtp_mailbox_full" (reason_code
     # SMTP_MAILBOX_FULL) for SmtpOutcome.MAILBOX_FULL, but no filter group
     # ever included it — those emails had no matching "Reason" filter option.

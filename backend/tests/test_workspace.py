@@ -112,3 +112,38 @@ async def test_isolated_workspaces(monkeypatch):
                 row = db.execute(select(Email.verdict, Email.score, Email.smtp_diagnostics)
                                  .where(Email.email == "it@example.org")).one()
                 assert row == (expected, None if expected == "unknown" else 100, trace)
+
+        # Same address checked twice should retain one pending retry. Simulate
+        # another limit and a successful recheck without real network calls.
+        from tasks import retry_scheduler as scheduler
+        from models.models import SmtpRetryQueue
+        monkeypatch.setattr(service.settings, "SMTP_RETRY_ENABLED", True)
+        monkeypatch.setattr(service.settings, "SMTP_RETRY_MAX_ATTEMPTS", 2)
+        monkeypatch.setattr(scheduler, "is_disposable", lambda _: False)
+        for name in ("async_get_spf_record", "async_get_dmarc_record"):
+            monkeypatch.setattr(scheduler, name, AsyncMock(return_value=None))
+        limited = SmtpResult(SmtpOutcome.RECIPIENT_LIMIT, 250, "", False, False, trace)
+        monkeypatch.setattr(service, "async_verify_smtp", AsyncMock(return_value=limited))
+        for _ in range(2):
+            result = await service.verify_email("it@example.org", force_fresh=True)
+            assert result.result == "unknown" and result.score is None
+            assert result.reason_code == "SMTP_RECIPIENT_LIMIT"
+        query = select(SmtpRetryQueue).where(SmtpRetryQueue.email == "it@example.org")
+        with SyncSessionLocal() as db:
+            pending = db.scalars(query).one()
+            assert pending.status == "pending" and pending.attempt == 1
+        monkeypatch.setattr(scheduler, "async_verify_smtp", AsyncMock(return_value=limited))
+        await scheduler._retry_one(pending)
+        with SyncSessionLocal() as db:
+            second = db.scalars(query).one()
+            assert second.status == "pending" and second.attempt == 2
+            assert second.next_retry_at > pending.next_retry_at
+        confirmed = SmtpResult(SmtpOutcome.VALID, 250, "", False, False, trace)
+        monkeypatch.setattr(scheduler, "async_verify_smtp", AsyncMock(return_value=confirmed))
+        await scheduler._retry_one(second)
+        with SyncSessionLocal() as db:
+            assert db.scalars(query).one().status == "completed"
+            assert db.scalar(select(Email.verdict).where(Email.email == "it@example.org")) == "safe"
+        await scheduler._persist_final_result("it@example.org", "example.org", limited, [mx], None)
+        with SyncSessionLocal() as db:
+            assert db.scalar(select(Email.verdict).where(Email.email == "it@example.org")) == "safe"

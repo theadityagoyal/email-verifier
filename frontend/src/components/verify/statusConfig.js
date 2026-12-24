@@ -1,6 +1,6 @@
 import { AtSign, Globe, Mail, Server, Hourglass, Users, Inbox, Shield, BadgeCheck } from 'lucide-react'
 import { getStatusBucket } from '@/utils/statusBucket'
-import { SUB_STATUS_LABELS } from '@/utils/verificationReason'
+import { SUB_STATUS_LABELS, recipientLimit } from '@/utils/verificationReason'
 
 export const CHECK_DEFS = [
   {key:'syntax',title:'Email format',icon:AtSign,field:'syntax_valid',yes:'Valid',no:'Invalid'},
@@ -16,7 +16,7 @@ export const CHECK_DEFS = [
 
 const uncertain = new Set([
   'greylisted_unconfirmed','dns_timeout_assumed','smtp_timeout','smtp_blocked',
-  'smtp_rate_limited','smtp_temp_failure','smtp_inconclusive','unknown_error','smtp_ambiguous_trusted',
+  'smtp_recipient_limit','smtp_rate_limited','smtp_temp_failure','smtp_inconclusive','unknown_error','smtp_ambiguous_trusted',
   'mailbox_accepted_unverified','mailbox_confirmed_high_risk_provider','catch_all_masked',
 ])
 const unknown = {status:'couldnt_verify', label:'Unconfirmed'}
@@ -53,6 +53,12 @@ export function guidance(row){
   if(row.domain_exists===false || row.mx_found===false) return 'Check the domain spelling or ask for another address.'
   if(row.sub_status==='smtp_rejected') return 'Ask the recipient for a corrected address before sending.'
   if(row.catch_all) return 'This domain accepts mail for any address. Confirm the exact mailbox with the recipient.'
+  if(recipientLimit(row)){
+    const accepted = row.smtp_diagnostics?.replies?.some(r=>r.stage==='target' && r.code===250)
+    return accepted
+      ? 'The server accepted this recipient but temporarily limited the catch-all check (452 4.5.3). Mailbox existence is still unconfirmed.'
+      : 'The server temporarily limited recipient checks (452 4.5.3). Try again later.'
+  }
   if(bucket==='unknown'){
     if(row.smtp_diagnostics?.replies?.some(r=>r.stage==='target' && r.code===250))
       return 'The server accepted this recipient, but the catch-all check was inconclusive. Try again later.'
@@ -62,7 +68,7 @@ export function guidance(row){
     return SUB_STATUS_LABELS[row.sub_status]?.summary || 'Mailbox verification was inconclusive. Try again later.'
   }
   if(row.role_based && bucket==='safe') return 'The server accepted this address. It may be a shared inbox.'
-  if(['smtp_timeout','smtp_blocked','greylisted_unconfirmed','smtp_rate_limited','smtp_temp_failure','smtp_mailbox_full'].includes(row.sub_status))
+  if(['smtp_timeout','smtp_blocked','greylisted_unconfirmed','smtp_recipient_limit','smtp_rate_limited','smtp_temp_failure','smtp_mailbox_full'].includes(row.sub_status))
     return 'Try a fresh check later. The mail server could not confirm delivery.'
   if(bucket==='unsafe') return 'Hold off sending until the recipient confirms the address.'
   if(bucket==='risky' || uncertain.has(row.sub_status) || row.sub_status==='smtp_skipped_trusted')
@@ -71,6 +77,7 @@ export function guidance(row){
 }
 
 export function reasonLabel(row){
+  if(recipientLimit(row)) return SUB_STATUS_LABELS.smtp_recipient_limit.label
   if(row.disposable) return 'Temporary email address'
   if(row.catch_all) return 'Catch-all domain'
   if(getStatusBucket(row)==='unknown' && row.sub_status==='unknown_error') return 'Verification inconclusive'

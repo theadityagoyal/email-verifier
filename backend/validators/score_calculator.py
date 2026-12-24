@@ -352,6 +352,7 @@ def determine_sub_status(
     return {
         "greylisted": "greylisted_unconfirmed",
         "rate_limited": "smtp_rate_limited",
+        "recipient_limit": "smtp_recipient_limit",
         "temp_failure": "smtp_temp_failure",
         "timeout": "smtp_timeout",
         "blocked": "smtp_blocked",

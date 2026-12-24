@@ -74,7 +74,7 @@ export function VerificationReport({row,saved,onReset}){
           <dl className="mt-2 space-y-1">
             {row.smtp_diagnostics.replies?.map(({stage,code,enhanced},i)=>
               <div key={i} className="flex justify-between gap-2">
-                <dt>{{connect:'Connection',helo:'Greeting',mail:'Sender',target:'Recipient',control_a:'Catch-all check A',control_b:'Catch-all check B'}[stage] || stage}</dt>
+                <dt>{{connect:'Connection',helo:'Greeting',reset:'Reset transaction',mail:'Sender',target:'Recipient',control_a:'Catch-all check A',control_b:'Catch-all check B'}[stage] || stage}</dt>
                 <dd className="font-mono">{code} {enhanced}</dd>
               </div>)}
           </dl>

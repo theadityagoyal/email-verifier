@@ -49,7 +49,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import AsyncSessionLocal
-from models.models import SmtpRetryQueue
+from models.models import SmtpRetryQueue, Email
 from validators.smtp_validator import async_verify_smtp, SmtpOutcome, SmtpResult
 from validators.dns_validator import async_get_spf_record, async_get_dmarc_record
 from validators.score_calculator import (
@@ -185,7 +185,7 @@ async def _update_queue_entry(
 
     await db.execute(
         update(SmtpRetryQueue)
-        .where(SmtpRetryQueue.id == queue_id)
+        .where(SmtpRetryQueue.id == queue_id, SmtpRetryQueue.status == "pending")
         .values(**values)
     )
     await db.commit()
@@ -337,7 +337,13 @@ async def _persist_final_result(
 
     # Persist via shared upsert (same path as verify_email)
     async with AsyncSessionLocal() as session:
-        await async_upsert_email(session, response, job_id, utc_now_naive())
+        # A newer foreground check may have resolved the address during backoff.
+        current = (await session.execute(
+            select(Email.smtp_outcome, Email.job_id).where(Email.email == email).with_for_update()
+        )).first()
+        if not current or current.smtp_outcome not in ("greylisted", "recipient_limit"):
+            return
+        await async_upsert_email(session, response, current.job_id, utc_now_naive())
         if domain:
             await async_upsert_domain(session, domain, mx_records, utc_now_naive())
         await session.commit()
@@ -377,7 +383,7 @@ async def _retry_one(queue_entry) -> None:
                      outcome=smtp_result.outcome.value, code=smtp_result.smtp_code)
 
         # Determine next action based on outcome
-        if smtp_result.outcome == SmtpOutcome.GREYLISTED:
+        if smtp_result.outcome in (SmtpOutcome.GREYLISTED, SmtpOutcome.RECIPIENT_LIMIT):
             if attempt < max_attempts:
                 # Schedule another retry with exponential backoff
                 initial_delay = settings.SMTP_RETRY_INITIAL_DELAY

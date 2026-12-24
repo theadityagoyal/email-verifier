@@ -16,6 +16,7 @@ def run_session(monkeypatch, replies, sender=OK, mx="mx.example.test"):
     client.__enter__.return_value = client
     client.connect.return_value = (220, b"ready")
     client.helo.return_value = OK
+    client.rset.return_value = OK
     client.mail.return_value = sender
     client.rcpt.side_effect = replies
     monkeypatch.setattr(smtp.smtplib, "SMTP", lambda **kwargs: client)
@@ -92,7 +93,7 @@ def test_exchange_directory_controls(monkeypatch):
     result, _ = run_session(monkeypatch, [OK, DBEB, DBEB], mx=MS_MX)
     assert result.outcome == smtp.SmtpOutcome.VALID
     assert result.diagnostics["provider"] == "Microsoft 365"
-    assert [r["enhanced"] for r in result.diagnostics["replies"][-2:]] == ["5.4.1"] * 2
+    assert [r["enhanced"] for r in result.diagnostics["replies"] if r["stage"].startswith("control_")] == ["5.4.1"] * 2
     assert "timestamp" not in str(result)
     assert "person@" not in str(result)
 
@@ -103,7 +104,7 @@ def test_exchange_directory_controls(monkeypatch):
     (MS_MX, [OK, (550, b"5.4.1 Access denied")], "unknown"),
     ("mx.other.test", [OK, DBEB], "unknown"),
     ("mx.other.test", [DBEB], "blocked"),
-    (MS_MX, [(452, b"4.5.3 Too many recipients")], "temp_failure"),
+    (MS_MX, [(452, b"4.5.3 Too many recipients")], "recipient_limit"),
     (MS_MX, [(252, b"cannot verify")], "unknown"),
 ])
 def test_provider_boundaries(monkeypatch, host, replies, outcome):
@@ -122,3 +123,47 @@ def test_mailbox_independent_of_username(name):
     assert score == 100
     assert determine_status(*facts, score).value == "deliverable"
     assert determine_sub_status(*facts, score, smtp_outcome="valid", role_based=role) == "mailbox_confirmed"
+
+
+LIMIT = (452, b"4.5.3 Too many recipients")
+
+
+def test_exchange_one_recipient_per_envelope(monkeypatch):
+    result, _ = run_session(monkeypatch, [OK, DBEB, DBEB], mx=MS_MX)
+    assert [r["stage"] for r in result.diagnostics["replies"]] == [
+        "connect", "helo", "mail", "target", "reset", "mail", "control_a",
+        "reset", "mail", "control_b",
+    ]
+    assert result.outcome == smtp.SmtpOutcome.VALID
+
+
+@pytest.mark.parametrize("replies", [[OK, LIMIT], [OK, DBEB, LIMIT], [LIMIT]])
+def test_recipient_limit_stops_checks(monkeypatch, replies):
+    from validators.score_calculator import determine_sub_status, determine_status
+    result, _ = run_session(monkeypatch, replies, mx=MS_MX)
+    assert result.smtp_code == replies[0][0]
+    assert result.outcome == smtp.SmtpOutcome.RECIPIENT_LIMIT
+    assert result.diagnostics["reason"] == "recipient_limit"
+    assert result.diagnostics["replies"][-1]["enhanced"] == "4.5.3"
+    facts = (True, True, True, None, False, None)
+    score, _ = calculate_score(*facts, smtp_outcome=result.outcome.value)
+    assert score is None
+    assert determine_status(*facts, score).value == "uncertain"
+    assert determine_sub_status(*facts, score, smtp_outcome=result.outcome.value) == "smtp_recipient_limit"
+
+
+@pytest.mark.parametrize("failed", ["reset", "mail"])
+def test_control_envelope_failure_is_not_missing(monkeypatch, failed):
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.connect.return_value = (220, b"ready")
+    client.helo.return_value = OK
+    client.mail.side_effect = [OK, MISSING]
+    client.rset.return_value = MISSING if failed == "reset" else OK
+    client.rcpt.return_value = OK
+    monkeypatch.setattr(smtp.smtplib, "SMTP", lambda **kwargs: client)
+    result = smtp.verify_smtp("person@example.test", [MS_MX])
+    assert result.outcome == smtp.SmtpOutcome.UNKNOWN
+    assert result.diagnostics["replies"][-1]["stage"] == failed
+    client.rcpt.assert_called_once_with("person@example.test")
+    client.data.assert_not_called()

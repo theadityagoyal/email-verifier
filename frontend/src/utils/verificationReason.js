@@ -17,6 +17,7 @@ export const SUB_STATUS_LABELS = Object.freeze({
   smtp_rejected: { label: 'SMTP Rejected', color: 'error', summary: 'Mail server rejected the address (mailbox not found).' },
   smtp_mailbox_full: { label: 'Mailbox Full', color: 'warning', summary: "The recipient's mailbox is full or over quota — mail may bounce until they clear space." },
   smtp_blocked: { label: 'Check blocked', color: 'warning', summary: 'The server blocked the check. Mailbox availability is unknown.' },
+  smtp_recipient_limit: { label: 'Recipient limit reached', color: 'warning', summary: 'The mail server temporarily limited recipient checks. Mailbox verification is incomplete.' },
   smtp_rate_limited: { label: 'Rate Limited', color: 'warning', summary: 'Too many connection attempts — server temporarily unavailable.' },
   smtp_temp_failure: { label: 'Temporary Failure', color: 'warning', summary: 'Server returned a temporary error — may succeed if retried.' },
   smtp_inconclusive: { label: 'Verification inconclusive', color: 'warning', summary: 'The server did not provide enough evidence to confirm or reject the mailbox.' },
@@ -50,6 +51,13 @@ const FALLBACK_CHAIN = [
  *   (must have syntax_valid, domain_exists, mx_found, smtp_valid,
  *   disposable, role_based, catch_all; sub_status is optional).
  */
+export function recipientLimit(row) {
+  return row.sub_status === 'smtp_recipient_limit' ||
+    (row.status === 'uncertain' && row.smtp_diagnostics?.replies?.some(
+      r => r.code === 452 && r.enhanced === '4.5.3' && ['target','control_a','control_b'].includes(r.stage)
+    ))
+}
+
 export function getVerificationReason(email) {
   if (!email) {
     return { shortReason: 'Unknown', fullReason: 'No verification data available.', priority: 99 };
@@ -60,8 +68,9 @@ export function getVerificationReason(email) {
 
   // Preferred path: backend already computed sub_status — use it directly,
   // it's the single most authoritative signal (same one Verify page uses).
-  if (email.sub_status && SUB_STATUS_LABELS[email.sub_status]) {
-    const info = SUB_STATUS_LABELS[email.sub_status];
+  const reason = recipientLimit(email) ? 'smtp_recipient_limit' : email.sub_status
+  if (reason && SUB_STATUS_LABELS[reason]) {
+    const info = SUB_STATUS_LABELS[reason];
     return {
       shortReason: info.label,
       fullReason: info.summary ? `${info.label}: ${info.summary}` : info.label,
