@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import sessionmaker
 
 from utils.config import settings
+from models.tenant import WorkspaceSession
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ sync_engine = create_engine(
 AsyncSessionLocal = async_sessionmaker(
     bind=async_engine,
     class_=AsyncSession,
+    sync_session_class=WorkspaceSession,
     expire_on_commit=False,
     autoflush=False,
     autocommit=False,
@@ -85,6 +87,7 @@ AsyncSessionLocal = async_sessionmaker(
 # bulk jobs.
 SyncSessionLocal = sessionmaker(
     bind=sync_engine,
+    class_=WorkspaceSession,
     autoflush=False,
     autocommit=False,
     expire_on_commit=False,
@@ -98,7 +101,7 @@ api_engine = create_async_engine(
     pool_size=settings.DB_POOL_SIZE, max_overflow=settings.DB_MAX_OVERFLOW,
     pool_timeout=settings.DB_POOL_TIMEOUT, pool_recycle=settings.DB_POOL_RECYCLE,
 )
-ApiSession = async_sessionmaker(api_engine, expire_on_commit=False, autoflush=False)
+ApiSession = async_sessionmaker(api_engine, sync_session_class=WorkspaceSession, expire_on_commit=False, autoflush=False)
 
 
 _api_loop = None
@@ -154,7 +157,7 @@ async def check_database_connection() -> bool:
         bool: True if connection successful, False otherwise
     """
     try:
-        async with verification_session() as session:
+        async with api_engine.connect() as session:
             await session.execute(text("SELECT 1"))
         logger.info("Database connection successful")
         return True

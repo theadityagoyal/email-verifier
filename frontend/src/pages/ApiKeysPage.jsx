@@ -5,7 +5,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
   KeyRound, Plus, Copy, Check, ShieldCheck, ShieldOff, X, AlertTriangle,
-  BarChart3, Loader2, LogOut,
+  BarChart3, Loader2,
 } from 'lucide-react';
 import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -257,9 +257,8 @@ export default function ApiKeysPage() {
   const [selectedPrefix, setSelectedPrefix] = useState(null);
 
   const handleAuthError = () => {
-    localStorage.removeItem('adminToken');
     toast.error('Admin session expired. Please log in again.');
-    navigate('/admin/login');
+    navigate('/login');
   };
 
   const { data: keys, isLoading, error, refetch } = useQuery({
@@ -296,12 +295,6 @@ export default function ApiKeysPage() {
     },
   });
 
-  const handleLogout = () => {
-    localStorage.removeItem('adminToken');
-    toast.success('Logged out');
-    navigate('/admin/login');
-  };
-
   return (
     <div className="space-y-6">
       <motion.div
@@ -321,10 +314,7 @@ export default function ApiKeysPage() {
             <Plus className="h-4 w-4" />
             Create Key
           </Button>
-          <Button variant="ghost" onClick={handleLogout}>
-            <LogOut className="h-4 w-4" />
-            Logout
-          </Button>
+
         </div>
       </motion.div>
 

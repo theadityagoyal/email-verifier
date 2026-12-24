@@ -21,13 +21,21 @@ class Settings(BaseSettings):
     S3_BUCKET_NAME: str = "email-verifier-uploads"
 
     # Application
-    SECRET_KEY: str = "change-me-in-production"
     DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
     CORS_ORIGINS: str = '["http://localhost:3000"]'
 
-    # Admin dashboard (API Keys management)
-    ADMIN_PASSWORD: str = "change-me-admin-password"
+
+    # Outgoing account mail is separate from SMTP verification probes.
+    RESET_APP_URL: str = ""
+    RESET_MAIL_FROM: str = ""
+    RESET_SES_REGION: str = ""
+    RESET_SES_ACCESS_KEY_ID: str = ""
+    RESET_SES_SECRET_ACCESS_KEY: str = ""
+    RESET_SMTP_HOST: str = ""
+    RESET_SMTP_PORT: int = 587
+    RESET_SMTP_USER: str = ""
+    RESET_SMTP_PASSWORD: str = ""
 
     # SMTP
     SMTP_TIMEOUT: int = 6

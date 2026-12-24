@@ -1,4 +1,5 @@
 import asyncio
+from models.tenant import organization_ids, organization_scope
 from models.database import api_engine, bind_api_loop
 from sqlalchemy import text
 from contextlib import asynccontextmanager
@@ -7,6 +8,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import time
 
+from fastapi import Depends
+from api.v1.endpoints import auth
 from api.v1.router import api_router
 from api.external.v1.router import api_external_router
 from utils.config import settings
@@ -91,16 +94,12 @@ async def lifespan(app: FastAPI):
     # FIX: clean up any jobs left mid-flight by a previous crash/restart —
     # closes the "stuck at Processing forever" bug at its root.
     if db_connected:
-        await _reconcile_orphaned_jobs()
+        for org in await asyncio.to_thread(organization_ids):
+            with organization_scope(org):
+                await _reconcile_orphaned_jobs()
 
     # Check for weak default configurations
     warnings = []
-
-    if settings.SECRET_KEY == "change-me-in-production":
-        warnings.append("SECRET_KEY is still set to the default value. This is a security risk!")
-
-    if settings.ADMIN_PASSWORD == "change-me-admin-password":
-        warnings.append("ADMIN_PASSWORD is still set to the default value. This is a security risk!")
 
     if settings.DEBUG:
         warnings.append("DEBUG mode is enabled. This should be disabled in production!")
@@ -123,27 +122,7 @@ async def lifespan(app: FastAPI):
     # handles the common case, this catches whatever slips through.
     start_job_watchdog()
 
-    async def warm_domains():
-        from api.v1.endpoints.dashboard import _report_rows
-        from services.domain_report import snapshot
-        try:
-            await snapshot(_report_rows)
-        except Exception:
-            logger.warning("domain_warmup_failed", exc_info=True)
-
-    async def warm_overview():
-        from api.v1.endpoints.dashboard import dashboard_overview, _activity
-        try:
-            async with ApiSession() as db:
-                await dashboard_overview(db=db)
-                await _activity(days=7, db=db)
-        except Exception:
-            logger.warning("dashboard_warmup_failed", exc_info=True)
-
-    warmup = asyncio.gather(warm_overview(), warm_domains())
     yield
-    warmup.cancel()
-    await asyncio.gather(warmup, return_exceptions=True)
     bind_api_loop(None)
     await api_engine.dispose()
     logger.info("application_shutdown")
@@ -165,6 +144,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
+    expose_headers=["WWW-Authenticate"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -173,7 +153,10 @@ app.add_middleware(
 @app.middleware("http")
 async def add_process_time_header(request: Request, call_next):
     start = time.time()
-    response = await call_next(request)
+    with organization_scope(None):
+        response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "private, no-store"
     duration = round((time.time() - start) * 1000, 2)
     response.headers["X-Process-Time-Ms"] = str(duration)
     logger.info("request", method=request.method, path=request.url.path, ms=duration)
@@ -189,7 +172,8 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
-app.include_router(api_router)
+app.include_router(auth.router)
+app.include_router(api_router, dependencies=[Depends(auth.require_session)])
 app.include_router(api_external_router)
 
 

@@ -22,7 +22,7 @@ from utils.timezone import utc_now_naive
 from services.job_activity import running_checks
 from services.dashboard_cache import cached_read
 from utils.email_utils import detect_email_column
-from utils.file_utils import UPLOAD_BASE_DIR, local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
+from utils.file_utils import upload_directory, local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 
 
 # Constants
@@ -145,7 +145,7 @@ async def bulk_upload(
 
         # Upload to local storage (S3 optional)
         try:
-            folder = Path(UPLOAD_BASE_DIR) / job_id
+            folder = upload_directory() / job_id
             await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
             await asyncio.to_thread((folder / safe_filename).write_bytes, content)
             s3_key = f"local:{job_id}/{safe_filename}"

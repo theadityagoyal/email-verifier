@@ -40,9 +40,8 @@ export default function HelpMenu() {
       label: 'API Documentation',
       description: 'REST API reference and examples',
       icon: FileCode,
-      href: '#', // Placeholder - no real API docs yet
-      disabled: true,
-      badge: 'Available Soon',
+      href: '/api-guide.html',
+      external: true,
     },
     {
       label: 'Keyboard Shortcuts',

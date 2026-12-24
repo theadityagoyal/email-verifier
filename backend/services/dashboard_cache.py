@@ -9,6 +9,7 @@ from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from models.tenant import current_org
 from models.models import Domain, Email, Job
 
 
@@ -53,7 +54,7 @@ def cached_read(seconds=30):
             # FastAPI passes named parameters. Direct calls may supply positional sessions.
             if args or "db" not in kwargs:
                 return await fn(*args, **kwargs)
-            key = (fn, tuple(sorted((k, v) for k, v in kwargs.items() if k != "db")))
+            key = (current_org.get(), fn, tuple(sorted((k, v) for k, v in kwargs.items() if k != "db")))
             lock = _locks.setdefault(key, asyncio.Lock())
             async with lock:
                 revision = _revision

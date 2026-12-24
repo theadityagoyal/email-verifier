@@ -1,12 +1,12 @@
 import React, { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Toaster } from 'react-hot-toast'
+import toast, { Toaster, useToasterStore } from 'react-hot-toast'
 import App from './App'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 
-import { ensureConfigLoaded } from '@/utils/statusBucket'
+import Workspace from './Workspace'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -18,16 +18,26 @@ const queryClient = new QueryClient({
   },
 })
 
-// Begin loading mapping while the shell mounts.
+function NotificationToasts() {
+  const { toasts } = useToasterStore()
+  React.useEffect(() => {
+    const visible = toasts.filter(t => t.visible && t.id.startsWith('notification-toast-'))
+    if (!visible.length) return
+    const dismiss = () => visible.forEach(t => toast.dismiss(t.id))
+    document.addEventListener('click', dismiss, true)
+    return () => document.removeEventListener('click', dismiss, true)
+  }, [toasts])
+  return <Toaster position="bottom-right" />
+}
+
 function bootstrap() {
-  ensureConfigLoaded()
   createRoot(document.getElementById('root')).render(
     <React.StrictMode>
       <BrowserRouter>
         <QueryClientProvider client={queryClient}>
           <ErrorBoundary>
-            <App />
-            <Toaster position="bottom-right" />
+            <Workspace><App /></Workspace>
+            <NotificationToasts />
             {/* React Query Devtools - only in development */}
             {process.env.NODE_ENV === 'development' && (
               <Suspense fallback={null}>

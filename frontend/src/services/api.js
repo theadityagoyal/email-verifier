@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { sessionHeaders, checkSession, workspaceFetch } from './session'
 
 const isDevelopment = () => {
   return import.meta.env.MODE === 'development'
@@ -13,11 +14,10 @@ const apiEnhanced = axios.create({
 // Request interceptor
 apiEnhanced.interceptors.request.use(
   (config) => {
+    Object.assign(config.headers, sessionHeaders())
     if (isDevelopment()) {
       console.debug(`[API Request] ${config.method.toUpperCase()} ${config.url}`, {
         params: config.params,
-        data: config.data,
-        headers: config.headers,
       })
     }
     return config
@@ -33,7 +33,6 @@ apiEnhanced.interceptors.response.use(
     if (isDevelopment()) {
       console.debug(`[API Response] ${response.config.method.toUpperCase()} ${response.config.url}`, {
         status: response.status,
-        data: response.data,
       })
     }
     return response
@@ -48,6 +47,7 @@ apiEnhanced.interceptors.response.use(
     }
 
     if (error.response) {
+      checkSession(error.response)
       const message =
         error.response.data?.detail ||
         error.response.data?.message ||
@@ -178,7 +178,7 @@ export const exportJobResults = (jobId, filter = 'all') =>
   `${apiEnhanced.defaults.baseURL}/jobs/${jobId}/export${filter && filter !== 'all' ? `?filter=${filter}` : ''}`
 
 export async function downloadJobResults(jobId, filter, filename) {
-  const response = await fetch(exportJobResults(jobId, filter), {cache:'no-store'})
+  const response = await workspaceFetch(exportJobResults(jobId, filter), {cache:'no-store'})
   if (!response.ok) {
     const error = new Error('Download failed. Please retry.')
     error.status = response.status
@@ -254,7 +254,7 @@ async function saveExport(url, filename) {
       if (error.name !== 'SecurityError') throw error
     }
   }
-  const response = await fetch(url)
+  const response = await workspaceFetch(url)
   if (!response.ok) throw new Error(`Export failed (HTTP ${response.status})`)
   if (handle && response.body) {
     await response.body.pipeTo(await handle.createWritable())
@@ -301,36 +301,25 @@ export const downloadDomainsExport = (params) =>
 
 // ── Admin — auth ──────────────────────────────────────────────────────────
 
-const getAdminHeaders = () => {
-  const token = localStorage.getItem('adminToken')
-  return token ? { 'X-Admin-Token': token } : {}
-}
-
-export const adminLogin = (password) =>
-  apiEnhanced.post('/admin/login', { password }).then((r) => r.data)
-
-// ── Admin — API key management ──────────────────────────────────────────
-
 export const listApiKeys = () =>
-  apiEnhanced.get('/admin/api-keys', { headers: getAdminHeaders() }).then((r) => r.data)
+  apiEnhanced.get('/admin/api-keys').then((r) => r.data)
 
 export const createApiKey = (payload) =>
-  apiEnhanced.post('/admin/api-keys', payload, { headers: getAdminHeaders() }).then((r) => r.data)
+  apiEnhanced.post('/admin/api-keys', payload).then((r) => r.data)
 
 export const activateApiKey = (prefix) =>
-  apiEnhanced.post(`/admin/api-keys/${prefix}/activate`, {}, { headers: getAdminHeaders() }).then((r) => r.data)
+  apiEnhanced.post(`/admin/api-keys/${prefix}/activate`, {}).then((r) => r.data)
 
 export const revokeApiKey = (prefix) =>
-  apiEnhanced.post(`/admin/api-keys/${prefix}/revoke`, {}, { headers: getAdminHeaders() }).then((r) => r.data)
+  apiEnhanced.post(`/admin/api-keys/${prefix}/revoke`, {}).then((r) => r.data)
 
 export const getApiKeyUsage = (prefix, days = 30) =>
   apiEnhanced.get(`/admin/api-keys/${prefix}/usage`, {
     params: { days },
-    headers: getAdminHeaders(),
   }).then((r) => r.data)
 
 // ── Notifications ────────────────────────────────────────────────────────
-// Global (single-tenant) in-app notifications powering the header bell.
+// Organization in-app notifications powering the header bell.
 export const listNotifications = (params) =>
   apiEnhanced.get('/notifications', { params }).then((r) => r.data)
 

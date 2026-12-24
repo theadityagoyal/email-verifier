@@ -9,6 +9,8 @@ from sqlalchemy import select, update
 
 from models.database import ApiSession
 from models.models import ApiKey
+from models.database import api_engine
+from models.tenant import current_org
 from utils.api_key import hash_api_key
 from utils.rate_limiter import verify_rate_limiter, bulk_rate_limiter
 from utils.usage_logger import log_api_usage
@@ -26,8 +28,14 @@ def _endpoint_from_path(request: Request) -> str:
 
 async def _get_api_key_from_db(x_api_key: str) -> ApiKey | None:
     """Fetch API key by hash using a short-lived session."""
+    key_hash = hash_api_key(x_api_key)
+    # Only a matching key hash may resolve an organization on public API calls.
+    async with api_engine.connect() as connection:
+        owner = await connection.scalar(select(ApiKey.organization_id).where(ApiKey.key_hash == key_hash))
+    if owner is None:
+        return None
+    current_org.set(owner)
     async with ApiSession() as session:
-        key_hash = hash_api_key(x_api_key)
         result = await session.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
         return result.scalar_one_or_none()
 

@@ -45,6 +45,7 @@ row with status='processing', same as before.
 from __future__ import annotations
 
 import json
+from models.tenant import organization_id
 from datetime import datetime
 from typing import Optional
 
@@ -66,14 +67,14 @@ logger = get_logger(__name__)
 # ON DUPLICATE KEY UPDATE (NULL to clear any stale error from prior runs).
 _EMAIL_UPSERT_SQL = text("""
     INSERT INTO emails
-        (email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
+        (organization_id, email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
          disposable, role_based, catch_all, score, job_id, verified_at,
          dns_checked_at, smtp_checked_at, smtp_outcome, smtp_response_code,
          sub_status, confidence, reason_code,
          spf_valid, dmarc_valid, verification_error,
          created_at, updated_at)
     VALUES
-        (:email, :domain, :status, :syntax_valid, :domain_exists, :mx_found, :smtp_valid,
+        (:organization_id, :email, :domain, :status, :syntax_valid, :domain_exists, :mx_found, :smtp_valid,
          :disposable, :role_based, :catch_all, :score, :job_id, :verified_at,
          :dns_checked_at, :smtp_checked_at, :smtp_outcome, :smtp_response_code,
          :sub_status, :confidence, :reason_code,
@@ -108,6 +109,7 @@ _EMAIL_UPSERT_SQL = text("""
 
 def _email_params(result: EmailVerifyResponse, job_id: Optional[str], now: datetime) -> dict:
     return {
+        "organization_id": organization_id(),
         "email": result.email,
         "domain": result.domain,
         "status": result.status.value,
@@ -143,11 +145,11 @@ def _email_params(result: EmailVerifyResponse, job_id: Optional[str], now: datet
 # full zero-value placeholder row exactly as before.
 _EMAIL_MARK_PROCESSING_SQL = text("""
     INSERT INTO emails
-        (email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
+        (organization_id, email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
          disposable, role_based, catch_all, score, job_id, verified_at,
          dns_checked_at, smtp_checked_at, created_at, updated_at)
     VALUES
-        (:email, :domain, :status, 0, 0, 0, 0, 0, 0, 0, 0, :job_id, NULL, NULL, NULL, :now, :now)
+        (:organization_id, :email, :domain, :status, 0, 0, 0, 0, 0, 0, 0, 0, :job_id, NULL, NULL, NULL, :now, :now)
     ON DUPLICATE KEY UPDATE
         status = VALUES(status),
         job_id = VALUES(job_id),
@@ -168,13 +170,13 @@ _EMAIL_MARK_PROCESSING_SQL = text("""
 # Uses COALESCE on optional fields so existing non-NULL values aren't clobbered.
 _EMAIL_ERROR_TERMINAL_SQL = text("""
     INSERT INTO emails
-        (email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
+        (organization_id, email, domain, status, syntax_valid, domain_exists, mx_found, smtp_valid,
          disposable, role_based, catch_all, score, job_id, verified_at,
          dns_checked_at, smtp_checked_at, smtp_outcome, smtp_response_code,
          sub_status, confidence, reason_code, spf_valid, dmarc_valid,
          verification_error, created_at, updated_at)
     VALUES
-        (:email, :domain, :status, :syntax_valid, NULL, NULL, NULL,
+        (:organization_id, :email, :domain, :status, :syntax_valid, NULL, NULL, NULL,
          NULL, NULL, NULL, NULL, :job_id, NULL, NULL, NULL, NULL, NULL,
          NULL, NULL, NULL, NULL, :verification_error, :now, :now)
     ON DUPLICATE KEY UPDATE
@@ -194,8 +196,8 @@ _EMAIL_ERROR_TERMINAL_SQL = text("""
 # path, OR a reused/cached DNS decision) never clobbers a previously
 # known-good value.
 _DOMAIN_UPSERT_SQL = text("""
-    INSERT INTO domains (domain, mx_records, total_emails, created_at, updated_at)
-    VALUES (:domain, :mx_records, 1, :now, :now)
+    INSERT INTO domains (organization_id, domain, mx_records, total_emails, created_at, updated_at)
+    VALUES (:organization_id, :domain, :mx_records, 1, :now, :now)
     ON DUPLICATE KEY UPDATE
         mx_records = COALESCE(VALUES(mx_records), mx_records),
         total_emails = total_emails + 1,
@@ -210,6 +212,7 @@ def _email_params_processing(email: str, domain: str, job_id: Optional[str], now
     BUGFIX note)."""
     from models.models import EmailStatus
     return {
+        "organization_id": organization_id(),
         "email": email,
         "domain": domain,
         "status": EmailStatus.processing.value,
@@ -227,6 +230,7 @@ def _email_params_error_terminal(
     TTL-based reuse cache (all optional signal columns stay NULL)."""
     from models.models import EmailStatus
     return {
+        "organization_id": organization_id(),
         "email": email,
         "domain": domain,
         "status": EmailStatus.error.value,
@@ -239,6 +243,7 @@ def _email_params_error_terminal(
 
 def _domain_params(domain: str, mx_records: Optional[list[str]], now: datetime) -> dict:
     return {
+        "organization_id": organization_id(),
         "domain": domain,
         "mx_records": json.dumps(mx_records) if mx_records is not None else None,
         "now": now,

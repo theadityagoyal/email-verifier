@@ -1,7 +1,7 @@
 import { ensureConfigLoaded } from '@/utils/statusBucket';
 import RouteFallback from '@/components/ui/RouteFallback';
 import { lazy, Suspense, useState, useEffect, useRef } from 'react';
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import { Outlet, Link, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Mail,
@@ -19,7 +19,8 @@ import {
 import ThemeToggle from '@/components/layout/ThemeToggle';
 import NotificationBell from '@/components/notifications/NotificationBell';
 import HelpMenu from '@/components/layout/HelpMenu';
-import { APP_USER, APP_INFO } from '@/utils/appConfig';
+import { useWorkspace } from '@/Workspace';
+import { APP_INFO } from '@/utils/appConfig';
 
 const baseNavItems = [
   { path: '/', label: 'Dashboard', icon: LayoutGrid },
@@ -49,6 +50,7 @@ const ConfiguredOutlet = lazy(async () => {
 });
 
 export default function Layout() {
+  const { user, signOut } = useWorkspace();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -63,20 +65,13 @@ export default function Layout() {
   useEscapeToClose(headerProfileOpen, () => setHeaderProfileOpen(false));
 
   const location = useLocation();
-  const navigate = useNavigate();
 
-  const isAdmin = !!localStorage.getItem('adminToken');
+
+  const isAdmin = user.role === 'admin';
 
   const navItems = isAdmin
     ? [...baseNavItems, { path: '/admin/api-keys', label: 'API Keys', icon: KeyRound }]
     : baseNavItems;
-
-  const handleAdminLogout = () => {
-    localStorage.removeItem('adminToken');
-    setSidebarProfileOpen(false);
-    setHeaderProfileOpen(false);
-    navigate('/admin/login');
-  };
 
   return (
     <>
@@ -193,13 +188,13 @@ export default function Layout() {
                 aria-expanded={sidebarProfileOpen}
               >
                 <div className="h-9 w-9 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-white flex items-center justify-center text-xs font-semibold flex-shrink-0 shadow-md shadow-indigo-500/20">
-                  {APP_USER.initials}
+                  {user.initials}
                 </div>
                 {sidebarOpen && (
                   <>
                     <div className="min-w-0 text-left">
-                      <p className="text-sm font-medium text-[var(--foreground)] truncate">{APP_USER.name}</p>
-                      <p className="text-xs text-[var(--foreground-muted)] truncate">{APP_USER.email}</p>
+                      <p className="text-sm font-medium text-[var(--foreground)] truncate">{user.name}</p>
+                      <p className="text-xs text-[var(--foreground-muted)] truncate">{user.email}</p>
                     </div>
                     <ChevronDown
                       size={16}
@@ -227,14 +222,9 @@ export default function Layout() {
                       >
                         <Settings size={15} /> Settings
                       </Link>
-                      {isAdmin && (
-                        <button
-                          onClick={handleAdminLogout}
-                          className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] cursor-pointer transition-colors"
-                        >
-                          <LogOut size={15} /> Admin Logout
-                        </button>
-                      )}
+                      <button onClick={signOut} className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[var(--card-hover)]">
+                        <LogOut size={15} /> Sign out
+                      </button>
                     </motion.div>
                   </>
                 )}
@@ -290,7 +280,7 @@ export default function Layout() {
                     aria-expanded={headerProfileOpen}
                   >
                     <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-white text-xs font-semibold shadow-sm">
-                      {APP_USER.initials}
+                      {user.initials}
                     </div>
                     <ChevronDown
                       size={16}
@@ -307,11 +297,11 @@ export default function Layout() {
                           animate={{ opacity: 1, y: 0, scale: 1 }}
                           exit={{ opacity: 0, y: 8, scale: 0.97 }}
                           transition={{ duration: 0.15 }}
-                          className="absolute right-0 top-full z-50 mt-2 w-48 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
+                          className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
                         >
                           <div className="px-3.5 py-2 border-b border-[var(--border)]">
-                            <p className="text-sm font-medium text-[var(--foreground)]">{APP_USER.name}</p>
-                            <p className="text-xs text-[var(--foreground-muted)]">Admin</p>
+                            <p className="text-sm font-medium text-[var(--foreground)]">{user.name}</p>
+                            <p className="truncate text-xs text-[var(--foreground-muted)]">{user.email}</p>
                           </div>
                           <Link
                             to="/settings"
@@ -320,14 +310,9 @@ export default function Layout() {
                           >
                             <Settings size={15} /> Settings
                           </Link>
-                          {isAdmin && (
-                            <button
-                              onClick={handleAdminLogout}
-                              className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] cursor-pointer transition-colors"
-                            >
-                              <LogOut size={15} /> Admin Logout
-                            </button>
-                          )}
+                          <button onClick={signOut} className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[var(--card-hover)]">
+                            <LogOut size={15} /> Sign out
+                          </button>
                         </motion.div>
                       </>
                     )}

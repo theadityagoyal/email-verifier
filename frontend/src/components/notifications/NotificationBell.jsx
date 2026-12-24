@@ -21,6 +21,20 @@ function useEscapeToClose(isOpen, onClose) {
 
 export default function NotificationBell() {
   const [open, setOpen] = useState(false);
+  const container = useRef(null);
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = event => {
+      if (!container.current?.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', dismiss, true);
+    document.addEventListener('click', dismiss, true);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss, true);
+      document.removeEventListener('click', dismiss, true);
+    };
+  }, [open]);
+
   const {
     notifications, page, pages, setPage,
     unreadCount,
@@ -52,7 +66,7 @@ export default function NotificationBell() {
   useEscapeToClose(open, () => setOpen(false));
 
   return (
-    <div className="relative">
+    <div ref={container} className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -66,21 +80,18 @@ export default function NotificationBell() {
       </button>
 
       {open && (
-        <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <NotificationDropdown
-            notifications={notifications}
-            page={page} pages={pages} setPage={setPage}
-            isLoading={isLoading}
-            isError={isError}
-            unreadCount={unreadCount}
-            onMarkRead={markAsRead}
-            onMarkAllRead={markAllAsRead}
-            onDelete={deleteOne}
-            onClearAll={clearAll}
-            isMutating={isMutating}
-          />
-        </>
+        <NotificationDropdown
+          notifications={notifications}
+          page={page} pages={pages} setPage={setPage}
+          isLoading={isLoading}
+          isError={isError}
+          unreadCount={unreadCount}
+          onMarkRead={markAsRead}
+          onMarkAllRead={markAllAsRead}
+          onDelete={deleteOne}
+          onClearAll={clearAll}
+          isMutating={isMutating}
+        />
       )}
     </div>
   );

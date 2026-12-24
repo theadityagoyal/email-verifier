@@ -1,5 +1,5 @@
 import RouteFallback from '@/components/ui/RouteFallback';
-import { Routes, Route, useLocation } from 'react-router-dom';
+import { Navigate, Routes, Route, useLocation } from 'react-router-dom';
 import { useEffect, lazy, Suspense } from 'react';
 import Layout from './layouts/Layout';
 import AdminRoute from './components/AdminRoute';
@@ -12,7 +12,6 @@ const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'));
 const BulkUploadPage = lazy(() => import('./pages/BulkUploadPage'));
 const EmailListPage = lazy(() => import('./pages/EmailListPage'));
 const DomainsPage = lazy(() => import('./pages/DomainsPage'));
-const AdminLoginPage = lazy(() => import('./pages/AdminLoginPage'));
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'));
 // FIX (audit #5): /settings was linked from two places but had no route —
 // clicking it rendered a blank page. Added a real (minimal) settings page,
@@ -44,7 +43,7 @@ function App() {
     <Suspense fallback={<RouteFallback />}>
       <Routes>
         {/* Standalone — outside Layout/sidebar, like a typical auth screen */}
-        <Route path="/admin/login" element={<AdminLoginPage />} />
+        <Route path="/admin/login" element={<Navigate to="/admin/api-keys" replace />} />
 
         <Route element={<Layout />}>
           <Route path="/" element={<DashboardPage />} />

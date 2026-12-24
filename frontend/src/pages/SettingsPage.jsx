@@ -1,10 +1,13 @@
+import TeamMembers from '@/components/TeamMembers';
 import { motion } from 'framer-motion';
 import { Settings as SettingsIcon, User, Moon, KeyRound } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { APP_USER, APP_INFO } from '@/utils/appConfig';
+import { useWorkspace } from '@/Workspace';
+import { APP_INFO } from '@/utils/appConfig';
 import ThemeToggle from '@/components/layout/ThemeToggle';
 
 export default function SettingsPage() {
+  const { user, signOut } = useWorkspace();
   return (
     <div className="max-w-2xl space-y-6">
       <motion.div initial={{ opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }}>
@@ -25,15 +28,16 @@ export default function SettingsPage() {
         </div>
         <div className="flex items-center gap-3 rounded-xl border border-[var(--muted)] p-3">
           <div className="h-10 w-10 rounded-full bg-gradient-to-r from-indigo-500 to-violet-600 text-white flex items-center justify-center text-xs font-semibold">
-            {APP_USER.initials}
+            {user.initials}
           </div>
           <div>
-            <p className="text-sm font-medium text-[var(--foreground)]">{APP_USER.name}</p>
-            <p className="text-xs text-[var(--foreground-muted)]">{APP_USER.email}</p>
+            <p className="text-sm font-medium text-[var(--foreground)]">{user.name}</p>
+            <p className="text-xs text-[var(--foreground-muted)]">{user.email}</p>
+            <p className="text-xs mt-1">Organization ID <strong>{user.organization}</strong> ? {user.role}</p>
           </div>
         </div>
         <p className="text-xs text-[var(--foreground-muted)]">
-          This is a single-tenant internal tool — there's no multi-user account switching.
+          <button className="text-error font-medium" onClick={signOut}>Sign out</button>
         </p>
       </div>
 
@@ -50,6 +54,8 @@ export default function SettingsPage() {
         </div>
       </div>
 
+      {user.role === 'admin' && <>
+      <TeamMembers />
       <div className="card space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-[var(--foreground)]">
           <KeyRound className="h-4 w-4" /> Developer API
@@ -57,10 +63,12 @@ export default function SettingsPage() {
         <p className="text-sm text-[var(--foreground-muted)]">
           Manage external API keys for programmatic access.
         </p>
-        <Link to="/admin/login" className="text-sm font-medium text-[var(--accent)] hover:underline">
+        <Link to="/admin/api-keys" className="text-sm font-medium text-[var(--accent)] hover:underline">
           Go to API Keys admin →
         </Link>
       </div>
+
+      </>}
 
       <p className="text-xs text-[var(--foreground-muted)] text-center">{APP_INFO.name} {APP_INFO.version}</p>
     </div>

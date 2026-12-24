@@ -35,9 +35,7 @@ def _to_item(n: Notification) -> NotificationItem:
 
 async def _unread_count(db: AsyncSession) -> int:
     result = await db.execute(
-        select(func.count()).select_from(
-            select(Notification.id).where(Notification.is_read.is_(False)).subquery()
-        )
+        select(func.count(Notification.id)).where(Notification.is_read.is_(False))
     )
     return result.scalar_one()
 

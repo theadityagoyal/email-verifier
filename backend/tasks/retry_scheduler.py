@@ -37,6 +37,8 @@ because they are enqueued from verify_email() itself.
 """
 
 import asyncio
+from contextvars import copy_context
+from models.tenant import organization_ids, organization_scope
 import threading
 import time
 from datetime import datetime, timedelta
@@ -535,7 +537,7 @@ def _submit_entry(executor, entry) -> bool:
     with _inflight_lock:
         _inflight += 1
     try:
-        future = executor.submit(_run_limited, entry)
+        future = executor.submit(copy_context().run, _run_limited, entry)
     except Exception as exc:
         with _inflight_lock:
             _inflight -= 1
@@ -556,23 +558,25 @@ async def _poll_loop() -> None:
         cycle_start = time.time()
 
         try:
-            with _inflight_lock:
-                inflight = _inflight
-            capacity = MAX_INFLIGHT_RETRIES - inflight
+            for org in organization_ids():
+                with organization_scope(org):
+                    with _inflight_lock:
+                        inflight = _inflight
+                    capacity = MAX_INFLIGHT_RETRIES - inflight
 
-            if capacity > 0:
-                # Claim = fetch + lease (next_retry_at += LEASE_SECONDS) + commit,
-                # all BEFORE submit, so the next cycle can't re-pick these rows.
-                claimed = await _claim_due_retries(limit=min(BATCH_SIZE, capacity))
+                    if capacity > 0:
+                        # Claim = fetch + lease (next_retry_at += LEASE_SECONDS) + commit,
+                        # all BEFORE submit, so the next cycle can't re-pick these rows.
+                        claimed = await _claim_due_retries(limit=min(BATCH_SIZE, capacity))
 
-                if claimed:
-                    logger.info("greylist_retry_batch_picked", count=len(claimed), inflight=inflight)
-                    executor = get_executor()
-                    for entry in claimed:
-                        _submit_entry(executor, entry)
-                    # Don't wait — results are handled by _retry_one + done-callbacks.
-            else:
-                logger.debug("greylist_retry_poll_skipped_inflight_full", inflight=inflight)
+                        if claimed:
+                            logger.info("greylist_retry_batch_picked", count=len(claimed), inflight=inflight)
+                            executor = get_executor()
+                            for entry in claimed:
+                                _submit_entry(executor, entry)
+                            # Don't wait — results are handled by _retry_one + done-callbacks.
+                    else:
+                        logger.debug("greylist_retry_poll_skipped_inflight_full", inflight=inflight)
         except Exception as exc:
             logger.error("greylist_retry_poll_error", error=str(exc), exc_info=True)
 

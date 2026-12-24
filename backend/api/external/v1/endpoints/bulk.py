@@ -21,7 +21,7 @@ from utils import job_metrics
 from models.models import Job, Email, JobStatus, ApiKey
 from api.external.v1.dependencies import rate_limit_bulk, get_api_key
 from utils.email_utils import detect_email_column
-from utils.file_utils import UPLOAD_BASE_DIR, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
+from utils.file_utils import upload_directory, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 from utils.usage_logger import log_api_usage
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
@@ -111,7 +111,7 @@ async def external_bulk_upload(
         s3_key = f"local:{job_id}/{safe_filename}"
 
         try:
-            folder = Path(UPLOAD_BASE_DIR) / job_id
+            folder = upload_directory() / job_id
             await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
             await asyncio.to_thread((folder / safe_filename).write_bytes, content)
             s3_key = f"local:{job_id}/{safe_filename}"

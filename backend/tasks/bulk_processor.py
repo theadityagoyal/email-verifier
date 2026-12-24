@@ -30,6 +30,7 @@ Fix, two parts:
      own short-lived session per call — unchanged, was never the problem.
 """
 import asyncio
+from contextvars import copy_context
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -493,7 +494,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
                 email = next(remaining, None)
                 if email is None:
                     break
-                future = executor.submit(verify_single_email_sync, email, job_id, force_fresh=job_force_fresh)
+                future = executor.submit(copy_context().run, verify_single_email_sync, email, job_id, force_fresh=job_force_fresh)
                 futures[future] = email
 
         refill()

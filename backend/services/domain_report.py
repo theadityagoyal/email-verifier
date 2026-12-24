@@ -8,12 +8,14 @@ from time import monotonic
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
 
+from models.tenant import current_org
 from models.models import Domain, Email
 from validators.score_calculator import TRUSTED_DOMAINS
 
 _guard = Lock()
 _refresh = asyncio.Lock()
 _dirty = set()
+_owner = None
 _snapshot = {}
 _expires = 0
 
@@ -48,13 +50,13 @@ def committed(session):
 
 
 async def snapshot(fetch):
-    global _snapshot, _expires
+    global _snapshot, _expires, _owner
     async with _refresh:
         with _guard:
             changed = set(_dirty)
             _dirty.clear()
         # Reconcile writes from other workers and rolling age thresholds.
-        full = monotonic() >= _expires or None in changed
+        full = current_org.get() != _owner or monotonic() >= _expires or None in changed
         if not full and not changed:
             return _snapshot
         try:
@@ -64,6 +66,7 @@ async def snapshot(fetch):
                 if name:
                     updated.pop(name.lower(), None)
             updated.update(fresh)
+            _owner = current_org.get()
             _snapshot = updated
             if full:
                 _expires = monotonic() + 60

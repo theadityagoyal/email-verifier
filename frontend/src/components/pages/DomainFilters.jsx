@@ -13,8 +13,8 @@ const definitions = {
   age:['Contains checks from','Any time',{recent:'Last 7 days',month_count:'Last 30 days',stale:'Over 90 days ago'}],
 }
 export const options = Object.fromEntries(Object.entries(definitions).map(([key,d])=>[key,Object.keys(d[2])]))
-const storage = 'domains.saved.v1'
-function loadViews(){
+import { useWorkspace } from '@/Workspace'
+function loadViews(storage){
   try {
     const items = JSON.parse(localStorage.getItem(storage))
     return Array.isArray(items) ? items.filter(v=>typeof v?.name==='string' && v.query) : []
@@ -23,7 +23,9 @@ function loadViews(){
 
 export default function DomainFilters({ filters, query, change, choose, search, setSearch, minimum, setMinimum, reset, dirty, pending }) {
   const [expanded,setExpanded] = useState(false)
-  const [saved,setSaved] = useState(loadViews)
+  const workspace = useWorkspace()
+  const storage = 'domains.saved.v2.' + workspace?.user.organization_id
+  const [saved,setSaved] = useState(() => loadViews(storage))
   function store(items){
     try { localStorage.setItem(storage, JSON.stringify(items)); setSaved(items) }
     catch { toast.error('Cannot save views on this device') }

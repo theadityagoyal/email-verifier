@@ -2,6 +2,7 @@ from sqlalchemy import (
     Column, Computed, BigInteger, String, Boolean, Integer,
     DateTime, Float, Text, Enum as SAEnum, JSON, CheckConstraint, Index
 )
+from models.tenant import Owned
 from sqlalchemy.orm import DeclarativeBase, deferred
 import enum
 
@@ -53,11 +54,11 @@ class NotificationPriority(str, enum.Enum):
     high = "high"
 
 
-class Email(Base):
+class Email(Owned, Base):
     __tablename__ = "emails"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
-    email = Column(String(255), unique=True, nullable=False, index=True)
+    email = Column(String(255), nullable=False, index=True)
     domain = Column(String(255), nullable=True, index=True)
     status = Column(
         SAEnum(EmailStatus),
@@ -106,6 +107,7 @@ class Email(Base):
  ELSE 'unsafe' END""", persisted=False)))
 
     __table_args__ = (
+        Index('uq_emails_org_email', 'organization_id', 'email', unique=True),
         CheckConstraint('score >= 0 AND score <= 100', name='check_score_range'),
         Index('ix_emails_created_at', 'created_at'),
         Index('ix_emails_verdict_created', 'verdict', 'created_at'),
@@ -124,11 +126,11 @@ class Email(Base):
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
 
-class Domain(Base):
+class Domain(Owned, Base):
     __tablename__ = "domains"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
-    domain = Column(String(255), unique=True, nullable=False, index=True)
+    domain = Column(String(255), nullable=False, index=True)
     mx_records = Column(JSON, nullable=True)
     # NOTE: The following columns are legacy and unused; aggregates are computed
     #       dynamically from the emails table for dashboards.
@@ -138,13 +140,14 @@ class Domain(Base):
     risky_count = Column(Integer, default=0)
     bounce_rate = Column(Float, default=0.0)
     __table_args__ = (
+        Index('uq_domains_org_domain', 'organization_id', 'domain', unique=True),
         CheckConstraint('bounce_rate >= 0.0 AND bounce_rate <= 100.0', name='check_bounce_rate_range'),
     )
     created_at = Column(DateTime, default=utc_now_naive)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
 
-class Job(Base):
+class Job(Owned, Base):
     __tablename__ = "jobs"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
@@ -210,7 +213,7 @@ class Job(Base):
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
 
-class ApiKey(Base):
+class ApiKey(Owned, Base):
     """
     API keys for the external developer platform (/api/external/v1/*).
     We store only the SHA-256 hash of the key — never the plaintext.
@@ -230,7 +233,7 @@ class ApiKey(Base):
     created_at = Column(DateTime, default=utc_now_naive)
 
 
-class ApiKeyUsageLog(Base):
+class ApiKeyUsageLog(Owned, Base):
     """
     Lightweight per-request usage log for external API keys. Powers the
     admin dashboard's usage chart (verify vs bulk calls per day) and the
@@ -249,7 +252,7 @@ class ApiKeyUsageLog(Base):
     created_at = Column(DateTime, default=utc_now_naive, index=True)
 
 
-class Notification(Base):
+class Notification(Owned, Base):
     """
     Global, in-app notifications surfaced via the header notification bell.
     Single-tenant for now (no user/tenant scoping column) — every row is
@@ -281,7 +284,7 @@ class Notification(Base):
     )
 
 
-class SmtpRetryQueue(Base):
+class SmtpRetryQueue(Owned, Base):
     """
     Delayed retry queue for greylisted (450/451/452) SMTP outcomes.
 

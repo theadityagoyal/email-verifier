@@ -1,0 +1,224 @@
+"""Self-service organization creation and single-worker bearer sessions."""
+import asyncio
+import hashlib
+import logging
+import secrets
+import time
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+
+from accounts import password_hash
+from models.database import api_engine
+from models.identity import organizations, users
+from models.tenant import current_org
+from services import reset_mail
+from utils.rate_limiter import RateLimiter
+
+router = APIRouter(prefix="/api/v1/auth", tags=["Workspace"])
+bearer = HTTPBearer(auto_error=False)
+limiter = RateLimiter()
+sessions = {}
+lifetime = 12 * 60 * 60
+reset_lifetime = 15 * 60
+# One active link per account in the same worker that owns login sessions.
+pending_resets = {}
+logger = logging.getLogger(__name__)
+
+
+class ForgotPassword(BaseModel):
+    organization: str = Field(min_length=1, max_length=48)
+    email: EmailStr = Field(max_length=254)
+
+
+class ResetPassword(BaseModel):
+    token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    password: str = Field(min_length=12, max_length=256)
+
+
+class Credentials(BaseModel):
+    email: EmailStr = Field(max_length=254)
+    password: str = Field(min_length=12, max_length=256)
+
+
+class Login(Credentials):
+    organization: str = Field(min_length=1, max_length=48)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class Signup(Credentials):
+    organization: str = Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")
+    name: str = Field(min_length=1, max_length=100)
+
+
+def throttle(request):
+    allowed, delay = limiter.check(request.client.host if request.client else "unknown", 30, 60)
+    if not allowed:
+        raise HTTPException(429, "Too many attempts. Try again in a minute.", headers={"Retry-After": str(delay)})
+
+
+def issue(response, org_id, slug, name, email, role):
+    now = time.monotonic()
+    for key, (_, expiry) in list(sessions.items()):
+        if expiry <= now:
+            del sessions[key]
+    token = secrets.token_urlsafe(32)
+    profile = dict(organization_id=org_id, organization=slug, name=name, email=email, role=role)
+    sessions[token] = (profile, now + lifetime)
+    response.headers["Cache-Control"] = "no-store"
+    return {**profile, "token": token, "expires_in": lifetime}
+
+
+async def require_session(token: HTTPAuthorizationCredentials | None = Depends(bearer)):
+    key = token.credentials if token else ""
+    session = sessions.get(key)
+    if not session or session[1] <= time.monotonic():
+        sessions.pop(key, None)
+        raise HTTPException(401, "Sign in to your workspace", headers={"WWW-Authenticate": "Bearer"})
+    current_org.set(session[0]["organization_id"])
+    return key
+
+
+async def require_admin(key: str = Depends(require_session)):
+    profile = sessions[key][0]
+    if profile["role"] != "admin":
+        raise HTTPException(403, "Organization admin access required")
+    return profile
+
+
+async def credentials(payload):
+    salt = secrets.token_hex(16)
+    digest = await asyncio.to_thread(password_hash, payload.password, salt)
+    return dict(email=payload.email.lower(), salt=salt, password_hash=digest)
+
+
+async def deliver_reset(row, token, digest):
+    try:
+        await asyncio.to_thread(reset_mail.send_reset, row.email, row.slug, token)
+    except Exception as exc:
+        pending_resets.pop(digest, None)
+        logger.error("Password reset delivery failed (%s, SMTP %s)",
+                     type(exc).__name__, getattr(exc, "smtp_code", "unknown"))
+    else:
+        logger.info("Password reset email accepted by mail provider")
+
+
+@router.post("/forgot-password", status_code=202)
+async def forgot_password(payload: ForgotPassword, request: Request, tasks: BackgroundTasks):
+    throttle(request)
+    if not reset_mail.configured():
+        raise HTTPException(503, "Password recovery email is not configured. Contact your administrator.")
+    result = {"message": "If the account exists, a reset link will be sent to its work email."}
+    async with api_engine.connect() as db:
+        row = (await db.execute(
+            select(users.c.id, users.c.organization_id, users.c.email, users.c.salt, organizations.c.slug)
+            .select_from(users.join(organizations))
+            .where(organizations.c.slug == payload.organization.strip().lower(),
+                   users.c.email == payload.email.lower())
+        )).first()
+    if not row or not limiter.check(f"reset:{row.id}", 3, 900)[0]:
+        return result
+    now = time.monotonic()
+    for key, (owner, expiry) in list(pending_resets.items()):
+        if owner.id == row.id or expiry <= now:
+            pending_resets.pop(key, None)
+    token = secrets.token_urlsafe(32)
+    digest = hashlib.sha256(token.encode()).digest()
+    pending_resets[digest] = (row, now + reset_lifetime)
+    tasks.add_task(deliver_reset, row, token, digest)
+    return result
+
+
+@router.post("/reset-password", status_code=204)
+async def reset_password(payload: ResetPassword, request: Request):
+    throttle(request)
+    invalid = HTTPException(400, "This reset link is invalid or expired. Request a new link.")
+    digest = hashlib.sha256(payload.token.encode()).digest()
+    pending = pending_resets.pop(digest, None)
+    if not pending or pending[1] <= time.monotonic():
+        raise invalid
+    owner = pending[0]
+    salt = secrets.token_hex(16)
+    hashed = await asyncio.to_thread(password_hash, payload.password, salt)
+    async with api_engine.begin() as db:
+        changed = await db.execute(
+            update(users).where(users.c.id == owner.id,
+                                users.c.organization_id == owner.organization_id,
+                                users.c.email == owner.email, users.c.salt == owner.salt)
+            .values(salt=salt, password_hash=hashed)
+        )
+        if changed.rowcount != 1:
+            raise invalid
+    for key, (profile, _) in list(sessions.items()):
+        if profile["organization_id"] == owner.organization_id and profile["email"] == owner.email:
+            sessions.pop(key, None)
+
+
+@router.post("/signup", status_code=201)
+async def signup(payload: Signup, request: Request, response: Response):
+    throttle(request)
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter the organization name.")
+    account = await credentials(payload)
+    try:
+        async with api_engine.begin() as db:
+            result = await db.execute(organizations.insert().values(name=name, slug=payload.organization))
+            org_id = result.inserted_primary_key[0]
+            await db.execute(users.insert().values(organization_id=org_id, role="admin", **account))
+    except IntegrityError:
+        raise HTTPException(409, "Organization ID already registered. Sign in or contact its administrator.") from None
+    return issue(response, org_id, payload.organization, name, account["email"], "admin")
+
+
+@router.post("/login")
+async def login(payload: Login, request: Request, response: Response):
+    throttle(request)
+    async with api_engine.connect() as db:
+        row = (await db.execute(select(users, organizations.c.slug, organizations.c.name)
+               .select_from(users.join(organizations))
+               .where(organizations.c.slug == payload.organization.strip().lower(),
+                      users.c.email == payload.email.lower()))).first()
+    actual = await asyncio.to_thread(password_hash, payload.password, row.salt if row else "00" * 16)
+    if not row or not secrets.compare_digest(actual, row.password_hash):
+        raise HTTPException(401, "Check your organization, email and password.")
+    # A password reset may have committed during the off-thread password check.
+    async with api_engine.connect() as db:
+        current_salt = await db.scalar(select(users.c.salt).where(
+            users.c.id == row.id, users.c.organization_id == row.organization_id))
+    if current_salt != row.salt:
+        raise HTTPException(401, "Password changed. Sign in again.")
+    return issue(response, row.organization_id, row.slug, row.name, row.email, row.role)
+
+
+@router.get("/me")
+async def me(response: Response, key: str = Depends(require_session)):
+    response.headers["Cache-Control"] = "no-store"
+    return sessions[key][0]
+
+
+@router.post("/logout", status_code=204)
+async def logout(key: str = Depends(require_session)):
+    sessions.pop(key, None)
+
+
+@router.get("/members")
+async def members(admin=Depends(require_admin)):
+    async with api_engine.connect() as db:
+        return (await db.execute(select(users.c.email, users.c.role)
+                .where(users.c.organization_id == admin["organization_id"])
+                .order_by(users.c.id))).mappings().all()
+
+
+@router.post("/members", status_code=201)
+async def add_member(payload: Credentials, admin=Depends(require_admin)):
+    account = await credentials(payload)
+    try:
+        async with api_engine.begin() as db:
+            await db.execute(users.insert().values(organization_id=admin["organization_id"], role="member", **account))
+    except IntegrityError:
+        raise HTTPException(409, "This email is already registered in your organization.") from None
+    return {"email": account["email"], "role": "member"}

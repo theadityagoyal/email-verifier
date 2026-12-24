@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import csv
 from tempfile import SpooledTemporaryFile
 from services.dashboard_cache import cached_read
+from models.tenant import current_org
 from models.database import get_db
 from models.models import Email, Domain, Job, EmailStatus, JobStatus
 from schemas.schemas import (
@@ -270,7 +271,7 @@ def _compute_domain_summary(domain_map):
 async def _counts(db):
     # Collapse repeated status/flag combinations before evaluating the verdict.
     fields = (Email.status, Email.disposable, Email.role_based, Email.catch_all)
-    grouped = select(*fields, func.count().label("n")).group_by(*fields).subquery().c
+    grouped = select(*fields, func.count().label("n")).where(Email.organization_id == current_org.get()).group_by(*fields).subquery().c
     rows = (await db.execute(select(
         grouped.status, bucket_case(grouped), grouped.n,
         case((grouped.disposable.is_(True), grouped.n), else_=0),
@@ -797,7 +798,7 @@ def _domain_aggregate_subquery(trend_at: datetime | None = None, *, domains=None
                 func.count(case((and_(condition, bad), 1))).label(label + "_bad"),
             )
 
-    return stmt.subquery()
+    return stmt.where(Email.organization_id == current_org.get()).subquery()
 
 
 def _verdict(total_emails: int, risk_percent: float) -> str:

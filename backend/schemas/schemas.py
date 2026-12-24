@@ -396,16 +396,6 @@ class DashboardStats(BaseModel):
 
 # ── Admin — auth ──────────────────────────────────────────────────────────────
 
-class AdminLoginRequest(BaseModel):
-    password: str
-
-
-class AdminLoginResponse(BaseModel):
-    token: str
-
-
-# ── Admin — API key management ────────────────────────────────────────────────
-
 class ApiKeyListItem(BaseModel):
     name: Optional[str] = None
     prefix: str

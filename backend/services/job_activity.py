@@ -1,5 +1,6 @@
 """In-flight bulk checks in the local worker pool. Completed rows live in SQL."""
 from contextvars import ContextVar
+from models.tenant import current_org
 from functools import wraps
 from threading import Lock
 from time import monotonic
@@ -18,7 +19,7 @@ def track_verification(fn):
         token = _current.set(key)
         now = monotonic()
         with _lock:
-            _running[key] = (job_id, email, now, "Preparing", now)
+            _running[key] = ((current_org.get(), job_id), email, now, "Preparing", now)
         try:
             return fn(email, job_id, *args, **kwargs)
         finally:
@@ -38,7 +39,7 @@ def set_stage(stage):
 
 def running_checks(job_id):
     with _lock:
-        rows = [row for row in _running.values() if row[0] == job_id]
+        rows = [row for row in _running.values() if row[0] == (current_org.get(), job_id)]
     now = monotonic()
     return [
         dict(email=email, stage=stage, elapsed_seconds=int(now-start),

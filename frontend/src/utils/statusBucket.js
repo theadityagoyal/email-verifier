@@ -16,6 +16,8 @@
  */
 
 // ── Embedded defaults (must match backend config.py at build time) ──
+import { sessionHeaders } from '../services/session.js'
+
 const EMBEDDED_DEFAULTS = {
   emailStatusBuckets: {
     safeStatuses: ["verified", "deliverable", "trusted", "probably_valid"],
@@ -80,7 +82,7 @@ export async function loadConfig() {
     const root = base.endsWith('/api/v1') ? base : base + '/api/v1';
     const res = await fetch(root + '/config/status-mapping', {
       signal: AbortSignal.timeout(3000),
-      credentials: "include",
+      headers: sessionHeaders(),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const json = await res.json();

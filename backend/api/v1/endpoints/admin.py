@@ -1,87 +1,26 @@
+"""Organization administrators manage only their workspace's API keys."""
 import asyncio
-"""
-Admin endpoints for the API Keys management dashboard.
-
-Auth: POST /admin/login exchanges ADMIN_PASSWORD (from .env) for a stateless
-signed token (see utils/admin_auth.py), valid 24 hours. Every other endpoint
-here requires that token via the X-Admin-Token header (`require_admin`).
-"""
-import secrets
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import get_db
 from models.models import ApiKey, ApiKeyUsageLog, NotificationType, NotificationPriority
 from schemas.schemas import (
-    AdminLoginRequest, AdminLoginResponse,
     ApiKeyListItem, ApiKeyCreateRequest, ApiKeyCreateResponse,
     ApiKeyUsageResponse, DailyUsageItem,
 )
 from services.notification_service import async_create_notification
-from utils.config import settings
-from utils.admin_auth import create_admin_token, require_admin
+from api.v1.endpoints.auth import require_admin
 from utils.api_key import generate_api_key
 from utils.logging import get_logger
-from utils.rate_limiter import RateLimiter
 from utils.timezone import utc_now_naive
 from validators.disposable_checker import get_disposable_stats, refresh_disposable_list
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 logger = get_logger(__name__)
-
-
-def _get_client_ip(request: Request) -> str:
-    """
-    Extract the real client IP from a request behind a reverse proxy (Nginx).
-    Nginx sets X-Forwarded-For (and X-Real-IP) per nginx.conf.
-    We read the FIRST entry of X-Forwarded-For (the original client),
-    falling back to request.client.host if the header is absent.
-    """
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        # X-Forwarded-For can be a comma-separated list: "client, proxy1, proxy2"
-        # The first entry is the original client IP
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
-
-
-# Rate limiter for admin login attempts (5 attempts per minute to prevent brute force)
-admin_login_rate_limiter = RateLimiter()
-
-
-async def rate_limit_admin_login(request: Request) -> None:
-    """Rate limit for admin login endpoint - 5 attempts per minute."""
-    # Use real client IP (respecting X-Forwarded-For from Nginx) as the key
-    # for rate limiting admin login attempts. This prevents shared lockout
-    # across all users when behind a reverse proxy.
-    client_host = _get_client_ip(request)
-    key = f"admin_login:{client_host}"
-
-    allowed, retry_after = admin_login_rate_limiter.check(key, 5, 60)  # 5 attempts per 60 seconds
-    if not allowed:
-        logger.warning("admin_login_rate_limit_exceeded", client_host=client_host)
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail={
-                "code": "rate_limit_exceeded",
-                "message": f"Too many login attempts. Please try again after {retry_after} seconds.",
-            },
-            headers={"Retry-After": str(retry_after)},
-        )
-
-
-@router.post("/login", response_model=AdminLoginResponse)
-async def admin_login(request: Request, payload: AdminLoginRequest, _: None = Depends(rate_limit_admin_login)):
-    """Exchange the admin password for a 24h signed token."""
-    if not settings.ADMIN_PASSWORD or not secrets.compare_digest(payload.password, settings.ADMIN_PASSWORD):
-        logger.warning("admin_login_failed")
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid admin password")
-
-    logger.info("admin_login_success")
-    return AdminLoginResponse(token=create_admin_token())
 
 
 @router.get("/api-keys", response_model=list[ApiKeyListItem], dependencies=[Depends(require_admin)])
