@@ -80,7 +80,7 @@ async def external_verify_email(
 
         # Step 2: Run verification (persists its own result internally)
         try:
-            result = await verify_email(email, force_fresh=force_fresh)
+            result = await verify_email(email, force_fresh=force_fresh or payload.force_fresh)
         except Exception as e:
             logger.error("external_verify_failed", email=email, api_key_id=api_key.id, error=str(e), exc_info=True)
             resp_status = 500
@@ -109,6 +109,7 @@ async def external_verify_email(
                 "mail_provider": result.mail_provider,
                 "provider_source": result.provider_source,
                 "delivery_history": result.delivery_history,
+                "assessment": result.assessment,
                 "score": result.score,
                 "syntax_valid": result.syntax_valid,
                 "domain_exists": result.domain_exists,

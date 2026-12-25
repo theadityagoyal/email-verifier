@@ -26,15 +26,16 @@ export async function previewUploadFile(file){
   if(col<0) col=header.findIndex(v=>/mail/i.test(v))
   if(col<0) return {supported:false}
   const seen=new Set()
-  let duplicates=0, skipped=0
+  let duplicates=0, skipped=0, multiple=0
   for(let i=1;i<lines.length;i++){
     const row=cells(lines[i])
     if(!row || row.length>header.length) return {supported:false}
     const value=(row[col] || '').toLowerCase()
+    if(value.indexOf('@')!==value.lastIndexOf('@')) multiple++
     if(!value.includes('@')) skipped++
     else if(seen.has(value)) duplicates++
     else seen.add(value)
   }
   if(!seen.size) return {supported:true,problem:'No addresses found. Check the email column.'}
-  return {supported:true,emailColumn:header[col],unique:seen.size,duplicates,skipped}
+  return {supported:true,emailColumn:header[col],unique:seen.size,duplicates,skipped,...(multiple?{multiple}:{})}
 }

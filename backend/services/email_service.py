@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, List
 
@@ -5,7 +6,7 @@ from sqlalchemy import select
 from services.job_activity import set_stage
 
 from validators.syntax_validator import validate_syntax, is_role_based, wire_domain
-from validators.dns_validator import async_check_domain_exists, async_get_mx_records, async_get_spf_record, async_get_dmarc_record
+from validators.dns_validator import optional_record, LookupUnavailable, async_check_domain_exists, async_get_mx_records, async_get_spf_record, async_get_dmarc_record
 from validators.smtp_providers import SMTP_EVIDENCE_VERSION, mx_route
 from validators.smtp_policy import needs_retry
 from validators.smtp_validator import async_verify_smtp, SmtpResult, SmtpOutcome
@@ -18,9 +19,9 @@ from services.domain_service import async_upsert_email, async_upsert_domain, asy
 from utils.config import settings
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
-from utils.verification_lock import email_lock_manager
+from utils.verification_lock import email_lock_manager, share_verification
 
-import asyncio
+from services.assessment import assess
 from services.delivery_history import enrich_rows, provider_for
 
 logger = get_logger(__name__)
@@ -40,7 +41,7 @@ def _is_fresh(checked_at: Optional[datetime], ttl_days: int, now: datetime) -> b
 async def _fetch_existing_email(email: str, domain: str):
     """Short-lived read of the current DB row for this email, if any."""
     try:
-        async with verification_session() as session:
+        async with asyncio.timeout(settings.DB_CONNECT_TIMEOUT + 5), verification_session() as session:
             result = await session.execute(
                 select(EmailModel, DomainModel.mx_records)
                 .outerjoin(DomainModel, DomainModel.domain == domain)
@@ -53,37 +54,17 @@ async def _fetch_existing_email(email: str, domain: str):
         return None, []
 
 
-async def _persist_result(response: EmailVerifyResponse, job_id: Optional[str], now: datetime) -> None:
-    """
-    Best-effort persistence of the final verification result (Email row +
-    Domain aggregate row). Runs inside the same per-email lock as the
-    verification decision itself, so the DB write that "unlocks" reuse for
-    the next caller happens before the lock is released — this is what
-    actually closes the race window for concurrent duplicate verification,
-    not just the decision-making step.
+class PersistenceError(RuntimeError):
+    pass
 
-    Intentionally best-effort (log + continue, don't raise): this helper is
-    now shared by three different call sites (internal dashboard verify,
-    external API verify, bulk worker) with three different error-handling
-    conventions. A hard failure here must never be allowed to make an
-    otherwise-successful verification look like it failed to the caller.
 
-    For error responses (status=EmailStatus.error), we DO persist to move
-    the row out of 'processing' state, but we carefully avoid corrupting
-    the TTL reuse cache:
-    - status = EmailStatus.error (terminal state, not 'processing')
-    - syntax_valid = preserved from before the error
-    - verification_error = human-readable error message
-    - domain_exists/mx_found/smtp_valid/etc. = None (unknown, not False)
-    - score = None
-    - dns_checked_at/smtp_checked_at = None (don't stamp 'now' — future
-      lookups must NOT treat this as a fresh DNS/SMTP check to reuse)
-    - Other optional fields = None
-    """
-    from models.models import EmailStatus
-    try:
-        async with verification_session() as session:
-            try:
+async def _persist_result(response, job_id, now):
+    """Retry only storage, never the SMTP probe. Each attempt uses a new session."""
+    response.assessment = assess(response)
+    from sqlalchemy.exc import DBAPIError, TimeoutError as PoolTimeout
+    for attempt in range(3):
+        try:
+            async with asyncio.timeout(settings.DB_CONNECT_TIMEOUT + 15), verification_session() as session:
                 if response.status == EmailStatus.error:
                     await async_upsert_email_error_terminal(
                         session,
@@ -100,23 +81,36 @@ async def _persist_result(response: EmailVerifyResponse, job_id: Optional[str], 
                         await _schedule_smtp_retry(session, response, job_id, now)
                 if response.domain:
                     await async_upsert_domain(session, response.domain, None if response.dns_reused else response.mx_records, now)
+                if job_id:
+                    saved = await session.scalar(select(EmailModel).where(EmailModel.email == response.email))
+                    if saved:
+                        await enrich_rows(session, [saved], [response])
+                    from tasks.bulk_processor import _update_job_counter
+                    await session.run_sync(_update_job_counter, job_id, response)
                 await session.commit()
-            except Exception as exc:
-                await session.rollback()
-                logger.error("verification_persist_failed", email=response.email, error=str(exc), exc_info=True)
-    except Exception as exc:
-        logger.error("verification_persist_failed_session_creation", email=response.email, error=str(exc), exc_info=True)
+                return
+        except Exception as exc:
+            logger.warning("verification_persist_failed", job_id=job_id,
+                           attempt=attempt + 1, error_type=type(exc).__name__)
+            if attempt < 2 and isinstance(exc, (DBAPIError, PoolTimeout, TimeoutError)):
+                await asyncio.sleep(0.25 * 4 ** attempt)
+                continue
+            if job_id:
+                raise PersistenceError("Bulk result was not committed") from exc
+            return
 
 
 async def _schedule_smtp_retry(session, response, job_id, now):
     """Update the queue atomically with the latest result, scoped to this workspace."""
-    pending = (await session.execute(
-        select(SmtpRetryQueue).where(
-            SmtpRetryQueue.email == response.email,
-            SmtpRetryQueue.status == "pending",
-        ).with_for_update()
-    )).scalars().all()
-    retryable = needs_retry(response.smtp_outcome, response.smtp_diagnostics)
+    # The email upsert already serializes writers for this address. Avoid
+    # taking InnoDB gap locks on unrelated pending retries during bulk uploads.
+    ids = (await session.scalars(select(SmtpRetryQueue.id).where(
+        SmtpRetryQueue.email == response.email, SmtpRetryQueue.status == "pending"
+    ))).all()
+    pending = (await session.scalars(select(SmtpRetryQueue).where(
+        SmtpRetryQueue.id.in_(ids), SmtpRetryQueue.status == "pending"
+    ).order_by(SmtpRetryQueue.id).with_for_update())).all() if ids else []
+    retryable = response.result == "unknown" and needs_retry(response.smtp_outcome, response.smtp_diagnostics)
     if (not settings.SMTP_RETRY_ENABLED or not retryable or not response.mx_records
             or settings.SMTP_RETRY_MAX_ATTEMPTS < 1):
         for entry in pending:
@@ -125,7 +119,7 @@ async def _schedule_smtp_retry(session, response, job_id, now):
     if pending and (pending[0].job_id != job_id or pending[0].mx_records != response.mx_records):
         # Retire an obsolete route so its leased worker cannot close the new retry.
         for entry in pending:
-            entry.status = "completed"
+            entry.status = "superseded"
         pending = []
     if pending:
         # A manual check must not restart the backoff or create parallel retries.
@@ -134,9 +128,10 @@ async def _schedule_smtp_retry(session, response, job_id, now):
         pending[0].mx_host = response.mx_records[0]
         pending[0].mx_records = response.mx_records
         for duplicate in pending[1:]:
-            duplicate.status = "completed"
+            duplicate.status = "superseded"
         return
-    delay = min(settings.SMTP_RETRY_INITIAL_DELAY, settings.SMTP_RETRY_MAX_DELAY)
+    delay = max((response.smtp_diagnostics or {}).get("remaining_seconds", 0),
+                min(settings.SMTP_RETRY_INITIAL_DELAY, settings.SMTP_RETRY_MAX_DELAY))
     session.add(SmtpRetryQueue(
         email=response.email, domain=response.domain, mx_host=response.mx_records[0],
         mx_records=response.mx_records, attempt=1, max_attempts=settings.SMTP_RETRY_MAX_ATTEMPTS,
@@ -145,6 +140,7 @@ async def _schedule_smtp_retry(session, response, job_id, now):
     ))
 
 
+@share_verification
 async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bool = False) -> EmailVerifyResponse:
     """
     Full async email verification pipeline with smart result reuse:
@@ -220,6 +216,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
 
             dns_fresh = (
                 reuse_enabled and existing is not None
+                and existing.domain_exists is not None and existing.mx_found is not None
                 and bool(existing.mx_found) == bool(cached_mx)
                 and _is_fresh(existing.dns_checked_at, dns_mx_ttl_days, now)
             )
@@ -253,19 +250,30 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             else:
                 set_stage("Checking DNS and mail records")
                 dns_name = wire_domain(domain)
-                domain_exists = await async_check_domain_exists(dns_name)
-                logger.info("domain_checked", email=email, domain_exists=domain_exists)
-                mx_records_for_smtp = await async_get_mx_records(dns_name) if domain_exists else []
+                domain_exists = None
+                try:
+                    domain_exists = await async_check_domain_exists(dns_name)
+                    mx_records_for_smtp = await async_get_mx_records(dns_name) if domain_exists else []
+                except (LookupUnavailable, TimeoutError):
+                    response = EmailVerifyResponse(
+                        email=email, domain=domain, syntax_valid=True, domain_exists=domain_exists,
+                        status=EmailStatus.uncertain, score=None, role_based=role, disposable=disposable,
+                        verified_at=now, record_existed=record_existed, smtp_check_applicable=False,
+                        sub_status="dns_unavailable", reason_code="DNS_UNAVAILABLE", confidence="low")
+                    await _persist_result(response, job_id, now)
+                    return response
                 mx_found = len(mx_records_for_smtp) > 0
                 persist_mx_records = mx_records_for_smtp  # real DNS result, safe to cache on Domain
                 dns_checked_at = now
                 logger.info("mx_checked", email=email, mx_records=mx_records_for_smtp, mx_found=mx_found)
 
                 # Phase 5: SPF/DMARC presence lookups (cheap, same DNS batch)
-                spf_record = await async_get_spf_record(dns_name) if domain_exists else None
-                dmarc_record = await async_get_dmarc_record(dns_name) if domain_exists else None
-                spf_valid = (spf_record is not None) if domain_exists else None
-                dmarc_valid = (dmarc_record is not None) if domain_exists else None
+                spf_valid = dmarc_valid = None
+                if domain_exists:
+                    spf_valid, dmarc_valid = await asyncio.gather(
+                        optional_record(async_get_spf_record, dns_name),
+                        optional_record(async_get_dmarc_record, dns_name),
+                    )
                 logger.debug("spf_dmarc_checked", email=email, spf_valid=spf_valid, dmarc_valid=dmarc_valid)
 
             # 6. SMTP verification
@@ -309,7 +317,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 smtp_diagnostics = smtp_result.diagnostics
                 smtp_response_code = smtp_result.smtp_code
                 probe_mismatch = smtp_result.probe_mismatch
-                smtp_checked_at = now
+                smtp_checked_at = None if smtp_diagnostics.get("stage") == "queue" else now
 
                 # Phase 3: Handle ambiguous outcomes for trusted domains
                 # (TIMEOUT, GREYLISTED, TEMP_FAILURE, BLOCKED) — treat as "ambiguous" not "invalid"
@@ -462,6 +470,8 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             if lock_entry is not None:
                 await email_lock_manager.release(email, lock_entry)
 
+    except PersistenceError:
+        raise
     except Exception as e:
         logger.error(f"Email verification failed for {email}: {str(e)}", exc_info=True)
         # Return a safe fallback response indicating verification error
@@ -574,7 +584,7 @@ def _build_invalid_response(email: str, syntax_valid: bool) -> EmailVerifyRespon
         smtp_response_code=None,
         sub_status=None,
         confidence=None,
-        reason_code=None,
+        reason_code="SYNTAX_INVALID" if not syntax_valid else None,
         spf_valid=None,
         dmarc_valid=None,
         probe_mismatch=None,

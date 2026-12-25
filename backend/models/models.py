@@ -2,6 +2,7 @@ from sqlalchemy import (
     Column, Computed, ForeignKey, BigInteger, String, Boolean, Integer,
     DateTime, Float, Text, Enum as SAEnum, JSON, CheckConstraint, Index
 )
+from sqlalchemy.dialects.mysql import DATETIME
 from models.tenant import Owned
 from sqlalchemy.orm import DeclarativeBase, deferred
 import enum
@@ -128,11 +129,22 @@ class Email(Owned, Base):
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
 
+class JobResult(Owned, Base):
+    __tablename__ = "job_results"
+    id = Column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True)
+    job_id = Column(String(100), ForeignKey("jobs.job_id", ondelete="CASCADE"), nullable=False)
+    email = Column(String(255), nullable=False)
+    bucket = Column(String(16), nullable=False)
+    payload = Column(JSON, nullable=False)
+    __table_args__ = (Index("uq_job_address", "job_id", "email", unique=True),)
+
+
 class DeliveryFeedback(Owned, Base):
     __tablename__ = "delivery_feedback"
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     email_id = Column(BigInteger, ForeignKey("emails.id", ondelete="CASCADE"), nullable=False)
+    source_time = Column(DateTime().with_variant(DATETIME(fsp=6), "mysql"))
     checked_at = Column(DateTime, nullable=False)
     recorded_at = Column(DateTime, nullable=False)
     provider = Column(String(64), nullable=False)
@@ -170,6 +182,7 @@ class Job(Owned, Base):
 
     id = Column(BigInteger, primary_key=True, autoincrement=True)
     job_id = Column(String(100), unique=True, nullable=False, index=True)
+    recovery_count = Column(Integer, nullable=False, server_default="0")
     file_name = Column(String(500), nullable=True)
     s3_key = Column(String(500), nullable=True)
     status = Column(

@@ -20,7 +20,7 @@ router = APIRouter(tags=["Delivery feedback"])
 class Report(BaseModel):
     email: str = Field(min_length=3, max_length=255)
     verified_at: datetime
-    outcome: Literal["delivered", "hard_bounce", "soft_bounce", "clear"]
+    outcome: Literal["delivered", "hard_bounce", "soft_bounce", "complaint", "trap_report", "clear"]
 
 
 @router.post("/emails/feedback", dependencies=[Depends(require_admin)])
@@ -34,11 +34,12 @@ async def report_delivery(payload: Report, db: AsyncSession = Depends(get_db)):
     checked = row.smtp_checked_at if row.smtp_outcome and row.smtp_checked_at else row.verified_at
     previous = await db.scalar(select(DeliveryFeedback).where(
         DeliveryFeedback.email_id == row.id, DeliveryFeedback.checked_at == checked))
-    if payload.outcome == "clear":
-        if previous:
-            await db.delete(previous)
-    elif previous:
+    # A manual clear is a durable decision for this check, even before SES arrives.
+    # A null source_time prevents delayed automatic reports replacing it.
+    if previous:
         previous.outcome = payload.outcome
+        previous.source_time = None
+        previous.recorded_at = utc_now_naive()
     else:
         hosts = None
         if row.mx_found and not row.smtp_diagnostics:

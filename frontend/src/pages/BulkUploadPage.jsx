@@ -5,7 +5,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Upload as UploadIcon } from 'lucide-react';
 
-import { bulkUpload, getJobStatus, listJobs, deleteJob, cancelJob, retryJob } from '@/services/api';
+import { previewBulk, bulkUpload, getJobStatus, listJobs, deleteJob, cancelJob, retryJob } from '@/services/api';
 import { reportError } from '@/utils/errorReporter';
 
 import { previewUploadFile } from '@/utils/csvPreview';
@@ -48,6 +48,7 @@ export default function BulkUploadPage() {
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [forceFresh, setForceFresh] = useState(false);
+  const [splitMultiple,setSplitMultiple] = useState(false)
   const [filePreview, setFilePreview] = useState(null);
   const [jobs, setJobs] = useState([]);
   const [isLoadingJobs, setIsLoadingJobs] = useState(true);
@@ -136,6 +137,7 @@ export default function BulkUploadPage() {
 
   // Local previews never submit file contents.
   useEffect(() => {
+    setSplitMultiple(false)
     if (!selectedFile) {
       setFilePreview(null);
       return;
@@ -159,14 +161,26 @@ export default function BulkUploadPage() {
     return () => { cancelled = true; };
   }, [selectedFile]);
 
+  async function inspectFile(){
+    const file = selectedFile
+    setFilePreview(prev=>({...prev,loading:true}))
+    try {
+      const result = await previewBulk(file)
+      setFilePreview({...result,inspected:true})
+    } catch(err) {
+      setFilePreview(prev=>({...prev,loading:false}))
+      toast.error(err.message || 'Could not preview addresses.')
+    }
+  }
+
   const uploadMutation = useMutation({
-    mutationFn: ({ file, forceFresh }) => bulkUpload(file, forceFresh),
+    mutationFn: ({ file, forceFresh }) => bulkUpload(file, forceFresh, splitMultiple),
     onSuccess: (data) => {
       const newJob = {
         job_id: data.job_id,
         status: data.status || 'pending',
         force_fresh:forceFresh,
-        file_name: selectedFile?.name || 'Unknown',
+        file_name: splitMultiple ? selectedFile.name.replace(/\.[^.]+$/, '-split.csv') : selectedFile?.name || 'Unknown',
         created_at: data.created_at || new Date().toISOString(),
         total: data.total_emails ?? 0,
         processed: 0,
@@ -251,6 +265,20 @@ export default function BulkUploadPage() {
     }, 2000);
     return () => clearInterval(interval);
   }, [pollJob, isTabVisible, trackedId]);
+
+  useEffect(() => {
+    if (!isTabVisible) return
+    const timer = setInterval(async () => {
+      const pending = jobsRef.current.filter(job=>job.status==='completed' && job.retry_pending>0 && job.job_id!==trackedId)
+      if (!pending.length) return
+      try {
+        const latest = normalizeJobsList(await listJobs({offset:0,size:500}))
+        const updates = new Map(latest.filter(j=>j.status==='completed').map(j=>[j.job_id,j]))
+        setJobs(prev=>prev.map(j=>j.retry_pending && updates.has(j.job_id)?updates.get(j.job_id):j))
+      } catch(err){ reportError('BulkUploadPage.retryProgress',err) }
+    },30000)
+    return ()=>clearInterval(timer)
+  },[isTabVisible,trackedId])
 
   const validateAndSetFile = useCallback((file) => {
     if (!file) return;
@@ -424,6 +452,7 @@ export default function BulkUploadPage() {
           onFileSelect={handleFileSelect}
           selectedFile={selectedFile}
           preview={filePreview}
+          split={splitMultiple} onSplit={setSplitMultiple} inspect={inspectFile}
           onRemoveFile={handleRemoveFile}
           onUpload={handleUpload}
           uploadPending={uploadMutation.isPending}

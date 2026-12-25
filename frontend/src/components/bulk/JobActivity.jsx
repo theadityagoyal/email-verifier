@@ -13,17 +13,19 @@ export default function JobActivity({id, visible, onSnapshot, ...actions}){
   const [input,setInput] = useState('')
   const [search,setSearch] = useState('')
   const [offset,setOffset] = useState(0)
+  const [anchor,setAnchor] = useState(null)
   useEffect(()=>{
-    const timer=setTimeout(()=>{setSearch(input.trim()); setOffset(0)},300)
+    if(input.trim()===search) return
+    const timer=setTimeout(()=>{setSearch(input.trim()); setOffset(0); setAnchor(null)},300)
     return ()=>clearTimeout(timer)
-  },[input])
+  },[input,search])
 
   const {data,error,refetch,isFetching} = useQuery({
-    queryKey:['job-activity',id,search,offset],
-    queryFn:({signal})=>getJobActivity(id,{search,offset},signal),
-    placeholderData:previous=>previous,
+    queryKey:['job-activity',id,search,offset,anchor],
+    queryFn:({signal})=>getJobActivity(id,{search,offset,snapshot_id:anchor},signal),
+    placeholderData:(previous,old)=>old?.queryKey[2]===search?previous:undefined,
     retry:(count,err)=>err.status!==404 && count<1,
-    refetchInterval:q=>visible && q.state.data && isJobActive(q.state.data.job) ? 2000 : false,
+    refetchInterval:q=>visible && q.state.data ? (isJobActive(q.state.data.job) ? 2000 : q.state.data.job.retry_pending ? 30000 : false) : false,
     staleTime:0,
   })
   useEffect(()=>{
@@ -34,21 +36,21 @@ export default function JobActivity({id, visible, onSnapshot, ...actions}){
   return <div className="card !p-0">
     {error && <p role="alert" className="p-4 text-warning">Could not refresh activity. <button onClick={()=>refetch()} className="underline">Retry</button></p>}
     {data && <>
-      <JobCard job={data.job} {...actions}/>
-      <ActivitySummary data={data} stale={!!error}/>
+      <JobCard tracking job={data.job} {...actions}/>
+      {(isJobActive(data.job) || error) && <ActivitySummary data={data} stale={!!error}/>}
       <div className="flex items-center gap-3 flex-wrap p-4 border-t">
-        <h3 className="font-semibold mr-auto">Verification results</h3>
+        <h3 className="font-semibold mr-auto">Original results</h3>
         <input type="search" className="rounded-lg border px-3 py-2 text-sm bg-[var(--background)] max-w-full"
           placeholder="Find email in results" aria-label="Find email in results" value={input} onChange={e=>setInput(e.target.value)}/>
         <button className={action} disabled={isFetching} aria-label="Refresh activity" onClick={()=>refetch()}><RefreshCw size={17}/></button>
       </div>
-      <p className="px-4 pb-3 text-xs text-[var(--foreground-muted)]">Expand an address to see checks. Only results still linked to this upload appear here. Later verifications can move addresses to another upload.</p>
       {data.results.length ? <EmailResults jobId={id} rows={data.results}/> :
         <p className="p-4 text-sm">{search || offset ? 'No matching results.' : isJobActive(data.job) ? 'Waiting for results...' : 'No results remain linked to this upload.'}</p>}
       {(offset>0 || data.has_more) && <div className="flex items-center justify-between p-4 border-t text-sm">
         <button className={action} disabled={!offset || isFetching} onClick={()=>setOffset(offset-20)}>Previous</button>
         Page {offset/20+1}
-        <button className={action} disabled={!data.has_more || isFetching} onClick={()=>setOffset(offset+20)}>Next</button>
+        {anchor!=null && <button className={action} onClick={()=>{setOffset(0);setAnchor(null)}}>Show latest</button>}
+        <button className={action} disabled={!data.has_more || isFetching} onClick={()=>{setAnchor(data.snapshot_id);setOffset(offset+20)}}>Next</button>
       </div>}
     </>}
   </div>

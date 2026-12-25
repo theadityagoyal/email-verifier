@@ -1,5 +1,5 @@
 """
-Simple in-memory, fixed-window rate limiter for the external API.
+Simple in-memory, sliding-window rate limiter for the external API.
 
 NOTE: This is per-process. If the backend ever scales to multiple instances/
 containers, each instance will track its own limits independently (so the
@@ -9,12 +9,15 @@ If you scale out horizontally later, swap this for a Redis-backed limiter.
 """
 import time
 import threading
-from collections import defaultdict
+from collections import deque
+from math import ceil
 
 
 class RateLimiter:
     def __init__(self):
-        self._buckets: dict[str, list[float]] = defaultdict(list)
+        self._buckets: dict[str, deque[float]] = {}
+        self._expires: dict[str, float] = {}
+        self._next_sweep = 0.0
         self._lock = threading.Lock()
 
     def check(self, key: str, limit: int, window_seconds: int) -> tuple[bool, int]:
@@ -25,20 +28,28 @@ class RateLimiter:
         Returns:
             (allowed: bool, retry_after_seconds: int)
         """
-        now = time.time()
+        if limit <= 0 or window_seconds <= 0:
+            return False, max(1, window_seconds)
         with self._lock:
-            timestamps = self._buckets[key]
+            now = time.monotonic()
+            if now >= self._next_sweep:
+                for expired in [k for k, end in self._expires.items() if end <= now]:
+                    del self._buckets[expired]
+                    del self._expires[expired]
+                self._next_sweep = now + 60
+            timestamps = self._buckets.setdefault(key, deque())
             cutoff = now - window_seconds
 
             # Drop timestamps outside the current window
-            while timestamps and timestamps[0] < cutoff:
-                timestamps.pop(0)
+            while timestamps and timestamps[0] <= cutoff:
+                timestamps.popleft()
 
             if len(timestamps) >= limit:
-                retry_after = int(timestamps[0] + window_seconds - now) + 1
+                retry_after = ceil(timestamps[0] + window_seconds - now)
                 return False, max(retry_after, 1)
 
             timestamps.append(now)
+            self._expires[key] = now + window_seconds
             return True, 0
 
 

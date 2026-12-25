@@ -33,18 +33,23 @@ class ProviderBudget:
         self.pause_until = 0.
         self.last_block = None
         self.block_count = 0
+        self.rate_until = 0.
+        self.rate_hits = 0
+        self.penalty = 0
+        self.successes = 0
 
     def acquire(self):
         deadline = monotonic() + settings.SMTP_PROVIDER_WAIT
         with self.condition:
             while True:
                 now = monotonic()
-                if settings.SMTP_CHECKS_PAUSED or self.pause_until > now:
+                if settings.SMTP_CHECKS_PAUSED or max(self.pause_until, self.rate_until) > now:
                     return False
                 while self.starts and self.starts[0] <= now - 1:
                     self.starts.popleft()
-                limited = len(self.starts) >= settings.SMTP_PROVIDER_STARTS_PER_SECOND
-                if not limited and self.active < settings.SMTP_PROVIDER_CONCURRENCY:
+                scale = 2 ** self.penalty
+                limited = len(self.starts) >= max(1, settings.SMTP_PROVIDER_STARTS_PER_SECOND // scale)
+                if not limited and self.active < max(1, settings.SMTP_PROVIDER_CONCURRENCY // scale):
                     self.starts.append(now)
                     self.active += 1
                     return True
@@ -55,7 +60,15 @@ class ProviderBudget:
 
     def pause_seconds(self):
         with self.condition:
-            return max(0, int(self.pause_until - monotonic() + 0.999))
+            return max(0, int(max(self.pause_until, self.rate_until) - monotonic() + 0.999))
+
+    def reduced(self):
+        with self.condition:
+            return self.penalty > 0
+
+    def rate_paused(self):
+        with self.condition:
+            return self.rate_until > monotonic() >= self.pause_until
 
     def observe_block(self, reason):
         with self.condition:
@@ -81,9 +94,23 @@ class ProviderBudget:
         with self.condition:
             self.active -= 1
             if result is not None:
+                # A recipient quota does not imply throttling of the whole provider.
+                if result.smtp_code == 421 and result.outcome.value == "rate_limited":
+                    now = monotonic()
+                    self.rate_hits += 1
+                    self.successes = 0
+                    if now >= self.rate_until:
+                        self.penalty = min(5, self.penalty + 1)
+                        delay = min(3600, 300 * 2 ** (self.penalty - 1))
+                        self.rate_until = now + delay
                 if result.outcome.value == "timeout":
                     self.estimate = min(settings.SMTP_ADAPTIVE_MAX_TIMEOUT, timeout * 1.5)
                 elif result.outcome.value in ("valid", "invalid", "catch_all"):
+                    if self.penalty and not self.pause_seconds():
+                        self.successes += 1
+                        if self.successes >= 20:
+                            self.penalty -= 1
+                            self.successes = 0
                     seconds = result.diagnostics.get("elapsed_ms", 0) / 1000
                     self.estimate = timeout * 0.8 + (seconds * 2 + 1) * 0.2
             self.condition.notify_all()
@@ -94,8 +121,13 @@ _budgets = {}
 _lock = Condition()
 
 
-def budget_for(mx):
+def retry_lane(mx):
     provider = detect_provider(mx)
+    return "Google" if provider == "Google Workspace" else provider
+
+
+def budget_for(mx):
+    provider = retry_lane(mx)
     key = provider if provider != "Other" else hash(mx.lower().rstrip(".")) % 64
     with _lock:
         if key not in _budgets:
@@ -110,8 +142,10 @@ def provider_health():
     result = []
     for name, budget in budgets:
         with budget.condition:
-            if budget.block_count:
+            if budget.block_count or budget.rate_hits:
                 result.append(dict(provider=name if isinstance(name, str) else "Other MX group",
-                                   blocked=budget.block_count, reason=budget.last_block,
+                                   blocked=budget.block_count, rate_limits=budget.rate_hits,
+                                   slowdown=2 ** budget.penalty,
+                                   reason="rate_limited" if budget.rate_paused() or not budget.last_block else budget.last_block,
                                    remaining_seconds=budget.pause_seconds()))
     return result

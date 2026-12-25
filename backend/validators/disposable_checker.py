@@ -163,18 +163,18 @@ def _fetch_live_domains() -> set[str]:
     return domains
 
 
-def _refresh_if_needed() -> None:
+def _refresh_if_needed(*, force=False) -> bool:
     """Refresh live domains list if cache expired."""
     global _live_domains, _last_fetch_time
 
     now = time.time()
-    if now - _last_fetch_time < _CACHE_TTL:
-        return
+    if not force and now - _last_fetch_time < _CACHE_TTL:
+        return False
 
     with _fetch_lock:
         # Double-check after acquiring lock
-        if time.time() - _last_fetch_time < _CACHE_TTL:
-            return
+        if not force and time.time() - _last_fetch_time < _CACHE_TTL:
+            return False
 
         logger.info("disposable_list_refreshing")
         fetched = _fetch_live_domains()
@@ -186,6 +186,7 @@ def _refresh_if_needed() -> None:
             # Fetch failed — use fallback, retry in 1 hour
             _last_fetch_time = time.time() - _CACHE_TTL + 3600
             logger.warning("disposable_list_using_fallback")
+        return bool(fetched)
 
 
 _background_lock = threading.Lock()
@@ -251,13 +252,10 @@ def refresh_disposable_list() -> bool:
     """
     logger.info("manual_refresh_triggered")
     old_count = len(_live_domains)
-    # Force refresh by making cache appear expired
-    global _last_fetch_time
-    _last_fetch_time = 0
-    _refresh_if_needed()
+    success = _refresh_if_needed(force=True)
     new_count = len(_live_domains)
     logger.info("manual_refresh_completed", old_count=old_count, new_count=new_count)
-    return new_count > 0
+    return success
 
 
 def is_disposable(domain: str) -> bool:

@@ -2,7 +2,10 @@
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight, HelpCircle, Mail, ShieldCheck, AlertTriangle, ShieldX, Upload, Search } from 'lucide-react'
-import { getOverview, getActivity } from '@/services/api'
+import SmtpHealth from '@/components/SmtpHealth'
+import { useWorkspace } from '@/Workspace'
+import { ProviderMetrics } from '@/components/pages/DeliveryHistory'
+import { getOverview, getActivity, getProviderMetrics } from '@/services/api'
 import StackedBarChart from '@/components/charts/StackedBarChart'
 import { shares, totalOf } from '@/components/pages/EmailInsights'
 
@@ -27,6 +30,7 @@ function LoadError({ retry }) {
 
 export default function DashboardPage() {
   const [days, setDays] = useState(7)
+  const user = useWorkspace()?.user
   const summary = useQuery({
     queryKey: ['dashboard-stats', 'overview'],
     queryFn: ({signal})=>getOverview(signal),
@@ -37,6 +41,8 @@ export default function DashboardPage() {
     queryFn: ({signal})=>getActivity(days,signal),
     refetchInterval: 60000,
   })
+  const quality = useQuery({queryKey:['emails','provider-metrics'],
+    queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000,refetchInterval:60000})
   const data = summary.data
   const job = data?.active_job
   const buckets = data?.buckets
@@ -82,11 +88,30 @@ export default function DashboardPage() {
           </Link>
         })}
       </section>
+      <section aria-label="Delivery monitoring" className="space-y-3">
+        {quality.isError && <LoadError retry={quality.refetch}/>}
+        {quality.data?.filter(r=>r.complaint || r.trap_report || r.safe_bounced || r.unsafe_delivered).map(r=>
+          <div role="status" className="rounded-lg border border-amber-400 p-3 text-sm" key={r.provider}>
+            <strong>{r.provider} &middot; Review delivery reports</strong>
+            <p>Last 30 days &middot; {r.safe_bounced} Safe addresses bounced, {r.unsafe_delivered} Unsafe addresses delivered,
+              {' '}{r.complaint} complaints and {r.trap_report} reported traps.</p>
+          </div>)}
+        <ProviderMetrics/>
+      </section>
       {buckets && (buckets.processing > 0 || buckets.error > 0) && <div className="flex flex-wrap gap-5 text-sm">
         {['processing', 'error'].filter(key => buckets[key] > 0).map(key =>
           <Link key={key} className="underline" to={'/emails?status=' + key}>{buckets[key].toLocaleString()} {key === 'error' ? 'verification errors' : 'processing'}</Link>)}
       </div>}
 
+      {data?.total>0 && <section className="card space-y-2">
+        <div className="flex flex-wrap justify-between gap-2">
+          <h2 className="font-semibold">Verification coverage</h2>
+          <Link className="underline text-sm" to="/bulk">View upload retries</Link>
+        </div>
+        <progress className="w-full h-2 accent-violet-600" aria-label="Classified addresses" value={classified} max={data.total}/>
+        <p className="text-sm">{classified.toLocaleString()} of {data.total.toLocaleString()} classified ({(100*classified/data.total).toFixed(1)}%). Unknown addresses and errors are excluded from the classified count.</p>
+      </section>}
+      {user?.role==='admin' && <SmtpHealth/>}
       <div className="overview-panels">
         <section className="card min-w-0">
           <div className="flex items-center justify-between gap-3 flex-wrap">

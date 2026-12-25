@@ -7,6 +7,8 @@ services:
     container_name: ev_backend
     restart: unless-stopped
     env_file: ./backend/.env
+    environment:
+      AUTH_PROXY_HOST: frontend
     ports:
       - "8000:8000"
     volumes:

@@ -1,3 +1,4 @@
+import { Assessment } from '@/components/pages/DeliveryHistory'
 import { useState, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -63,6 +64,7 @@ export function VerificationReport({row,saved,onReset}){
           {row.score==null?'N/A':<><strong className="text-2xl tabular-nums">{row.score}</strong><span className={'text-xs '+muted}>/100</span></>}
         </div>
       </div>
+      <Assessment row={row}/>
       {row.smtp_diagnostics && <div className="rounded-lg border px-3 py-2 text-sm">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
           <span>{row.smtp_diagnostics.gateway?'Mail gateway':'Mail provider'} <strong>{row.smtp_diagnostics.provider}</strong></span>

@@ -2,6 +2,7 @@
 import asyncio
 from collections import OrderedDict
 from functools import wraps
+from threading import Lock
 from time import monotonic
 from weakref import WeakValueDictionary
 
@@ -15,7 +16,18 @@ from models.models import Domain, Email, Job, DeliveryFeedback
 
 _entries = OrderedDict()
 _locks = WeakValueDictionary()
-_revision = 0
+_revisions = OrderedDict()
+_revision_lock = Lock()
+
+
+def _revision(org):
+    # Unique tokens prevent an evicted generation matching an older cached entry.
+    with _revision_lock:
+        token = _revisions.setdefault(org, object())
+        _revisions.move_to_end(org)
+        if len(_revisions) > 128:
+            _revisions.popitem(last=False)
+        return token
 
 
 @event.listens_for(Session, "before_flush")
@@ -29,16 +41,16 @@ def _track_writes(session, *_):
 def _track_bulk(state):
     if state.is_delete or state.is_update or state.is_insert:
         table = getattr(state.statement, "table", None)
-        if getattr(table, "name", None) in {m.__tablename__ for m in (Domain, Email, Job)}:
+        if getattr(table, "name", None) in {m.__tablename__ for m in (Domain, Email, Job, DeliveryFeedback)}:
             state.session.info["dashboard_changed"] = True
 
 
 @event.listens_for(Session, "after_commit")
 def _invalidate(session):
-    global _revision
     if session.info.pop("dashboard_changed", False):
         # Worker threads only change the revision. Cache access stays on the API loop.
-        _revision += 1
+        with _revision_lock:
+            _revisions.pop(session.info.get("organization_id", current_org.get()), None)
 
 
 @event.listens_for(Session, "after_rollback")
@@ -57,7 +69,7 @@ def cached_read(seconds=30):
             key = (current_org.get(), fn, tuple(sorted((k, v) for k, v in kwargs.items() if k != "db")))
             lock = _locks.setdefault(key, asyncio.Lock())
             async with lock:
-                revision = _revision
+                revision = _revision(key[0])
                 hit = _entries.get(key)
                 if hit and hit[0] > monotonic() and hit[1] == revision:
                     return hit[2]

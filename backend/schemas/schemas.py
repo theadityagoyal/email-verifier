@@ -44,7 +44,10 @@ class EmailVerifyRequest(BaseModel):
     @field_validator("email")
     @classmethod
     def strip_email(cls, v: str) -> str:
-        return canonical_email(v)
+        value = canonical_email(v)
+        if len(value) > 255:
+            raise ValueError("Email exceeds the 255 character storage limit")
+        return value
 
 
 # ── Response schemas ─────────────────────────────────────────────────────────
@@ -85,6 +88,7 @@ class EmailVerifyResponse(BaseModel):
     smtp_diagnostics: Optional[dict] = None
     mail_provider: Optional[str] = None
     provider_source: Optional[str] = None
+    assessment: Optional[dict] = None
     delivery_history: Optional[dict] = None
 
     @computed_field
@@ -136,9 +140,8 @@ class JobStatusResponse(BaseModel):
     in the API response. Purely additive / backward compatible.
 
     The bulk endpoints refresh `verified`, `risky`, and `invalid` from the
-    job-linked Email rows before returning this model. The stored Job counters
-    remain processing snapshots; API bucket counts use the same classification
-    as filtered exports so post-completion retries cannot make the card stale.
+    saved upload results when available, falling back to linked Email rows
+    for legacy uploads. Retry totals describe the current queue separately.
     """
     job_id: str
     file_name: Optional[str]
@@ -148,6 +151,11 @@ class JobStatusResponse(BaseModel):
     verified: int
     invalid: int
     risky: int
+    retry_pending: int = 0
+    retry_due: int = 0
+    retry_exhausted: int = 0
+    retry_oldest_due_seconds: int = 0
+    error_count: int = 0
     unknown: int = 0
 
     # ── NEW: previously silently stripped from this response ──────────────

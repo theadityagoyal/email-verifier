@@ -21,7 +21,7 @@ from sqlalchemy import select
 from models.database import get_db
 from utils import job_metrics
 from models.models import Job, Email, JobStatus, ApiKey
-from api.external.v1.dependencies import rate_limit_bulk, get_api_key
+from api.external.v1.dependencies import rate_limit_bulk, rate_limit_job
 from utils.email_utils import detect_email_column, unique_upload_emails
 from utils.file_utils import upload_directory, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 from utils.usage_logger import log_api_usage
@@ -97,6 +97,8 @@ async def external_bulk_upload(
             raise HTTPException(status_code=400, detail={"code": "no_email_column", "message": str(e)})
 
         unique_emails, duplicate_emails_removed = await asyncio.to_thread(_count_unique_and_duplicates, df, email_col)
+        if any(len(address) > 255 for address in unique_emails):
+            raise HTTPException(422, "Email column contains a value longer than 255 characters. Check the selected column.")
         total = len(unique_emails)
 
         if total == 0:
@@ -162,17 +164,20 @@ async def external_bulk_upload(
 async def external_get_job_status(
     job_id: str,
     db: AsyncSession = Depends(get_db),
-    api_key: ApiKey = Depends(get_api_key),
+    api_key: ApiKey = Depends(rate_limit_job),
 ):
     """Poll the status of a previously submitted bulk job."""
     job = (await db.execute(select(Job).where(Job.job_id == job_id))).scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job not found"})
 
+    from models.models import JobResult
     bucket = email_bucket_case()
     counts = dict((await db.execute(
         select(bucket, func.count()).where(Email.job_id == job_id).group_by(bucket)
     )).all())
+    counts = dict((await db.execute(select(JobResult.bucket, func.count())
+        .where(JobResult.job_id == job_id).group_by(JobResult.bucket))).all()) or counts
     cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
 
     return {
@@ -210,7 +215,7 @@ async def external_get_job_status(
 async def external_export_job_results(
     job_id: str,
     db: AsyncSession = Depends(get_db),
-    api_key: ApiKey = Depends(get_api_key),
+    api_key: ApiKey = Depends(rate_limit_job),
 ):
     """Download verification results for a completed job as CSV."""
     job = (await db.execute(select(Job).where(Job.job_id == job_id))).scalar_one_or_none()
@@ -228,13 +233,20 @@ async def external_export_job_results(
 
     from api.v1.endpoints.dashboard import _csv_export
 
-    fields = ["email","domain","status","score","disposable","role_based","catch_all","mx_found","smtp_valid","verified_at","syntax_valid","domain_exists","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","provider"]
-    statement = select(Email).where(Email.job_id == job_id)
+    fields = ["email","domain","status","score","disposable","role_based","catch_all","mx_found","smtp_valid","verified_at","syntax_valid","domain_exists","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","provider","delivery_score","sending_action"]
+    from models.models import JobResult
+    from schemas.schemas import EmailVerifyResponse
+    archived = await db.scalar(select(JobResult.id).where(JobResult.job_id == job_id).limit(1))
+    statement = (select(JobResult.payload).where(JobResult.job_id == job_id) if archived else
+                 select(Email).where(Email.job_id == job_id))
 
     def serialize(row):
-        e = row[0]
+        e = EmailVerifyResponse.model_validate(row[0]) if archived else row[0]
         verdict = classify_email_bucket(e.status, e.disposable, e.role_based, e.catch_all)
+        assessment = getattr(e, "assessment", None) or {}
         return {
+            "delivery_score": assessment.get("delivery_score"),
+            "sending_action": assessment.get("action"),
             "email": e.email,
             "domain": e.domain,
             "result": verdict,

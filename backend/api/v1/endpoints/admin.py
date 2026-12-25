@@ -1,5 +1,7 @@
 """Organization administrators manage only their workspace's API keys."""
 import asyncio
+import math
+import time
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -13,7 +15,8 @@ from schemas.schemas import (
     ApiKeyUsageResponse, DailyUsageItem,
 )
 from services.notification_service import async_create_notification
-from api.v1.endpoints.auth import require_admin
+from api.v1.endpoints.auth import is_platform_admin, require_admin, require_platform_admin
+from utils.config import settings
 from utils.api_key import generate_api_key
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
@@ -192,22 +195,39 @@ async def disposable_list_health():
     return get_disposable_stats()
 
 
-@router.post("/disposable-list/refresh", dependencies=[Depends(require_admin)])
+_next_refresh = 0.0
+_refresh_running = False
+
+
+@router.post("/disposable-list/refresh", dependencies=[Depends(require_platform_admin)])
 async def disposable_list_refresh():
     """Manually trigger a refresh of the disposable domain list from upstream sources."""
-    success = await asyncio.to_thread(refresh_disposable_list())
-    return {"message": "refreshed", "success": success}
+    global _next_refresh, _refresh_running
+    # Single ASGI loop. Reserve before yielding so concurrent admins share one limit.
+    now = time.monotonic()
+    if _refresh_running or now < _next_refresh:
+        delay = max(1, math.ceil(_next_refresh - now))
+        raise HTTPException(429, "Refresh already requested", headers={"Retry-After": str(delay)})
+    _next_refresh = now + settings.DISPOSABLE_REFRESH_COOLDOWN
+    _refresh_running = True
+    try:
+        success = await asyncio.to_thread(refresh_disposable_list)
+    finally:
+        _refresh_running = False
+    return {"message": "refreshed" if success else "refresh failed", "success": success}
 
 
-@router.get("/smtp-health", dependencies=[Depends(require_admin)])
-async def smtp_health():
+@router.get("/smtp-health")
+async def smtp_health(profile=Depends(require_admin)):
     """Process-level signals only. No addresses, raw replies, IPs or tenant traffic."""
     from services.smtp_health import identity_health
     from validators.smtp_policy import provider_health
-    from utils.config import settings
+    from tasks.ses_feedback import state
+    from models.tenant import organization_id
     return {
         "paused": settings.SMTP_CHECKS_PAUSED,
         "cooldown_seconds": settings.SMTP_POLICY_COOLDOWN,
-        "providers": provider_health(),
+        "providers": provider_health() if is_platform_admin(profile) else None,
+        **({"ses": state.copy()} if organization_id() == settings.SES_ORGANIZATION_ID else {}),
         "identity": await asyncio.to_thread(identity_health),
     }

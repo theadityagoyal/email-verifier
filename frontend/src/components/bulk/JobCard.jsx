@@ -1,6 +1,8 @@
+import RetryProgress from './RetryProgress'
+import { Link } from 'react-router-dom'
 import { useState } from 'react'
 import { restoreJobOriginal } from '@/services/api'
-import { ChevronRight, RotateCcw, CircleStop, FileSpreadsheet } from 'lucide-react'
+import { ChevronRight, ArrowUpRight, CheckCircle2, Clock3, RotateCcw, CircleStop, FileSpreadsheet } from 'lucide-react'
 import toast from 'react-hot-toast'
 import BulkStatusBadge from './BulkStatusBadge'
 import JobActionsMenu from './JobActionsMenu'
@@ -9,7 +11,7 @@ import ReuseMetricsPanel from './ReuseMetricsPanel'
 import { calculateJobStats, isJobActive } from '@/utils/jobUtils'
 import { formatDateTimeShortIST, formatDurationShort } from '@/utils/dateUtils'
 
-export default function JobCard({job,onTrack,expanded,onToggleExpand,onRetry,onDelete,onCancel,isCancelling}){
+export default function JobCard({job,tracking,onTrack,expanded,onToggleExpand,onRetry,onDelete,onCancel,isCancelling}){
   const [missing,setMissing]=useState(null)
   const [restoring,setRestoring]=useState(false)
   async function restore(event){
@@ -34,40 +36,71 @@ export default function JobCard({job,onTrack,expanded,onToggleExpand,onRetry,onD
     try { await navigator.clipboard.writeText(job.job_id); toast.success('Job ID copied') }
     catch { toast.error('Could not copy job ID') }
   }
+  const pending = job.retry_pending || 0
+  const stats = [
+    ['Unique',s.total,''],
+    ['Safe',s.safe,'bg-emerald-500'],
+    ['Risky',s.risky,'bg-amber-500'],
+    ['Unsafe',s.unsafe,'bg-rose-500'],
+    ['Unknown',s.unknown,'bg-slate-400'],
+  ]
+  const toggle = () => onToggleExpand(job.job_id)
   return <article className="border-t first:border-t-0">
-    <div className="flex flex-wrap items-center gap-3 p-4">
-      <button type="button" className="flex items-center gap-3 text-left flex-1 min-w-0 basis-full lg:basis-0 hover:text-[var(--primary)]"
-        onClick={()=>onToggleExpand(job.job_id)} aria-expanded={expanded}>
-        <ChevronRight size={18} className={'shrink-0 '+(expanded?'rotate-90':'')}/>
-        <FileSpreadsheet size={21} className="shrink-0 text-[var(--primary)] hidden sm:block"/>
-        <span className="min-w-0 flex-1">
-          <span title={name} className="block truncate text-sm font-semibold">{name}</span>
-          <span className="mt-1 block text-xs text-[var(--foreground-muted)]">{formatDateTimeShortIST(job.created_at)} IST{duration && ' / '+duration}</span>
-        </span>
-        <BulkStatusBadge status={job.status}/>
-      </button>
-      {onTrack && <button type="button" onClick={()=>onTrack(job.job_id)} className="text-sm font-semibold text-[var(--primary)] hover:underline">{active?"Track live":"Results"}</button>}
-      <dl className="grid grid-cols-5 w-full sm:w-auto sm:min-w-80 gap-2 text-center">
-        {[[s.total,'Unique',''],[s.safe,'Safe','text-emerald-700 dark:text-emerald-400'],[s.risky,'Risky','text-amber-700 dark:text-amber-400'],[s.unknown,'Unknown','text-slate-500'],[s.unsafe,'Unsafe','text-red-600 dark:text-red-400']].map(([n,label,color])=>
-          <div key={label}><dt className="text-xs text-[var(--foreground-muted)]">{label}</dt>
-            <dd className={'font-semibold tabular-nums '+color}>{n.toLocaleString()}</dd></div>)}
+    <div className="p-4 sm:p-5 space-y-4">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+        <button type="button" onClick={toggle} aria-expanded={!!expanded}
+          className="flex flex-1 basis-64 min-w-0 items-center gap-3 text-left group">
+          <span className="grid place-items-center shrink-0 rounded-xl h-10 w-10 bg-violet-500/10 text-[var(--primary)]">
+            <FileSpreadsheet size={21} aria-hidden="true"/>
+          </span>
+          <span className="min-w-0">
+            <span title={name} className="block truncate font-semibold group-hover:text-[var(--primary)]">{name}</span>
+            <span className="block mt-1 text-xs text-[var(--foreground-muted)]">{formatDateTimeShortIST(job.created_at)} IST{duration && <> &middot; {duration}</>}</span>
+          </span>
+          <ChevronRight size={16} aria-hidden="true" className={'shrink-0 text-[var(--foreground-muted)] transition-transform '+(expanded?'rotate-90':'')}/>
+        </button>
+        <div className="flex items-center flex-wrap gap-2 sm:ml-auto">
+          {s.processed>0 && <Link className="inline-flex items-center gap-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white px-3 h-9 text-sm font-semibold" to={'/emails?job_id='+job.job_id}>
+            Latest results <ArrowUpRight size={15} aria-hidden="true"/>
+          </Link>}
+          {job.status==='completed' && <JobDownloadMenu jobId={job.job_id} fileName={job.file_name} onMissing={setMissing}/>}
+          {job.status==='failed' && <button className="inline-flex gap-1 items-center text-sm font-medium" onClick={()=>onRetry(job.job_id)}><RotateCcw size={16}/>Retry</button>}
+          {active ? <button disabled={stopping} className="inline-flex items-center gap-1 text-sm disabled:opacity-50" onClick={()=>onCancel(job.job_id)}>
+            <CircleStop size={16}/>{stopping?'Stopping...':'Cancel'}
+          </button> : <JobActionsMenu jobId={job.job_id} onCopyId={copy} onDelete={onDelete}/>}
+        </div>
+      </div>
+      <dl aria-label="First pass results" className="grid grid-cols-2 sm:grid-cols-5 gap-y-3 rounded-xl bg-[var(--background)] px-4 py-3">
+        {stats.map(([label,value,dot],i)=>
+          <div key={label} className={i?'sm:pl-5 sm:border-l':'col-span-2 sm:col-span-1 max-sm:flex max-sm:justify-between max-sm:items-center max-sm:border-b max-sm:pb-2'}>
+            <dt className="flex items-center gap-1.5 text-xs text-[var(--foreground-muted)]">
+              {dot && <span className={'h-2 w-2 rounded-full '+dot}/>}{label}
+            </dt>
+            <dd className="text-lg font-semibold tabular-nums tracking-tight">{value.toLocaleString()}</dd>
+          </div>)}
       </dl>
-      <div className="flex items-center gap-2 sm:ml-auto lg:w-44 lg:justify-end">
-        {job.status==='completed' && <JobDownloadMenu jobId={job.job_id} fileName={job.file_name} onMissing={setMissing}/>}
-        {job.status==='failed' && <button className="inline-flex gap-1 items-center text-sm font-medium" onClick={()=>onRetry(job.job_id)}><RotateCcw size={16}/>Retry</button>}
-        {active ? <button disabled={stopping} className="inline-flex items-center gap-1 text-sm disabled:opacity-50" onClick={()=>onCancel(job.job_id)}>
-          <CircleStop size={16}/>{stopping?'Stopping...':'Cancel'}
-        </button> : <JobActionsMenu jobId={job.job_id} onCopyId={copy} onDelete={onDelete}/>}
+      {active && <div className="space-y-2">
+        <div className="flex justify-between flex-wrap gap-2 text-xs text-[var(--foreground-muted)]">
+          <span>{s.processed.toLocaleString()} of {s.total.toLocaleString()} processed {s.total>0 && '('+s.progress+'%)'}</span>
+          {!stopping && job.estimated_time_remaining>0 && <span>{formatDurationShort(null,null,job.estimated_time_remaining)} remaining</span>}
+        </div>
+        <progress className="block w-full h-2 accent-violet-600" max={s.total || 1} value={s.total?s.processed:undefined} aria-label={'Verification progress for '+name}/>
+      </div>}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        {job.status==='completed' && pending>0 ?
+          <span className="inline-flex items-center gap-1.5 text-xs text-[var(--foreground-muted)]"><CheckCircle2 size={15} className="text-emerald-600"/>First pass complete</span> :
+          <BulkStatusBadge size="sm" status={job.status}/>}
+        {pending>0 && !tracking && <button type="button" onClick={toggle} aria-expanded={!!expanded}
+          className="inline-flex items-center gap-1.5 font-medium text-xs px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-800 dark:text-amber-300">
+          <Clock3 size={13}/>{pending.toLocaleString()} retries pending
+        </button>}
+        {pending>0 && tracking && <span className="text-xs text-[var(--foreground-muted)]">{pending.toLocaleString()} retries pending</span>}
+        {job.error_count>0 && <Link className="text-xs hover:underline text-rose-700 dark:text-rose-400" to={'/emails?status=error&job_id='+job.job_id}>{job.error_count} check errors</Link>}
+        {onTrack && <button type="button" onClick={()=>onTrack(job.job_id)} className="ml-auto inline-flex gap-1 items-center text-xs font-semibold text-[var(--primary)] hover:underline">
+          {active?'Track live':'Original results'}<ChevronRight size={14}/>
+        </button>}
       </div>
     </div>
-    {(active || s.remaining>0 || s.unclassified>0) && <div className="px-4 pb-3 text-sm">
-      <div className="flex justify-between gap-2 flex-wrap">
-        <span>{s.processed.toLocaleString()} of {s.total.toLocaleString()} processed{active && s.total>0?' ('+s.progress+'%)':''}</span>
-        {active && !stopping && job.estimated_time_remaining>0 && <span>{formatDurationShort(null,null,job.estimated_time_remaining)} remaining</span>}
-        {s.unclassified>0 && <span>{s.unclassified.toLocaleString()} unclassified</span>}
-      </div>
-      {active && <progress className="block w-full mt-2 h-2 accent-[var(--primary)]" max={s.total || 1} value={s.total?s.processed:undefined} aria-label={'Verification progress for '+name}/>}
-    </div>}
     {job.status==='failed' && <p className="px-4 pb-3 text-error text-sm break-words">{job.error_message || 'Verification stopped. Retry this upload.'}</p>}
     {missing && <div className="mx-4 mb-4 rounded-lg border p-3 text-sm flex flex-wrap items-center gap-3" role="status">
       <div className="flex-1 min-w-48">
@@ -79,9 +112,9 @@ export default function JobCard({job,onTrack,expanded,onToggleExpand,onRetry,onD
         <input type="file" className="sr-only" accept=".csv,.xls,.xlsx" disabled={restoring} onChange={restore}/>
       </label>
     </div>}
-    {expanded && <section className="bg-[var(--background)] p-4 border-t">
-      <ReuseMetricsPanel job={job}/>
-      <button className="text-xs mt-3 underline break-all" onClick={copy}>Copy job ID &middot; {job.job_id}</button>
+    {(expanded || tracking) && <section className="border-t px-4 sm:px-5">
+      {job.job_id && <RetryProgress id={job.job_id} oldest={job.retry_oldest_due_seconds}/>}
+      {expanded && <ReuseMetricsPanel job={job}/>}
     </section>}
   </article>
 }

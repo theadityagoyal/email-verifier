@@ -17,7 +17,7 @@ def generate_api_key() -> tuple[str, str, str]:
         tuple: (full_key, key_hash, key_prefix)
             full_key: the plaintext key to show the user ONCE (e.g. "evp_a1b2c3...")
             key_hash: SHA-256 hex digest to store in the DB
-            key_prefix: short prefix stored in DB for display/lookup (e.g. "evp_a1b2c3d4")
+            key_prefix: short prefix stored in DB for display/lookup (e.g. "evp_a1b2c3d4e5f6")
     """
     raw = secrets.token_hex(24)  # 48 hex chars of entropy
     full_key = f"{KEY_PREFIX}_{raw}"

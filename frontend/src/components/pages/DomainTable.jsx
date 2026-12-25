@@ -20,13 +20,13 @@ const mx = {Valid:'MX found','No MX':'No MX',Unknown:'Unknown'}
 function Row({ jobId, row, checked, toggle, open, visible }) {
   const url = '/emails?domain=' + encodeURIComponent(row.domain) + '&domain_exact=1'+(jobId?'&job_id='+encodeURIComponent(jobId):'')
   const classified = row.safe_count + row.risky_count + row.unsafe_count
-  const errors = row.total_emails - classified - row.processing_count
+  const errors = row.error_count || 0
   const flags = [['disposable','Disposable'],['role_based','Role accounts'],['catch_all','Catch-all']]
   const reasons = flags.filter(([key])=>row[key+'_count'] > 0)
   const details = [...reasons.map(([,label])=>label)]
   if (row.processing_count) details.push(row.processing_count + ' pending')
   if (row.stale) details.push(row.stale+' due')
-  if (errors) details.push(errors + ' errors')
+
   return <tr className="domain-row border-t hover:bg-[var(--card-hover)]">
       <td className="pl-4">{!jobId && <input type="checkbox" aria-label={'Select '+row.domain} checked={checked} onChange={toggle}/>}</td>
       <td className={base}>
@@ -34,6 +34,10 @@ function Row({ jobId, row, checked, toggle, open, visible }) {
           <ChevronRight size={15} />
           <span className="max-w-[min(15rem,50vw)] break-all">{row.domain}</span>
         </button>
+        {(row.unknown_count>0 || errors>0) && <div className={'pl-5 mt-1 text-xs flex gap-3 '+muted}>
+          {row.unknown_count>0 && <Link className="underline" to={url+'&status=unknown'}>{row.unknown_count.toLocaleString()} unknown</Link>}
+          {errors>0 && <Link className="underline" to={url+'&status=error'}>{errors} {errors===1?'error':'errors'}</Link>}
+        </div>}
         {details.length>0 && <div className={'pl-5 mt-1 text-xs '+muted}>{details.join(' / ')}</div>}
       </td>
       <td data-label="Emails" className={base+' text-right font-medium'}>{row.total_emails.toLocaleString()}</td>

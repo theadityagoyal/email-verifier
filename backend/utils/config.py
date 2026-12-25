@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     S3_BUCKET_NAME: str = "email-verifier-uploads"
 
     # Application
+    AUTH_PROXY_HOST: str = ""
+    API_JOB_STATUS_PER_MIN: int = Field(120, ge=1)
+    API_JOB_EXPORT_PER_MIN: int = Field(10, ge=1)
     DEBUG: bool = False
     LOG_LEVEL: str = "INFO"
     CORS_ORIGINS: str = '["http://localhost:3000"]'
@@ -39,6 +42,9 @@ class Settings(BaseSettings):
 
     # SMTP
     # Fail closed until the operator has verified outbound identity and reputation.
+    SES_QUEUE_URL: str = ""
+    SES_TOPIC_ARN: str = ""
+    SES_ORGANIZATION_ID: int = 0
     SMTP_CHECKS_PAUSED: bool = True
     SMTP_POLICY_COOLDOWN: int = Field(1800, ge=60, le=86400)
     SMTP_TIMEOUT: int = 6
@@ -64,6 +70,10 @@ class Settings(BaseSettings):
     SMTP_RETRY_MULTIPLIER: float = 3.0
     # Cap on delay between retries (seconds) — 1 hour
     SMTP_RETRY_MAX_DELAY: int = 3600
+
+    # Exact workspace slug and account pairs, configured by the operator.
+    PLATFORM_ADMINS: list[tuple[str, str]] = Field(default_factory=list)
+    DISPOSABLE_REFRESH_COOLDOWN: int = Field(3600, ge=1)
 
     # Disposable email checker
     DISPOSABLE_CACHE_TTL: int = 86400  # 24 hours

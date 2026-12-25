@@ -6,6 +6,7 @@ use NullPool, while synchronous workers share a bounded thread-safe pool.
 """
 import asyncio
 import logging
+import threading
 from typing import AsyncGenerator
 from urllib.parse import urlparse, urlunparse
 
@@ -14,7 +15,6 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
@@ -44,13 +44,25 @@ def get_async_database_url() -> str:
     return settings.DATABASE_URL
 
 
-# Cross-loop background tasks only.
-async_engine: AsyncEngine = create_async_engine(
-    get_async_database_url(),
-    poolclass=NullPool,
-    connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT},
-    echo=settings.DEBUG and settings.DEBUG_SQL,  # Separate SQL echo control
-)
+# Even NullPool shares SQLAlchemy's first-connect asyncio mutex across sessions.
+# A thread with its own loop needs a separate engine, including on cold startup.
+_worker = threading.local()
+
+
+def AsyncSessionLocal():
+    loop = asyncio.get_running_loop()
+    if getattr(_worker, "loop", None) is not loop:
+        engine = create_async_engine(
+            get_async_database_url(),
+            poolclass=NullPool,
+            connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT},
+            echo=settings.DEBUG and settings.DEBUG_SQL,
+        )
+        _worker.sessions = async_sessionmaker(
+            engine, sync_session_class=WorkspaceSession, expire_on_commit=False, autoflush=False)
+        _worker.loop = loop
+    return _worker.sessions()
+
 
 # Sync Engine (Alembic / Background Tasks)
 # Unaffected by the NullPool fix above — sync DB-API connections have no
@@ -69,16 +81,6 @@ sync_engine = create_engine(
     pool_timeout=settings.DB_POOL_TIMEOUT,
     pool_recycle=settings.DB_POOL_RECYCLE,
     echo=settings.DEBUG and settings.DEBUG_SQL,
-)
-
-# Session factories
-AsyncSessionLocal = async_sessionmaker(
-    bind=async_engine,
-    class_=AsyncSession,
-    sync_session_class=WorkspaceSession,
-    expire_on_commit=False,
-    autoflush=False,
-    autocommit=False,
 )
 
 # FIX (2026-07-25): expire_on_commit=False — see module docstring FIX note.

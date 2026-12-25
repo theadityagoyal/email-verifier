@@ -331,9 +331,13 @@ def _limited_check(email, mx, timeout):
         remaining = budget.pause_seconds()
         if settings.SMTP_CHECKS_PAUSED or remaining:
             reason = "checks_paused" if settings.SMTP_CHECKS_PAUSED else "provider_paused"
-            return SmtpResult(SmtpOutcome.BLOCKED, 0, "", False, False, {
+            deferred = not settings.SMTP_CHECKS_PAUSED and budget.rate_paused()
+            outcome = SmtpOutcome.RATE_LIMITED if deferred else SmtpOutcome.BLOCKED
+            if deferred:
+                reason = "rate_cooldown"
+            return SmtpResult(outcome, 0, "", False, False, {
                 "provider": detect_provider(mx), "version": SMTP_EVIDENCE_VERSION,
-                "replies": [], "stage": "queue", "reason": reason, "outcome": "blocked",
+                "replies": [], "stage": "queue", "reason": reason, "outcome": outcome.value,
                 "remaining_seconds": remaining,
             })
         return SmtpResult(SmtpOutcome.RATE_LIMITED, 0, "", False, False, {
@@ -351,6 +355,8 @@ def _limited_check(email, mx, timeout):
         return result
     finally:
         budget.release(result, effective)
+        if result and result.smtp_code == 421:
+            result.diagnostics["remaining_seconds"] = budget.pause_seconds()
 
 
 def verify_smtp(email: str, mx_records: List[str], timeout: Optional[int] = None) -> SmtpResult:

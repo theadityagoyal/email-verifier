@@ -38,22 +38,22 @@ because they are enqueued from verify_email() itself.
 
 import asyncio
 from contextvars import copy_context
-from models.tenant import organization_ids, organization_scope
+from models.tenant import organization_id, organization_ids, organization_scope
 import threading
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import List, Optional
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import AsyncSessionLocal
 from models.models import SmtpRetryQueue, Email
-from validators.smtp_policy import needs_retry, budget_for
+from validators.smtp_policy import needs_retry, budget_for, retry_lane
 from validators.smtp_providers import mx_route
 from validators.smtp_validator import async_verify_smtp, SmtpOutcome, SmtpResult
-from validators.dns_validator import async_get_spf_record, async_get_dmarc_record
+from validators.dns_validator import optional_record, async_get_spf_record, async_get_dmarc_record
 from validators.score_calculator import (
     calculate_score,
     determine_status,
@@ -105,20 +105,48 @@ _inflight = 0
 _inflight_lock = threading.Lock()
 
 
+_last_lane = {}
+
+
+def _provider_order(routes, previous):
+    """One turn per eligible provider, oldest due route first within each turn."""
+    lanes = {}
+    for host, oldest in routes:
+        if budget_for(host).pause_seconds():
+            continue
+        lane = retry_lane(host)
+        lanes.setdefault(lane, []).append(host)
+    names = sorted(lanes)
+    if previous is not None:
+        names = [n for n in names if n > previous] + [n for n in names if n <= previous]
+    return [(name, lanes[name]) for name in names]
+
+
 async def _fetch_due_retries(db: AsyncSession, limit: int = BATCH_SIZE) -> List[SmtpRetryQueue]:
-    """Fetch pending retry rows whose next_retry_at <= now, ordered by oldest first."""
     now = utc_now_naive()
-    result = await db.execute(
-        select(SmtpRetryQueue)
-        .where(
-            SmtpRetryQueue.status == "pending",
-            SmtpRetryQueue.next_retry_at <= now,
-        )
-        .order_by(SmtpRetryQueue.next_retry_at)
-        .limit(limit)
-        .with_for_update(skip_locked=True)  # skip rows already picked by another worker
-    )
-    return list(result.scalars().all())
+    q = SmtpRetryQueue
+    due = (q.status == "pending", q.next_retry_at <= now)
+    # Inspect all due routes, not just the oldest page of one provider.
+    routes = (await db.execute(select(q.mx_host, func.min(q.next_retry_at))
+        .where(*due).group_by(q.mx_host).order_by(func.min(q.next_retry_at), q.mx_host))).all()
+    org = organization_id()
+    lanes = _provider_order(routes, _last_lane.get(org))
+    selected = []
+    for i, (name, hosts) in enumerate(lanes):
+        remaining = limit - len(selected)
+        if remaining <= 0:
+            break
+        quota = max(1, remaining // (len(lanes) - i))
+        # After throttling, allow just one retry per cycle until recovery.
+        if any(budget_for(host).reduced() for host in hosts):
+            quota = 1
+        records = (await db.scalars(select(q).where(*due, q.mx_host.in_(hosts))
+            .order_by(q.next_retry_at, q.id).limit(quota)
+            .with_for_update(skip_locked=True))).all()
+        if records:
+            selected.extend(records)
+            _last_lane[org] = name
+    return selected
 
 
 async def _claim_due_retries(limit: int) -> List[SimpleNamespace]:
@@ -131,9 +159,27 @@ async def _claim_due_retries(limit: int) -> List[SimpleNamespace]:
     pick the same rows again. No new status / migration needed.
     """
     async with AsyncSessionLocal() as db:
+        if settings.SMTP_CHECKS_PAUSED or not settings.SMTP_RETRY_ENABLED:
+            return []
         rows = await _fetch_due_retries(db, limit=limit)
         if not rows:
             await db.rollback()
+            return []
+
+        # Move cooling routes out of the due window without spending attempts.
+        # Leave other providers eligible even during a large single-provider backlog.
+        ready = []
+        seen = set()
+        now = utc_now_naive()
+        for row in rows:
+            pause = budget_for(row.mx_host).pause_seconds()
+            if pause:
+                row.next_retry_at = now + timedelta(seconds=pause)
+            elif len(ready) < limit and row.email not in seen:
+                seen.add(row.email)
+                ready.append(row)
+        if not ready:
+            await db.commit()
             return []
 
         entries = [
@@ -147,10 +193,12 @@ async def _claim_due_retries(limit: int) -> List[SimpleNamespace]:
                 max_attempts=r.max_attempts,
                 job_id=r.job_id,
             )
-            for r in rows
+            for r in ready
         ]
 
-        lease_until = utc_now_naive() + timedelta(seconds=LEASE_SECONDS)
+        lease_until = utc_now_naive().replace(microsecond=0) + timedelta(seconds=LEASE_SECONDS)
+        for entry in entries:
+            entry.lease_until = lease_until
         await db.execute(
             update(SmtpRetryQueue)
             .where(SmtpRetryQueue.id.in_([e.id for e in entries]))
@@ -185,12 +233,21 @@ async def _update_queue_entry(
     if last_response is not None:
         values["last_response"] = last_response
 
-    await db.execute(
-        update(SmtpRetryQueue)
-        .where(SmtpRetryQueue.id == queue_id, SmtpRetryQueue.status == "pending")
-        .values(**values)
-    )
-    await db.commit()
+    from sqlalchemy.exc import OperationalError
+
+    statement = update(SmtpRetryQueue).where(
+        SmtpRetryQueue.id == queue_id, SmtpRetryQueue.status == "pending"
+    ).values(**values)
+    for retry in range(3):
+        try:
+            await db.execute(statement)
+            await db.commit()
+            return
+        except OperationalError as exc:
+            await db.rollback()
+            if retry == 2 or not exc.orig.args or exc.orig.args[0] not in (1205, 1213):
+                raise
+            await asyncio.sleep(0.05 * (2 ** retry))
 
 
 async def _persist_final_result(
@@ -223,10 +280,10 @@ async def _persist_final_result(
     role = is_role_based(email)
 
     # Phase 5: SPF/DMARC presence lookups
-    spf_record = await async_get_spf_record(wire_domain(domain))
-    dmarc_record = await async_get_dmarc_record(wire_domain(domain))
-    spf_valid = spf_record is not None
-    dmarc_valid = dmarc_record is not None
+    spf_valid, dmarc_valid = await asyncio.gather(
+        optional_record(async_get_spf_record, wire_domain(domain)),
+        optional_record(async_get_dmarc_record, wire_domain(domain)),
+    )
 
     # Score using the same logic (no smtp_ambiguous_trusted on retry —
     # retries only happen for non-trusted greylisted initially)
@@ -344,9 +401,9 @@ async def _persist_final_result(
     async with AsyncSessionLocal() as session:
         # A newer foreground check may have resolved the address during backoff.
         current = (await session.execute(
-            select(Email.smtp_outcome, Email.smtp_diagnostics, Email.job_id).where(Email.email == email).with_for_update()
+            select(Email.verdict, Email.smtp_outcome, Email.smtp_diagnostics, Email.job_id).where(Email.email == email).with_for_update()
         )).first()
-        if (not current or not needs_retry(current.smtp_outcome, current.smtp_diagnostics)
+        if (not current or current.verdict != "unknown" or not needs_retry(current.smtp_outcome, current.smtp_diagnostics)
                 or current.job_id != job_id
                 or (current.smtp_diagnostics or {}).get("mx_route", mx_route(mx_records)) != mx_route(mx_records)):
             return
@@ -360,6 +417,31 @@ async def _persist_final_result(
         if domain:
             await async_upsert_domain(session, domain, mx_records, utc_now_naive())
         await session.commit()
+
+
+async def _still_unresolved(entry):
+    """Recheck the lease and latest verdict after acquiring the address lock."""
+    q = SmtpRetryQueue
+    async with AsyncSessionLocal() as db:
+        row = (await db.execute(select(q.id, q.job_id, q.attempt, q.mx_records, q.next_retry_at)
+              .where(q.email == entry.email, q.status == "pending")
+              .order_by(q.id).limit(1))).first()
+        if not row:
+            return False
+        if row.id == entry.id and (row.job_id != entry.job_id or row.attempt != entry.attempt
+                or row.mx_records != entry.mx_records or
+                (hasattr(entry, "lease_until") and row.next_retry_at != entry.lease_until)):
+            return False
+        current = (await db.execute(select(Email.verdict, Email.smtp_outcome,
+                Email.smtp_diagnostics, Email.job_id).where(Email.email == entry.email))).first()
+        if (row.id == entry.id and current and current.verdict == "unknown"
+                and current.job_id == entry.job_id
+                and needs_retry(current.smtp_outcome, current.smtp_diagnostics)
+                and (current.smtp_diagnostics or {}).get("mx_route", mx_route(entry.mx_records))
+                    == mx_route(entry.mx_records)):
+            return True
+        await _update_queue_entry(db, entry.id, entry.attempt, None, "superseded")
+        return False
 
 
 async def _retry_one(queue_entry) -> None:
@@ -393,6 +475,9 @@ async def _retry_one(queue_entry) -> None:
                     utc_now_naive() + timedelta(seconds=max(pause, 60)), "pending")
             return
 
+        if not await _still_unresolved(queue_entry):
+            return
+
         # Try the stored MX host first, then fall back to the rest
         smtp_result: SmtpResult = await async_verify_smtp(
             email=email,
@@ -402,7 +487,7 @@ async def _retry_one(queue_entry) -> None:
         logger.debug("greylist_retry_smtp_result", email=email,
                      outcome=smtp_result.outcome.value, code=smtp_result.smtp_code)
 
-        if smtp_result.diagnostics.get("reason") in ("checks_paused", "provider_paused"):
+        if smtp_result.diagnostics.get("reason") in ("checks_paused", "provider_paused", "rate_cooldown", "local_capacity"):
             delay = max(60, smtp_result.diagnostics.get("remaining_seconds", 0))
             async with AsyncSessionLocal() as db:
                 await _update_queue_entry(db, queue_entry.id, attempt,
@@ -416,7 +501,8 @@ async def _retry_one(queue_entry) -> None:
                 initial_delay = settings.SMTP_RETRY_INITIAL_DELAY
                 multiplier = settings.SMTP_RETRY_MULTIPLIER
                 max_delay = settings.SMTP_RETRY_MAX_DELAY
-                delay = min(initial_delay * (multiplier ** attempt), max_delay)
+                delay = max(smtp_result.diagnostics.get("remaining_seconds", 0),
+                            min(initial_delay * (multiplier ** attempt), max_delay))
                 next_retry_at = utc_now_naive() + timedelta(seconds=delay)
                 new_attempt = attempt + 1
 
@@ -590,11 +676,16 @@ async def _poll_loop() -> None:
                 max_concurrent=MAX_CONCURRENT_RETRIES, max_inflight=MAX_INFLIGHT_RETRIES,
                 lease_seconds=LEASE_SECONDS)
 
+    start_at = 0
     while not _retry_scheduler_stop.is_set():
         cycle_start = time.time()
 
         try:
-            for org in organization_ids():
+            orgs = sorted(organization_ids())
+            start_at %= max(1, len(orgs))
+            order = orgs[start_at:] + orgs[:start_at]
+            start_at += 1
+            for org in order:
                 with organization_scope(org):
                     with _inflight_lock:
                         inflight = _inflight

@@ -2,7 +2,8 @@
 from datetime import timedelta
 
 from sqlalchemy import select, func, case
-from models.models import DeliveryFeedback as Feedback, Domain
+from models.models import DeliveryFeedback as Feedback, Domain, Email
+from services.assessment import assess
 from utils.timezone import utc_now_naive
 from validators.smtp_providers import detect_provider
 
@@ -30,32 +31,41 @@ async def enrich_rows(db, records, items):
         return func.sum(case((Feedback.outcome == outcome, 1), else_=0)).label(outcome)
 
     counts = (select(Feedback.email_id, func.max(Feedback.checked_at).label("checked_at"),
-                     total("delivered"), total("hard_bounce"), total("soft_bounce"))
-              .where(Feedback.email_id.in_([r.id for r in records]),
+                     total("delivered"), total("hard_bounce"), total("soft_bounce"),
+                     total("complaint"), total("trap_report"))
+              .where(Feedback.outcome != "clear", Feedback.email_id.in_([r.id for r in records]),
                      Feedback.recorded_at >= utc_now_naive() - timedelta(days=30))
               .group_by(Feedback.email_id).subquery())
-    recent = await db.execute(select(Feedback, counts.c.delivered, counts.c.hard_bounce, counts.c.soft_bounce)
+    recent = await db.execute(select(Feedback, counts.c.delivered, counts.c.hard_bounce, counts.c.soft_bounce,
+                                     counts.c.complaint, counts.c.trap_report)
                               .join(counts, (Feedback.email_id == counts.c.email_id) &
                                             (Feedback.checked_at == counts.c.checked_at)))
     history = {event.email_id: dict(
         latest=event.outcome, recorded_at=event.recorded_at, checked_at=event.checked_at,
-        delivered=int(delivered), hard_bounce=int(hard), soft_bounce=int(soft))
-        for event, delivered, hard, soft in recent}
+        delivered=int(delivered), hard_bounce=int(hard), soft_bounce=int(soft),
+        complaint=int(complaints), trap_report=int(traps))
+        for event, delivered, hard, soft, complaints, traps in recent}
+    stats = await db.execute(select(Email.domain, func.count(), total("hard_bounce"))
+        .join(Feedback, Feedback.email_id == Email.id)
+        .where(Email.domain.in_({r.domain for r in records}), Feedback.outcome.in_(["delivered", "hard_bounce"]),
+               Feedback.recorded_at >= utc_now_naive() - timedelta(days=30)).group_by(Email.domain))
+    by_domain = {domain: (count, int(hard)) for domain, count, hard in stats}
     for row, item in zip(records, items):
         item.mail_provider, item.provider_source = provider_for(row.smtp_diagnostics, routes.get(row.domain))
         item.delivery_history = history.get(row.id)
+        item.assessment = assess(item, item.delivery_history, by_domain.get(row.domain))
     return items
 
 
 async def provider_metrics(db):
     # Count only explicitly reported outcomes. Soft bounces are inconclusive.
     rows = await db.execute(select(Feedback.provider, Feedback.verdict, Feedback.outcome, func.count())
-        .where(Feedback.recorded_at >= utc_now_naive() - timedelta(days=30))
+        .where(Feedback.outcome != "clear", Feedback.recorded_at >= utc_now_naive() - timedelta(days=30))
         .group_by(Feedback.provider, Feedback.verdict, Feedback.outcome).order_by(Feedback.provider))
     groups = {}
     for provider, verdict, outcome, count in rows:
         group = groups.setdefault(provider, dict(provider=provider, reports=0, delivered=0,
-            hard_bounce=0, soft_bounce=0, safe_bounced=0, unsafe_delivered=0,
+            hard_bounce=0, soft_bounce=0, complaint=0, trap_report=0, safe_bounced=0, unsafe_delivered=0,
             comparable=0, matched=0))
         group["reports"] += count
         group[outcome] += count

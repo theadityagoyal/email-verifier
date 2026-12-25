@@ -47,6 +47,10 @@ _resolver = _make_resolver()
 _retry_resolver = _make_resolver(timeout=DNS_RETRY_TIMEOUT)
 
 
+class LookupUnavailable(TimeoutError):
+    """No definitive DNS answer. Never treat this as a negative record."""
+
+
 def check_domain_exists(domain: str) -> bool:
     """
     Check if a domain exists by querying for A or MX records.
@@ -60,11 +64,7 @@ def check_domain_exists(domain: str) -> bool:
     Note:
         Returns False immediately for NXDOMAIN (domain definitively doesn't exist).
         On a network-level timeout across all record types/servers, we retry once
-        with a more patient resolver before giving up. If DNS is still unreachable
-        after the retry, we assume the domain exists (benefit of the doubt) rather
-        than silently tanking a legitimate recipient's score because of a transient
-        network hiccup — a false "doesn't exist" is far more costly to a marketing
-        sender than a false "exists".
+        with a more patient resolver. Raise LookupUnavailable if still inconclusive.
     """
     domain = domain.lower().strip()
     if not domain or "." not in domain:
@@ -81,7 +81,7 @@ def check_domain_exists(domain: str) -> bool:
         except dns.resolver.NXDOMAIN:
             logger.debug("dns_domain_not_found", domain=domain)
             return False
-        except dns.exception.Timeout:
+        except (dns.exception.Timeout, dns.resolver.NoNameservers):
             saw_timeout = True
             continue
         except dns.resolver.NoAnswer as exc:
@@ -101,7 +101,7 @@ def check_domain_exists(domain: str) -> bool:
                 logger.debug("dns_retry_query_failed", domain=domain, record_type=rtype, error=str(exc))
                 continue
 
-        raise TimeoutError("Domain lookup inconclusive")
+        raise LookupUnavailable("Domain lookup inconclusive")
 
     logger.debug("dns_no_records_found", domain=domain)
     return False
@@ -144,7 +144,7 @@ def get_mx_records(domain: str) -> list[str]:
     except dns.resolver.NoAnswer:
         pass
     except dns.exception.DNSException as exc:
-        raise RuntimeError("MX lookup unavailable") from exc
+        raise LookupUnavailable("MX lookup unavailable") from exc
 
     if mx_timed_out:
         try:
@@ -162,7 +162,7 @@ def get_mx_records(domain: str) -> list[str]:
         except dns.resolver.NoAnswer:
             pass
         except Exception as exc:
-            raise TimeoutError("MX lookup unavailable") from exc
+            raise LookupUnavailable("MX lookup unavailable") from exc
 
     # Fallback to A record if no MX records found
     try:
@@ -172,7 +172,7 @@ def get_mx_records(domain: str) -> list[str]:
     except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         pass
     except dns.exception.DNSException as exc:
-        raise RuntimeError("Address lookup unavailable") from exc
+        raise LookupUnavailable("Address lookup unavailable") from exc
 
     logger.debug("dns_no_mx_or_a_records", domain=domain)
     return []
@@ -276,3 +276,11 @@ async def async_get_dmarc_record(domain: str) -> Optional[str]:
         str | None: DMARC record string if found, None otherwise
     """
     return await asyncio.to_thread(get_dmarc_record, domain)
+
+
+async def optional_record(lookup, domain):
+    try:
+        return (await lookup(domain)) is not None
+    except (dns.exception.DNSException, LookupUnavailable, OSError, TimeoutError) as exc:
+        logger.warning("optional_dns_unavailable", record=getattr(lookup, "__name__", "TXT"), error=type(exc).__name__)
+        return None

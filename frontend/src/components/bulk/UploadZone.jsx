@@ -2,7 +2,7 @@ import { UploadCloud, FileSpreadsheet, X, Upload, Loader2 } from 'lucide-react'
 import Button from '@/components/ui/Button'
 
 export default function UploadZone({dragActive,onDragEnter,onDragLeave,onDragOver,onDrop,fileInputRef,onFileSelect,
-  selectedFile,preview,onRemoveFile,onUpload,uploadPending,maxFileSizeMB,forceFresh,onForceFreshChange}){
+  selectedFile,preview,split,onSplit,inspect,onRemoveFile,onUpload,uploadPending,maxFileSizeMB,forceFresh,onForceFreshChange}){
   return <div className="card !p-4">
     <input type="file" ref={fileInputRef} className="hidden" onChange={onFileSelect} accept=".csv,.xlsx,.xls" disabled={uploadPending}/>
     {!selectedFile ? <div onDragEnter={onDragEnter} onDragLeave={onDragLeave} onDragOver={onDragOver} onDrop={onDrop}
@@ -20,16 +20,29 @@ export default function UploadZone({dragActive,onDragEnter,onDragLeave,onDragOve
           <p className="font-semibold break-all">{selectedFile.name}</p>
           <p className="text-sm text-[var(--foreground-muted)]">{Math.ceil(selectedFile.size/1024).toLocaleString()} KB</p>
         </div>
-        <button type="button" aria-label="Remove file" className="p-2" disabled={uploadPending} onClick={onRemoveFile}><X size={18}/></button>
+        <button type="button" aria-label="Remove file" className="p-2" disabled={uploadPending || preview?.loading} onClick={onRemoveFile}><X size={18}/></button>
       </div>
       <div role="status" className="bg-[var(--background)] p-3 rounded-lg text-sm">
         {!preview || preview.loading?'Reading file...':preview.problem?<span className="text-error">{preview.problem}</span>:
           preview.supported?<div className="flex flex-wrap gap-4">
-            <strong>{preview.unique.toLocaleString()} unique addresses</strong>
-            <span>{preview.duplicates.toLocaleString()} duplicates</span><span>{preview.skipped.toLocaleString()} skipped</span>
+            <strong>{(split?preview.expandedUnique:preview.unique).toLocaleString()} unique entries</strong>
+            <span>{(split?preview.expandedDuplicates:preview.duplicates).toLocaleString()} duplicates</span><span>{preview.skipped.toLocaleString()} skipped</span>
             <span>Column &middot; {preview.emailColumn}</span>
           </div>:'Address and duplicate counts will appear after upload.'}
       </div>
+      {preview && !preview.loading && !preview.problem && (!preview.supported || preview.multiple>0 || preview.inspected) &&
+        <div className="rounded-lg border p-3 text-sm space-y-2">
+          {preview.multiple>0 && <p>{preview.multiple} rows contain multiple @ signs. Unsplit lists may be marked invalid.</p>}
+          {!preview.inspected ? <button type="button" disabled={uploadPending} className="underline font-medium" onClick={inspect}>Send file for split preview only</button> : <>
+            <p>{preview.splittable} rows can be split. {preview.multiple-preview.splittable} need manual review.</p>
+            {!!preview.review.length && <p>Check rows {preview.review.join(', ')}.</p>}
+            {preview.splittable>0 && <>
+              <p>{preview.examples.map(x=>'Row '+x.row+' gives '+x.addresses+' addresses').join(' / ')}</p>
+              <label className="flex gap-2 items-start"><input type="checkbox" checked={split} disabled={uploadPending} onChange={e=>onSplit(e.target.checked)}/>
+                Split complete lists before verification. The stored CSV and export will repeat the other columns for each address. Your local file stays unchanged.</label>
+            </>}
+          </>}
+        </div>}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <label className="flex items-start gap-2 cursor-pointer text-sm">
           <input type="checkbox" className="mt-1 accent-[var(--primary)]" checked={forceFresh} disabled={uploadPending} onChange={e=>onForceFreshChange(e.target.checked)}/>

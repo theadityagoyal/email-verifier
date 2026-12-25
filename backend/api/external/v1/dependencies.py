@@ -12,7 +12,8 @@ from models.models import ApiKey
 from models.database import api_engine
 from models.tenant import current_org
 from utils.api_key import hash_api_key
-from utils.rate_limiter import verify_rate_limiter, bulk_rate_limiter
+from utils.config import settings
+from utils.rate_limiter import RateLimiter, verify_rate_limiter, bulk_rate_limiter
 from utils.usage_logger import log_api_usage
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
@@ -21,9 +22,13 @@ logger = get_logger(__name__)
 
 
 def _endpoint_from_path(request: Request) -> str:
-    """Best-effort endpoint classification for usage logging, based on the
-    request path (/verify vs /bulk*)."""
-    return "bulk" if "/bulk" in request.url.path else "verify"
+    # Use the route template so a job ID like "bulk" cannot affect the label.
+    path = request.scope["route"].path
+    if path.endswith("/jobs/{job_id}/export"):
+        return "job_export"
+    if path.endswith("/jobs/{job_id}"):
+        return "job_status"
+    return "bulk" if path.endswith("/bulk") else "verify"
 
 
 async def _get_api_key_from_db(x_api_key: str) -> ApiKey | None:
@@ -82,9 +87,6 @@ async def get_api_key(
             detail={"code": "revoked_api_key", "message": "This API key has been revoked"},
         )
 
-    # Update last_used_at (short-lived session)
-    await _update_last_used(api_key.id)
-
     return api_key
 
 
@@ -107,6 +109,7 @@ async def rate_limit_verify(
             },
             headers={"Retry-After": str(retry_after)},
         )
+    await _update_last_used(api_key.id)
     return api_key
 
 
@@ -129,4 +132,22 @@ async def rate_limit_bulk(
             },
             headers={"Retry-After": str(retry_after)},
         )
+    await _update_last_used(api_key.id)
+    return api_key
+
+
+job_limiter = RateLimiter()
+
+
+async def rate_limit_job(request: Request, api_key: ApiKey = Depends(get_api_key)) -> ApiKey:
+    operation = _endpoint_from_path(request)
+    limit = (settings.API_JOB_EXPORT_PER_MIN if operation == "job_export"
+             else settings.API_JOB_STATUS_PER_MIN)
+    allowed, delay = job_limiter.check(f"{operation}:{api_key.id}", limit, 60)
+    if not allowed:
+        await log_api_usage(api_key.id, operation, 429)
+        raise HTTPException(429, detail={"code": "rate_limit_exceeded",
+            "message": f"Job request limit exceeded ({limit}/min). Retry after {delay}s."},
+            headers={"Retry-After": str(delay)})
+    await _update_last_used(api_key.id)
     return api_key

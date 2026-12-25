@@ -92,7 +92,7 @@ export default function EmailResults({jobId,rows,selected=[],setSelected,byDomai
         const name = row.email
         const expanded = open===name
         const trace = row.smtp_diagnostics
-        const reason = getStatusBucket(row)==='unknown' && (trace?.policy_detail || ['checks_paused','provider_paused','non_public_mx'].includes(trace?.reason))
+        const reason = getStatusBucket(row)==='unknown' && (trace?.policy_detail || ['checks_paused','provider_paused','non_public_mx','rate_cooldown','rate_limited','local_capacity'].includes(trace?.reason))
           ? {shortReason:reasonLabel(row),fullReason:guidance(row)} : getVerificationReason(row)
         return <Fragment key={name}>
           <tr className={'email-result border-t hover:bg-[var(--card-hover)] '+(selected.includes(name)||expanded?'bg-[var(--card-hover)]':'')}>
@@ -109,6 +109,8 @@ export default function EmailResults({jobId,rows,selected=[],setSelected,byDomai
                   {row.smtp_diagnostics?.gateway?'Gateway':'Provider'} {row.mail_provider || (row.smtp_diagnostics?.provider!=='Other' && row.smtp_diagnostics?.provider) || 'unknown'}
                   {row.provider_source==='mx'?' (MX)':''}
                 </span>
+                {!!row.delivery_history?.complaint && <strong className="text-red-600">Complaint</strong>}
+                {!!row.delivery_history?.trap_report && <strong className="text-red-600">Reported spam trap</strong>}
                 {row.delivery_history?.latest==='hard_bounce' && <strong className="text-red-600">Hard bounce</strong>}
                 {row.delivery_history?.latest==='soft_bounce' && <strong className="text-amber-600">Soft bounce</strong>}
               </div>

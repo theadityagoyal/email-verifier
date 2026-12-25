@@ -153,16 +153,25 @@ const normalizeEmail = (email) => ({
 export const verifyEmail = (email, forceFresh = false) =>
   apiEnhanced.post('/verify-email', { email }, { params: { force_fresh: forceFresh } }).then((r) => normalizeEmail(r.data))
 
-export const bulkUpload = (file, forceFresh = false) => {
+export const previewBulk = (file) => {
+  const form = new FormData()
+  form.append('file',file)
+  return apiEnhanced.post('/bulk-preview',form,{headers:{'Content-Type':'multipart/form-data'}}).then(r=>r.data)
+}
+
+export const bulkUpload = (file, forceFresh = false, splitMultiple = false) => {
   const form = new FormData()
   form.append('file', file)
   return apiEnhanced.post('/bulk-upload', form, {
     headers: { 'Content-Type': 'multipart/form-data' },
-    params: { force_fresh: forceFresh },
+    params: { force_fresh: forceFresh, split_multiple: splitMultiple },
   }).then((r) => r.data)
 }
 
 // ── Jobs ───────────────────────────────────────────────────────────────────
+
+export const getJobRetries = (jobId,signal) =>
+  apiEnhanced.get('/jobs/'+encodeURIComponent(jobId)+'/retries',{signal}).then(r=>r.data)
 
 export const getJobActivity = (jobId, params, signal) =>
   apiEnhanced.get('/jobs/'+encodeURIComponent(jobId)+'/activity', {params,signal}).then(r=>r.data)
@@ -178,7 +187,9 @@ export const exportJobResults = (jobId, filter = 'all') =>
   `${apiEnhanced.defaults.baseURL}/jobs/${jobId}/export${filter && filter !== 'all' ? `?filter=${filter}` : ''}`
 
 export async function downloadJobResults(jobId, filter, filename) {
-  const response = await workspaceFetch(exportJobResults(jobId, filter), {cache:'no-store'})
+  const latest = filter === 'latest'
+  const url = latest ? exportJobResults(jobId)+'?latest=true' : exportJobResults(jobId, filter)
+  const response = await workspaceFetch(url, {cache:'no-store'})
   if (!response.ok) {
     const error = new Error('Download failed. Please retry.')
     error.status = response.status

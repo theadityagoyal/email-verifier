@@ -4,8 +4,8 @@ export const statuses = {safe:'Safe',risky:'Risky',unsafe:'Unsafe',unknown:'Unkn
 export const reasons = {
   smtp_rejected:'Mailbox rejected', catch_all:'Catch-all', disposable:'Disposable address',
   role_based:'Role account', domain_not_found:'Domain not found', invalid_syntax:'Invalid format',
-  mx_missing:'No mail servers', mailbox_full:'Mailbox full', temp_failure:'Inconclusive check',
-  unconfirmed:'Mailbox unconfirmed', provider_risk:'High-risk provider', unknown:'Inconclusive verification',
+  mx_missing:'No mail servers', mailbox_full:'Mailbox full', temp_failure:'Temporary failure or block',
+  unconfirmed:'Mailbox unconfirmed', provider_risk:'High-risk provider', unknown:'Other inconclusive responses',
 }
 
 export const indicators = {

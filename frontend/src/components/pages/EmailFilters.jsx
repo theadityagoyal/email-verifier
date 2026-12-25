@@ -54,7 +54,7 @@ export default function EmailFilters({filters,sort,change,search,setSearch,domai
       </label>
     </div>
     {more && <div className="grid gap-3 grid-cols-2 lg:grid-cols-3 border-t pt-3">
-      <Select label="Reason" choices={reasons} placeholder="All reasons" value={filters.reason} onChange={reason=>change({reason})}/>
+      <Select label="Primary reason" choices={reasons} placeholder="All reasons" value={filters.reason} onChange={reason=>change({reason})}/>
       <label>{filters.domain_exact?'Exact domain':'Domain contains'}
         <input className={control+' mt-1.5'} value={domain} placeholder="example.com" onChange={e=>setDomain(e.target.value)}/></label>
       <Select label="Address flags" choices={flags} placeholder="All addresses" value={filters.flagged} onChange={flagged=>change({flagged})}/>

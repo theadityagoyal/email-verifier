@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { ArrowRight, Building2, Eye, EyeOff, LockKeyhole, Mail, MailCheck } from 'lucide-react'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { workspaceQueries } from './services/workspaceQueries'
 import { auth, forgetSession } from './services/session'
 import RouteFallback from './components/ui/RouteFallback'
 import PasswordRecovery from './components/PasswordRecovery'
@@ -14,6 +16,18 @@ export default function Workspace({ children }) {
     return <PasswordRecovery key={pathname} reset={pathname === '/reset-password'} />
   }
   return <WorkspaceSession>{children}</WorkspaceSession>
+}
+
+function SessionQueries({ user, signOut, children }) {
+  const [client] = useState(() => workspaceQueries(user.organization_id))
+  useEffect(() => () => client.clear(), [client])
+  return (
+    <QueryClientProvider client={client}>
+      <Context.Provider value={{ user, signOut: () => signOut(client) }}>
+        {children}
+      </Context.Provider>
+    </QueryClientProvider>
+  )
 }
 
 function WorkspaceSession({ children }) {
@@ -56,15 +70,17 @@ function WorkspaceSession({ children }) {
     }
   }
 
-  async function signOut() {
+  async function signOut(client) {
     try { await auth('logout') } catch { /* Clear credentials even if offline. */ }
+    client.clear()
     forgetSession()
   }
 
   if (user) {
     if (signup || location.pathname === '/login') return <Navigate to={location.state?.from || '/'} replace />
     const identity = { ...user, initials: user.organization.slice(0, 2).toUpperCase() }
-    return <Context.Provider value={{ user: identity, signOut }}>{children}</Context.Provider>
+    return <SessionQueries key={JSON.stringify([user.organization_id, user.email, user.role])}
+      user={identity} signOut={signOut}>{children}</SessionQueries>
   }
   if (busy && sessionStorage.getItem('workspaceToken')) return <RouteFallback />
   if (!signup && location.pathname !== '/login') return <Navigate to="/login" state={{ from: location }} replace />

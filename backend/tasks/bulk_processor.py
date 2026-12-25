@@ -35,7 +35,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import select, update, case
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, DBAPIError
 
 from models.database import SyncSessionLocal
@@ -43,7 +43,7 @@ from utils import job_metrics
 from models.models import Job, JobStatus, NotificationType, NotificationPriority
 from services.email_service import verify_email
 from services.job_activity import track_verification
-from services.domain_service import sync_upsert_email_processing
+from models.models import JobResult
 from services.notification_service import sync_create_notification
 from utils.email_utils import detect_email_column, unique_upload_emails
 from utils.file_utils import local_upload_path, read_upload_file, FileReadError
@@ -175,87 +175,29 @@ def _is_cancel_requested(job_id: str) -> bool:
 
 @track_verification
 def verify_single_email_sync(email: str, job_id: str | None = None, force_fresh: bool = False):
-    """Verify a single email synchronously (for thread pool execution).
-
-    NOTE (smart verification reuse): the actual Email/Domain row persistence
-    no longer happens here — services/email_service.verify_email() does it
-    internally. This function still owns the "mark processing" pre-step and
-    the job counters. Its own DB session here was ALREADY short-lived
-    (opened/closed per call) — this was never part of the "lost connection"
-    bug, left unchanged apart from routing through _run_with_retry for the
-    same disconnect-safety.
-
-    Args:
-        force_fresh: If True, bypass TTL cache and force fresh DNS/SMTP checks
-    """
-    domain = email.split('@')[-1].lower() if '@' in email else ''
-    now = utc_now_naive()
-
-    def _mark_processing(db, email, domain, job_id, now):
-        try:
-            sync_upsert_email_processing(db, email, domain, job_id, now)
-            db.commit()
-        except Exception as processing_error:
-            db.rollback()
-            logger.warning(
-                f"Failed to mark email as processing for {email}: {str(processing_error)}",
-                exc_info=False,
-            )
-            # Continue anyway - verification will still run
-
-    try:
-        _run_with_retry(_mark_processing, email, domain, job_id, now)
-    except Exception:
-        # _mark_processing already swallows its own errors; this outer
-        # try/except only guards against _run_with_retry exhausting
-        # retries on a genuine disconnect — still fine to continue, the
-        # real verification below doesn't depend on this pre-step.
-        pass
-
+    """Verification saves the result and its progress in one transaction."""
     loop = _get_thread_event_loop()
-    result = loop.run_until_complete(verify_email(email, job_id=job_id, force_fresh=force_fresh))
-
-    if job_id:
-        def _update(db, job_id, result):
-            _update_job_counter(db, job_id, result)
-            db.commit()
-
-        try:
-            _run_with_retry(_update, job_id, result)
-        except Exception as exc:
-            logger.error("job_counter_update_failed", email=email, job_id=job_id, error=str(exc), exc_info=True)
-            # Don't raise — the email's own result already persisted via
-            # verify_email()'s own upsert. Losing one counter update is far
-            # better than crashing the whole job.
-
+    async def bounded_check():
+        # A stalled worker must finish before the watchdog declares the job orphaned.
+        async with asyncio.timeout(180):
+            return await verify_email(email, job_id=job_id, force_fresh=force_fresh)
+    result = loop.run_until_complete(bounded_check())
     return result.model_dump(mode="json")
 
 
-def _update_job_counter(db, job_id: str, result) -> None:
-    """Update job counters, progress, and smart-reuse metrics for a single
-    email verification result. Caller owns commit().
-
-    NOTE on locking strategy: this used to SELECT ... FOR UPDATE the Job row,
-    mutate it in Python, then let the caller commit — the row lock held
-    across up to SMTP_MAX_WORKERS (20) concurrent threads all fighting over
-    the SAME row for the SAME job. Under load that serializes hard and can
-    hit "Lock wait timeout exceeded" — which is a genuine SQL error, not a
-    "lost connection", so _run_with_retry's _is_transient_disconnect() check
-    does NOT retry it. It propagates up to verify_single_email_sync's
-    except-Exception, which by design only logs and swallows it (to avoid
-    crashing the whole job over one counter update) — but that means the
-    increment for THIS email is silently lost, and job.processed then never
-    reaches job.total, leaving the job stuck showing "Processing" forever
-    even though every email was actually verified.
-
-    Fix: do the counter increments as a single atomic UPDATE using
-    column-level arithmetic (processed = processed + 1, etc.) instead —
-    MySQL performs the read-modify-write atomically inside that one
-    statement, with the row lock held only for the statement's own duration
-    rather than across a SELECT + Python computation + second write. A
-    lock-wait error here is now retried a few times in-place before giving
-    up, instead of being dropped on the first hit.
-    """
+def _update_job_counter(db, job_id, result):
+    """Serialize checkpoints per job. Retried commits cannot increment twice."""
+    job = db.scalar(select(Job).where(Job.job_id == job_id).with_for_update())
+    if job is None:
+        raise RuntimeError("Missing bulk job")
+    if db.scalar(select(JobResult.id).where(JobResult.job_id == job_id,
+                                            JobResult.email == result.email).with_for_update()):
+        return
+    if job.status != JobStatus.processing or job.processed >= job.total:
+        raise RuntimeError("Inactive bulk job")
+    db.add(JobResult(job_id=job_id, email=result.email, bucket=result.result,
+                     payload=result.model_dump(mode="json")))
+    db.flush()
     status = result.status
     now = utc_now_naive()
 
@@ -273,45 +215,14 @@ def _update_job_counter(db, job_id: str, result) -> None:
     reused_inc, dns_saved_inc, smtp_saved_inc = job_metrics.check_reuse(result)
     newly_verified_inc = int(bucket in {"safe", "risky", "unsafe"} and not reused_inc)
 
-    last_exc = None
-    for attempt in range(3):
-        try:
-            db.execute(
-                update(Job)
-                .where(Job.job_id == job_id)
-                .values(
-                    processed=Job.processed + 1,
-                    verified=Job.verified + verified_inc,
-                    invalid=Job.invalid + invalid_inc,
-                    risky=Job.risky + risky_inc,
-                    reused_results=Job.reused_results + reused_inc,
-                    newly_verified=Job.newly_verified + newly_verified_inc,
-                    dns_checks_saved=Job.dns_checks_saved + dns_saved_inc,
-                    smtp_checks_saved=Job.smtp_checks_saved + smtp_saved_inc,
-                    started_at=case((Job.started_at.is_(None), now), else_=Job.started_at),
-                )
-            )
-            last_exc = None
-            break
-        except OperationalError as exc:
-            db.rollback()
-            last_exc = exc
-            logger.warning("job_counter_update_retry", job_id=job_id, attempt=attempt + 1, error=str(exc))
-            time.sleep(0.05 * (attempt + 1))
-
-    if last_exc is not None:
-        # All in-place retries exhausted — let it propagate so
-        # _run_with_retry / the caller's logging still sees it (this is
-        # now a rare fallback, not the common path it used to be).
-        raise last_exc
-
-    # Non-locking read-back of the values we just wrote, to compute the
-    # derived fields below (progress %, stage, ETA, terminal status). No
-    # FOR UPDATE needed — we already own the committed-within-this-txn
-    # increment from the UPDATE above (same session sees its own writes).
-    job = db.execute(select(Job).where(Job.job_id == job_id)).scalar_one_or_none()
-    if not job:
-        return
+    job.processed += 1
+    job.verified += verified_inc
+    job.invalid += invalid_inc
+    job.risky += risky_inc
+    job.reused_results += reused_inc
+    job.newly_verified += newly_verified_inc
+    job.dns_checks_saved += dns_saved_inc
+    job.smtp_checks_saved += smtp_saved_inc
 
     progress_percent = 0
     current_stage = job.current_stage
@@ -351,16 +262,12 @@ def _update_job_counter(db, job_id: str, result) -> None:
             completed_at = completed_at or now
             current_stage = 'completed'
 
-    values = {
-        "progress_percent": progress_percent,
-        "current_stage": current_stage,
-        "estimated_time_remaining": estimated_time_remaining,
-        "completed_at": completed_at,
-    }
+    job.progress_percent = progress_percent
+    job.current_stage = current_stage
+    job.estimated_time_remaining = estimated_time_remaining
+    job.completed_at = completed_at
     if new_status is not None:
-        values["status"] = new_status
-
-    db.execute(update(Job).where(Job.job_id == job_id).values(**values))
+        job.status = new_status
 
 
 def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", force_fresh: bool = False) -> None:
@@ -429,20 +336,17 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
         def _set_totals(db, job_id, total, duplicate_emails_removed):
             job = db.execute(select(Job).where(Job.job_id == job_id)).scalar_one_or_none()
             if not job:
-                return
+                return set()
             job.total = total
             job.duplicate_emails_removed = duplicate_emails_removed
-            job.processed = 0
-            job.verified = 0
-            job.invalid = 0
-            job.risky = 0
-            job.reused_results = 0
-            job.newly_verified = 0
-            job.dns_checks_saved = 0
-            job.smtp_checks_saved = 0
+            saved = set(db.scalars(select(JobResult.email).where(JobResult.job_id == job_id)))
+            if len(saved) != job.processed or not saved.issubset(emails):
+                raise RuntimeError("Checkpoint mismatch. Upload the original file as a new job.")
             db.commit()
+            return saved
 
-        _run_with_retry(_set_totals, job_id, len(emails), duplicate_emails_removed)
+        saved = _run_with_retry(_set_totals, job_id, len(emails), duplicate_emails_removed)
+        emails = [address for address in emails if address not in saved]
 
         logger.info(
             "bulk_job_processing",

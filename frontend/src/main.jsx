@@ -2,21 +2,10 @@ import React, { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import toast, { Toaster, useToasterStore } from 'react-hot-toast'
 import App from './App'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 
 import Workspace from './Workspace'
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 20000,
-      retry: (count, error) => count < 1 && (!error.status || error.status >= 500),
-      retryDelay: 2000,
-    },
-  },
-})
 
 function NotificationToasts() {
   const { toasts } = useToasterStore()
@@ -34,18 +23,18 @@ function bootstrap() {
   createRoot(document.getElementById('root')).render(
     <React.StrictMode>
       <BrowserRouter>
-        <QueryClientProvider client={queryClient}>
-          <ErrorBoundary>
-            <Workspace><App /></Workspace>
-            <NotificationToasts />
+        <ErrorBoundary>
+          <Workspace>
+            <App />
             {/* React Query Devtools - only in development */}
             {process.env.NODE_ENV === 'development' && (
               <Suspense fallback={null}>
                 <ReactQueryDevtools initialIsOpen={false} />
               </Suspense>
             )}
-          </ErrorBoundary>
-        </QueryClientProvider>
+          </Workspace>
+          <NotificationToasts />
+        </ErrorBoundary>
       </BrowserRouter>
     </React.StrictMode>
   )

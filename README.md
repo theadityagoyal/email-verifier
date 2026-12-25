@@ -4,19 +4,42 @@ An organization-based email verification service with an internal analytics dash
 
 ---
 
+## Local verification
+
+Use the existing [development app](http://localhost:8080/) and sign in to organization ID `qa` for local UI, API and bulk verification tests. Reuse this workspace and keep test records within it. Use synthetic data and controlled recipients. SMTP settings apply to all organizations on this backend.
+
+Run unit tests with mocked providers. Keep `TEST_TENANTS=1` migration and tenant-creation tests in CI on disposable MySQL. They create extra workspaces and must not target the shared development database.
+
 ## Mail providers and delivery feedback
 
 Email List shows the provider identified from the responding MX or the saved mail route. A gateway can hide the mailbox host. Unknown means that the available evidence did not identify a supported provider. No extra SMTP check runs when opening the list.
 
-Expand a completed address as a workspace admin and select Delivered, Hard bounce or Soft bounce using evidence from your sending system. This installation accepts manual reports through the UI or authenticated POST /api/v1/emails/feedback. It does not subscribe to an external mail service. Send email, the exact verified_at from the current list row, and outcome (delivered, hard_bounce, soft_bounce or clear). A stale report returns HTTP 409. Reporting the same cached check again corrects the existing sample. Deleting an address deletes its reports.
+Expand a completed address as a workspace admin and select Delivered, Hard bounce, Soft bounce, Complaint or Reported spam trap using evidence from your sending system. This installation accepts manual reports through the UI or authenticated POST /api/v1/emails/feedback. Optional automatic SES ingestion is described below. Send email, the exact verified_at from the current list row, and outcome (delivered, hard_bounce, soft_bounce, complaint, trap_report or clear). A stale report returns HTTP 409. Reporting the same cached check again corrects the existing sample. Clearing feedback keeps a manual marker for that check. It is excluded from history, metrics and guidance, and prevents delayed SES events from restoring a report. A new manual outcome can replace it. Deleting an address deletes its reports.
 
 Delivery by provider uses workspace reports recorded in the past 30 days. Agreement counts Safe with Delivered and Unsafe with Hard bounce, divided by reports with these two verdicts and these two delivery outcomes. It excludes soft bounces and ambiguous verdicts. This is a selected sample. A bounce can also reflect a sender policy. A previous delivery never upgrades a catch-all to Safe. History informs sending guidance separately from the SMTP score.
+
+### Delivery guidance and reporting
+
+The verification API returns an additional `assessment` object. The original score and mailbox verdict continue to describe the check. Use `assessment.action` for sending guidance. A hold flag is advisory. This app does not block sends in your ESP. Keep permanent complaint suppression in the sending system. The evidence window is 30 days. Trap reports require explicit evidence from a workspace admin. There is no live trap list.
+
+The delivery score is a rules-based index. An inconclusive or blocked check has no score. A catch-all with previous delivery is capped at 70, other catch-alls at 50. A gateway-only Safe result requires confirmation. At least 10 delivered or hard-bounce reports with at least half hard bounces cap the domain at 60. Temporary failures cap the score at 50. Disposable addresses, complaints, reported traps and the latest hard bounce trigger a hold. These thresholds are starting assumptions. Review them against actual outcomes. Dashboard alerts and agreement counts refresh every minute while the page is open.
+
+### Optional SES feedback
+
+1. Create a dedicated SES configuration set with Delivery, Bounce and Complaint events published to an SNS topic. Attach the set to outgoing mail for exactly one workspace. Use the [SES event format](https://docs.aws.amazon.com/ses/latest/dg/event-publishing-retrieving-sns-contents.html).
+2. Subscribe a dedicated standard SQS queue in the same AWS account and region. Keep raw delivery off. Allow only the expected topic to send messages using the [AWS policy example](https://docs.aws.amazon.com/sns/latest/dg/sns-access-policy-use-cases.html). Restrict other writers and publishers. The queue policy is the trust boundary. Configure a dead-letter queue for malformed events. Grant the backend role sqs:ReceiveMessage and sqs:DeleteMessage on this queue.
+3. Configure `SES_QUEUE_URL`, `SES_TOPIC_ARN` and the numeric `SES_ORGANIZATION_ID` together in the backend environment. Leave all three unset to disable ingestion. Use a standard regional queue URL and boto3 credentials from the runtime. Recreate the backend and check Settings > SMTP health in the configured workspace.
+4. Validate with a controlled recipient already verified before the message was sent. A notification is acknowledged after the transaction commits. Unknown addresses and events sent before the current check are skipped. One outcome is kept per verification. Duplicate events are ignored, complaints take precedence over delivery, and manual corrections override automated updates. Review queue depth and dead-letter messages in AWS.
+
+### Bulk recovery
+
+Run Alembic through revision `d85e901fa731` before starting this release. The Docker entrypoint does this automatically. One application worker owns startup recovery. Uploads interrupted by a restart resume once from their original file. A second interruption requires manual retry. Completed checkpoints are skipped. Saved upload results are immutable, including their original Unknown verdicts. Follow-up verification updates the Email List. Deleting an upload removes its snapshots. Older uploads use the legacy fallback because missing historical results cannot be reconstructed.
 
 ### SMTP incident controls
 
 Fresh SMTP checks default to paused (SMTP_CHECKS_PAUSED=true). The service continues DNS and syntax checks. Fresh mailbox results during a pause are Unknown and can replace earlier results for the same address. Avoid bulk rechecks during an incident. When paused the retry worker stays stopped. Existing cached verdicts may still appear. Only resume after verifying sender authorization, resolving abuse concerns and checking the official reputation listing. Set SMTP_CHECKS_PAUSED=false in the backend environment and recreate the backend to resume.
 
-Settings > SMTP health shows DNS checks and policy signals observed since process startup. This page does not query a public blocklist. Forward and reverse checks compare the configured HELO name with its own A and PTR records. Confirm the actual egress IP separately. A single SPF record does not prove sender authorization.
+Settings > SMTP health shows DNS checks for workspace admins. Only platform admins see process-wide provider policy counters. This page does not query a public blocklist. Forward and reverse checks compare the configured HELO name with its own A and PTR records. Confirm the actual egress IP separately. A single SPF record does not prove sender authorization.
 
 An explicit Spamhaus or IP reputation reply pauses the affected provider immediately. Three policy blocks within a minute also pause its checks. The default cooldown is 1800 seconds (SMTP_POLICY_COOLDOWN). Automatic cooldowns are process-local and expire on restart. Unknown MX hosts share bounded groups. Local pauses do not generate a new retry. Only public MX destinations are eligible for connections. Reports use fixed diagnostic categories without raw SMTP text.
 
@@ -32,13 +55,13 @@ One application and MySQL database serve all organizations. Open /signup to crea
 
 Admins can add members under Settings > Team members and manage API keys. Members share the organization's verification data, uploads, reports and notifications, including editing and deletion. Sign in at /login with the organization ID, email and password. Public signup does not verify ownership of the email address or company domain.
 
-The API derives organization_id from a bearer session or an external API key. Do not accept ownership or roles from dashboard input. Run one ASGI worker for the in-memory sessions and background jobs. Sign-out revokes the session. Sessions also expire after 12 hours or a backend restart.
+The API derives organization_id from a bearer session or an external API key. Do not accept ownership or roles from dashboard input. Run one ASGI worker for the in-memory sessions and background jobs. Sign-out revokes the session. Authenticated requests recheck membership, role and password salt. Sessions also expire after 12 hours or a backend restart.
 
 ### Password recovery
 
 Set RESET_APP_URL to the frontend's public HTTPS origin (HTTP is accepted on localhost), RESET_MAIL_FROM to the approved sender in backend/.env. For the SES API, set RESET_SES_REGION to the sender identity region and supply RESET_SES_ACCESS_KEY_ID and RESET_SES_SECRET_ACCESS_KEY with ses:SendEmail permission. These settings are separate from storage credentials. For SMTP instead, leave RESET_SES_REGION empty and set RESET_SMTP_HOST to the outgoing relay. For SMTP, set RESET_SMTP_PORT to 587 for STARTTLS or 465 for implicit TLS. Supply RESET_SMTP_USER and RESET_SMTP_PASSWORD for authenticated delivery. After editing backend/.env, recreate the Compose backend with `docker compose up -d --force-recreate backend` when no jobs are active. For a manual installation restart Uvicorn. No database migration is required.
 
-Choose **Forgot password?** on the login page and enter the organization ID and work email. A link works once within 15 minutes. A newer request or a backend restart invalidates it. Recovery uses the same single-worker deployment as dashboard sessions. Changing the password signs that account out of all sessions for the selected organization.
+Choose **Forgot password?** on the login page and enter the organization ID and work email. A link works once within 15 minutes. A replacement link invalidates it once the mail provider accepts the replacement. A backend restart invalidates all links. Recovery uses the same single-worker deployment as dashboard sessions. Changing the password signs that account out of all sessions for the selected organization.
 
 ### One-time migration from a pre-tenant installation
 
@@ -124,6 +147,16 @@ RESET_APP_URL=http://localhost:8080
 
 Configure outgoing mail as described under Password recovery. Use port 3000 for RESET_APP_URL when running Vite directly. Create `frontend/.env` with `VITE_API_URL=` for the default same-origin proxy. Keep credentials on the backend.
 
+### Authentication throttling
+
+Compose sets AUTH_PROXY_HOST to the frontend service. Auth throttling accepts X-Real-IP only from that peer, where Nginx overwrites it with the connecting address. A lookup failure falls back to the connection address. Leave AUTH_PROXY_HOST empty for direct installations. Do not trust arbitrary forwarded headers. A load balancer in front of Nginx requires its own trusted client IP configuration.
+
+### Platform administrators
+
+Compose loads `backend/.env` directly. Set `PLATFORM_ADMINS='[["north","owner@example.org"]]'` using only existing trusted accounts. Each entry requires the exact organization slug and a workspace admin email (trimmed and case-insensitive). An empty list disables manual refresh. Recreate the backend when idle to apply changes.
+
+Manual disposable refresh shares a process-wide interval of `DISPOSABLE_REFRESH_COOLDOWN=3600` seconds between starts, including failures. Requests during the interval return 429 with Retry-After. Restarting resets this timer. Keep one backend instance and one worker. Automatic refresh and workspace-admin list health remain available.
+
 ### Prerequisites
 - Docker Desktop **or** Python 3.12+ and Node.js 18+ with a local/remote MySQL 8.x instance
 
@@ -200,11 +233,14 @@ Docker uses the same-origin `/api` proxy. Local environment files and uploaded s
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/verify-email` | POST | Verify a single email |
-| `/bulk-upload` | POST | Upload CSV/Excel for bulk verification |
+| `/bulk-preview` | POST | Preview complete multi-address cells without creating a verification job |
+| `/bulk-upload` | POST | Upload CSV/Excel. Optional `split_multiple=true` stores a split CSV and repeats the associated columns for each address. |
 | `/jobs` | GET | List all bulk jobs |
 | `/jobs/{job_id}` | GET | Poll job status/progress |
 | `/jobs/{job_id}/activity` | GET | Inspect running and finished checks |
 | `/jobs/{job_id}/retry` | POST | Retry a bulk job |
+| `/jobs/{job_id}/retries` | GET | Retry progress, eligibility and provider cooldowns. Estimates use the last 15 minutes of queue exits. |
+| `/jobs/{job_id}/export?latest=true` | GET | Use the latest available results for this upload's addresses. The default export retains the original results. |
 | `/jobs/{job_id}/original` | POST | Restore a missing original upload |
 | `/jobs/{job_id}/cancel` | POST | Request graceful cancellation |
 | `/jobs/{job_id}` | DELETE | Delete a job + its emails + uploaded file |
@@ -240,7 +276,7 @@ Docker uses the same-origin `/api` proxy. Local environment files and uploaded s
 | `/auth/login` | POST | Sign in with organization ID, email and password |
 | `/auth/members` | GET / POST | List or create members (admin) |
 | `/admin/disposable-list-health` | GET | Check disposable-domain list health (admin) |
-| `/admin/disposable-list/refresh` | POST | Refresh the disposable-domain list (admin) |
+| `/admin/disposable-list/refresh` | POST | Refresh the disposable-domain list (platform admin) |
 | `/admin/api-keys` | GET / POST | List / create external API keys *(admin)* |
 | `/admin/api-keys/{prefix}/activate` | POST | Reactivate a revoked key *(admin)* |
 | `/admin/api-keys/{prefix}/revoke` | POST | Revoke a key *(admin)* |
@@ -268,11 +304,13 @@ Headers: X-API-Key: evp_xxxxxxxxxxxx
 
 Rate limits are per-key (`rate_limit_per_min` for `/verify`, `bulk_limit_per_hour` for `/bulk`), configurable when the key is created (via `/admin/api-keys` or the CLI below).
 
+Job status and export have separate per-key minute limits. Set API_JOB_STATUS_PER_MIN (120) and API_JOB_EXPORT_PER_MIN (10) in backend/.env to override them. A 429 response includes Retry-After. Last used means the key passed authentication and quota checks, even if the job is missing or incomplete. The usage chart shows verification and upload calls only.
+
 **Managing API keys via CLI** (before or alongside the admin UI):
 ```powershell
 docker compose exec backend python scripts/manage_api_keys.py --organization north create --name "Acme Corp"
 docker compose exec backend python scripts/manage_api_keys.py --organization north list
-docker compose exec backend python scripts/manage_api_keys.py --organization north revoke --prefix evp_a1b2c3d4
+docker compose exec backend python scripts/manage_api_keys.py --organization north revoke --prefix evp_a1b2c3d4e5f6
 ```
 
 ---

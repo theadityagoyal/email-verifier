@@ -89,7 +89,14 @@ def test_worker_loop_never_borrows_api_connections():
         db.bind_api_loop(asyncio.get_running_loop())
         try:
             assert await check() is db.api_engine
-            assert await asyncio.to_thread(asyncio.run, check()) is db.async_engine
+            async def worker():
+                engine = await check()
+                assert await check() is engine
+                return engine
+            first, second = await asyncio.gather(
+                asyncio.to_thread(asyncio.run, worker()), asyncio.to_thread(asyncio.run, worker()))
+            assert first is not second
+            assert first is not db.api_engine and second is not db.api_engine
         finally:
             db.bind_api_loop(None)
     asyncio.run(run())

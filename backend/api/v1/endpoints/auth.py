@@ -1,9 +1,12 @@
 """Self-service organization creation and single-worker bearer sessions."""
 import asyncio
 import hashlib
+import ipaddress
+import socket
 import logging
 import secrets
 import time
+from weakref import WeakValueDictionary
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -16,6 +19,7 @@ from models.database import api_engine
 from models.identity import organizations, users
 from models.tenant import current_org
 from services import reset_mail
+from utils.config import settings
 from utils.rate_limiter import RateLimiter
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Workspace"])
@@ -26,6 +30,15 @@ lifetime = 12 * 60 * 60
 reset_lifetime = 15 * 60
 # One active link per account in the same worker that owns login sessions.
 pending_resets = {}
+_account_locks = WeakValueDictionary()
+_delivery_locks = WeakValueDictionary()
+
+
+def account_lock(user_id, locks=_account_locks):
+    # Single event loop. Hold a strong reference through the async context.
+    return locks.setdefault(user_id, asyncio.Lock())
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -54,20 +67,36 @@ class Signup(Credentials):
     name: str = Field(min_length=1, max_length=100)
 
 
-def throttle(request):
-    allowed, delay = limiter.check(request.client.host if request.client else "unknown", 30, 60)
+async def client_ip(request):
+    peer = request.client.host if request.client else "unknown"
+    host = settings.AUTH_PROXY_HOST
+    forwarded = request.headers.getlist("x-real-ip")
+    if not host or len(forwarded) != 1:
+        return peer
+    try:
+        # Compose service addresses may change after a container restart.
+        address = ipaddress.ip_address(forwarded[0])
+        peers = await asyncio.wait_for(asyncio.get_running_loop().getaddrinfo(
+            host, None, type=socket.SOCK_STREAM), timeout=1)
+    except (ValueError, OSError, TimeoutError):
+        return peer
+    return str(address) if any(entry[4][0] == peer for entry in peers) else peer
+
+
+async def throttle(request):
+    allowed, delay = limiter.check(await client_ip(request), 30, 60)
     if not allowed:
         raise HTTPException(429, "Too many attempts. Try again in a minute.", headers={"Retry-After": str(delay)})
 
 
-def issue(response, org_id, slug, name, email, role):
+def issue(response, org_id, slug, name, email, role, salt):
     now = time.monotonic()
-    for key, (_, expiry) in list(sessions.items()):
+    for key, (_, expiry, _) in list(sessions.items()):
         if expiry <= now:
             del sessions[key]
     token = secrets.token_urlsafe(32)
     profile = dict(organization_id=org_id, organization=slug, name=name, email=email, role=role)
-    sessions[token] = (profile, now + lifetime)
+    sessions[token] = (profile, now + lifetime, salt)
     response.headers["Cache-Control"] = "no-store"
     return {**profile, "token": token, "expires_in": lifetime}
 
@@ -75,10 +104,20 @@ def issue(response, org_id, slug, name, email, role):
 async def require_session(token: HTTPAuthorizationCredentials | None = Depends(bearer)):
     key = token.credentials if token else ""
     session = sessions.get(key)
+    invalid = HTTPException(401, "Sign in to your workspace", headers={"WWW-Authenticate": "Bearer"})
     if not session or session[1] <= time.monotonic():
         sessions.pop(key, None)
-        raise HTTPException(401, "Sign in to your workspace", headers={"WWW-Authenticate": "Bearer"})
-    current_org.set(session[0]["organization_id"])
+        raise invalid
+    profile, expiry, salt = session
+    async with api_engine.connect() as db:
+        account = (await db.execute(select(users.c.role, users.c.salt).where(
+            users.c.organization_id == profile["organization_id"],
+            users.c.email == profile["email"]))).first()
+    if (not account or account.role != profile["role"] or account.salt != salt
+            or sessions.get(key) is not session or expiry <= time.monotonic()):
+        sessions.pop(key, None)
+        raise invalid
+    current_org.set(profile["organization_id"])
     return key
 
 
@@ -89,6 +128,19 @@ async def require_admin(key: str = Depends(require_session)):
     return profile
 
 
+def is_platform_admin(profile):
+    email = profile["email"].strip().casefold()
+    return profile["role"] == "admin" and any(
+        org == profile["organization"] and address.strip().casefold() == email
+        for org, address in settings.PLATFORM_ADMINS)
+
+
+async def require_platform_admin(profile=Depends(require_admin)):
+    if not is_platform_admin(profile):
+        raise HTTPException(403, "Platform administrator access required")
+    return profile
+
+
 async def credentials(payload):
     salt = secrets.token_hex(16)
     digest = await asyncio.to_thread(password_hash, payload.password, salt)
@@ -96,19 +148,24 @@ async def credentials(payload):
 
 
 async def deliver_reset(row, token, digest):
-    try:
-        await asyncio.to_thread(reset_mail.send_reset, row.email, row.slug, token)
-    except Exception as exc:
-        pending_resets.pop(digest, None)
-        logger.error("Password reset delivery failed (%s, SMTP %s)",
-                     type(exc).__name__, getattr(exc, "smtp_code", "unknown"))
-    else:
+    async with account_lock(row.id, _delivery_locks):
+        try:
+            await asyncio.to_thread(reset_mail.send_reset, row.email, row.slug, token)
+        except Exception as exc:
+            logger.error("Password reset delivery failed (%s, SMTP %s)",
+                         type(exc).__name__, getattr(exc, "smtp_code", "unknown"))
+            return
+        now = time.monotonic()
+        for key, (owner, expiry) in list(pending_resets.items()):
+            if owner.id == row.id or expiry <= now:
+                pending_resets.pop(key, None)
+        pending_resets[digest] = (row, now + reset_lifetime)
         logger.info("Password reset email accepted by mail provider")
 
 
 @router.post("/forgot-password", status_code=202)
 async def forgot_password(payload: ForgotPassword, request: Request, tasks: BackgroundTasks):
-    throttle(request)
+    await throttle(request)
     if not reset_mail.configured():
         raise HTTPException(503, "Password recovery email is not configured. Contact your administrator.")
     result = {"message": "If the account exists, a reset link will be sent to its work email."}
@@ -121,20 +178,15 @@ async def forgot_password(payload: ForgotPassword, request: Request, tasks: Back
         )).first()
     if not row or not limiter.check(f"reset:{row.id}", 3, 900)[0]:
         return result
-    now = time.monotonic()
-    for key, (owner, expiry) in list(pending_resets.items()):
-        if owner.id == row.id or expiry <= now:
-            pending_resets.pop(key, None)
     token = secrets.token_urlsafe(32)
     digest = hashlib.sha256(token.encode()).digest()
-    pending_resets[digest] = (row, now + reset_lifetime)
     tasks.add_task(deliver_reset, row, token, digest)
     return result
 
 
 @router.post("/reset-password", status_code=204)
 async def reset_password(payload: ResetPassword, request: Request):
-    throttle(request)
+    await throttle(request)
     invalid = HTTPException(400, "This reset link is invalid or expired. Request a new link.")
     digest = hashlib.sha256(payload.token.encode()).digest()
     pending = pending_resets.pop(digest, None)
@@ -143,6 +195,11 @@ async def reset_password(payload: ResetPassword, request: Request):
     owner = pending[0]
     salt = secrets.token_hex(16)
     hashed = await asyncio.to_thread(password_hash, payload.password, salt)
+    async with account_lock(owner.id):
+        await change_password(owner, salt, hashed, invalid)
+
+
+async def change_password(owner, salt, hashed, invalid):
     async with api_engine.begin() as db:
         changed = await db.execute(
             update(users).where(users.c.id == owner.id,
@@ -152,14 +209,14 @@ async def reset_password(payload: ResetPassword, request: Request):
         )
         if changed.rowcount != 1:
             raise invalid
-    for key, (profile, _) in list(sessions.items()):
+    for key, (profile, _, _) in list(sessions.items()):
         if profile["organization_id"] == owner.organization_id and profile["email"] == owner.email:
             sessions.pop(key, None)
 
 
 @router.post("/signup", status_code=201)
 async def signup(payload: Signup, request: Request, response: Response):
-    throttle(request)
+    await throttle(request)
     name = payload.name.strip()
     if not name:
         raise HTTPException(422, "Enter the organization name.")
@@ -171,12 +228,12 @@ async def signup(payload: Signup, request: Request, response: Response):
             await db.execute(users.insert().values(organization_id=org_id, role="admin", **account))
     except IntegrityError:
         raise HTTPException(409, "Organization ID already registered. Sign in or contact its administrator.") from None
-    return issue(response, org_id, payload.organization, name, account["email"], "admin")
+    return issue(response, org_id, payload.organization, name, account["email"], "admin", account["salt"])
 
 
 @router.post("/login")
 async def login(payload: Login, request: Request, response: Response):
-    throttle(request)
+    await throttle(request)
     async with api_engine.connect() as db:
         row = (await db.execute(select(users, organizations.c.slug, organizations.c.name)
                .select_from(users.join(organizations))
@@ -186,12 +243,13 @@ async def login(payload: Login, request: Request, response: Response):
     if not row or not secrets.compare_digest(actual, row.password_hash):
         raise HTTPException(401, "Check your organization, email and password.")
     # A password reset may have committed during the off-thread password check.
-    async with api_engine.connect() as db:
-        current_salt = await db.scalar(select(users.c.salt).where(
-            users.c.id == row.id, users.c.organization_id == row.organization_id))
-    if current_salt != row.salt:
-        raise HTTPException(401, "Password changed. Sign in again.")
-    return issue(response, row.organization_id, row.slug, row.name, row.email, row.role)
+    async with account_lock(row.id):
+        async with api_engine.connect() as db:
+            current_salt = await db.scalar(select(users.c.salt).where(
+                users.c.id == row.id, users.c.organization_id == row.organization_id))
+        if current_salt != row.salt:
+            raise HTTPException(401, "Password changed. Sign in again.")
+        return issue(response, row.organization_id, row.slug, row.name, row.email, row.role, row.salt)
 
 
 @router.get("/me")

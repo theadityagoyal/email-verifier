@@ -1,15 +1,15 @@
 """
-CLI to manage external API keys (no admin UI yet — this is the source of truth).
+Manage external API keys for a single workspace. Use the prefix shown by list.
 
 Run from the backend/ directory (or inside the backend container):
 
-    python scripts/manage_api_keys.py create --name "Acme Corp"
-    python scripts/manage_api_keys.py list
-    python scripts/manage_api_keys.py revoke --prefix evp_a1b2c3d4
-    python scripts/manage_api_keys.py activate --prefix evp_a1b2c3d4
+    python scripts/manage_api_keys.py --organization north create --name "Acme Corp"
+    python scripts/manage_api_keys.py --organization north list
+    python scripts/manage_api_keys.py --organization north revoke --prefix evp_a1b2c3d4e5f6
+    python scripts/manage_api_keys.py --organization north activate --prefix evp_a1b2c3d4e5f6
 
 In Docker:
-    docker exec -it ev_backend python scripts/manage_api_keys.py create --name "Acme Corp"
+    docker exec -it ev_backend python scripts/manage_api_keys.py --organization north create --name "Acme Corp"
 """
 import argparse
 import os
@@ -85,14 +85,21 @@ def set_active(prefix: str, active: bool):
         db.close()
 
 
+def positive_quota(value):
+    quota = int(value)
+    if quota <= 0:
+        raise argparse.ArgumentTypeError("Quota must be a positive integer")
+    return quota
+
+
 def main():
     parser = argparse.ArgumentParser(description="Manage EmailVerifier external API keys")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_create = sub.add_parser("create", help="Create a new API key")
     p_create.add_argument("--name", required=True, help="Label for this key (e.g. client/company name)")
-    p_create.add_argument("--rate-limit", type=int, default=60, help="Requests/min for /verify (default 60)")
-    p_create.add_argument("--bulk-limit", type=int, default=5, help="Bulk uploads/hour (default 5)")
+    p_create.add_argument("--rate-limit", type=positive_quota, default=60, help="Requests/min for /verify (default 60)")
+    p_create.add_argument("--bulk-limit", type=positive_quota, default=5, help="Bulk uploads/hour (default 5)")
 
     sub.add_parser("list", help="List all API keys")
 

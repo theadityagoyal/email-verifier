@@ -21,59 +21,42 @@ from models.database import check_database_connection, ApiSession
 configure_logging()
 logger = get_logger(__name__)
 
+from tasks import ses_feedback
 from tasks.retry_scheduler import start_retry_scheduler, stop_retry_scheduler
 from tasks.job_watchdog import start_job_watchdog, stop_job_watchdog
 
 
-async def _reconcile_orphaned_jobs() -> None:
-    """
-    FIX (stuck-at-Processing audit): if the process crashed/restarted while
-    a bulk job was mid-flight (pending/processing), that job's row was left
-    in a non-terminal state forever — nothing in the normal flow ever
-    revisits it, so the UI shows it stuck at "Processing" indefinitely even
-    though no worker is actually touching it anymore.
-
-    On every startup, any job still in 'pending' or 'processing' is, by
-    definition, orphaned (a genuinely in-flight job can only exist while
-    THIS process is alive — bulk jobs are ThreadPoolExecutor-based, not
-    persisted across restarts). Mark them 'failed' with a clear message so
-    the UI reflects reality and the user can re-upload.
-    """
-    from sqlalchemy import select, update
+async def _reconcile_orphaned_jobs():
+    """Single-worker deployment. Resume each interrupted upload at most once."""
+    from sqlalchemy import select
     from models.models import Job, JobStatus
+    from utils.timezone import utc_now_naive
+    from tasks.bulk_processor import process_bulk_job_sync
 
-    try:
-        async with ApiSession() as session:
-            result = await session.execute(
-                select(Job.job_id).where(Job.status.in_([JobStatus.pending, JobStatus.processing]))
-            )
-            orphaned_ids = [row[0] for row in result.all()]
+    async with ApiSession() as session:
+        jobs = (await session.scalars(select(Job).where(
+            Job.status.in_([JobStatus.pending, JobStatus.processing])).with_for_update())).all()
+        resume = []
+        for job in jobs:
+            if job.cancel_requested:
+                job.status = JobStatus.cancelled
+            elif job.s3_key and not job.recovery_count:
+                job.recovery_count = 1
+                resume.append((job.job_id, job.s3_key))
+                continue
+            else:
+                job.status = JobStatus.failed
+                job.error_message = "Interrupted upload. Retry to resume saved progress."
+            job.current_stage = job.status.value
+            job.completed_at = utc_now_naive()
+        await session.commit()
+    for job_id, key in resume:
+        task = asyncio.create_task(asyncio.to_thread(process_bulk_job_sync, job_id, key))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
 
-            if not orphaned_ids:
-                logger.info("no_orphaned_jobs_found_on_startup")
-                return
 
-            from utils.timezone import utc_now_naive
-            now = utc_now_naive()
-
-            await session.execute(
-                update(Job)
-                .where(Job.job_id.in_(orphaned_ids))
-                .values(
-                    status=JobStatus.failed,
-                    error_message="Job was interrupted by a server restart and could not be resumed. Please re-upload.",
-                    completed_at=now,
-                    current_stage='failed',
-                )
-            )
-            await session.commit()
-            logger.warning(
-                "orphaned_jobs_reconciled_on_startup",
-                count=len(orphaned_ids),
-                job_ids=orphaned_ids[:20],  # cap log size
-            )
-    except Exception as exc:
-        logger.error("orphaned_job_reconciliation_failed", error=str(exc), exc_info=True)
+_background = set()
 
 
 @asynccontextmanager
@@ -121,8 +104,10 @@ async def lifespan(app: FastAPI):
     # forever" failure mode; the in-loop status flip in bulk_processor.py
     # handles the common case, this catches whatever slips through.
     start_job_watchdog()
+    ses_feedback.start()
 
     yield
+    await asyncio.to_thread(ses_feedback.shutdown)
     bind_api_loop(None)
     await api_engine.dispose()
     logger.info("application_shutdown")

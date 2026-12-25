@@ -1,6 +1,8 @@
-"""One compact domain snapshot per API worker, shared by filters and CSV."""
+"""Bounded workspace domain snapshots, shared by filters and CSV."""
 import asyncio
 import csv
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from io import StringIO
 from threading import Lock
 from time import monotonic
@@ -14,10 +16,16 @@ from validators.score_calculator import TRUSTED_DOMAINS
 
 _guard = Lock()
 _refresh = asyncio.Lock()
-_dirty = set()
-_owner = None
-_snapshot = {}
-_expires = 0
+_snapshots = OrderedDict()
+_MAX_SNAPSHOTS = 8
+
+
+@dataclass
+class Snapshot:
+    data: dict = field(default_factory=dict)
+    dirty: set = field(default_factory=set)
+    expires: float = 0
+    view: tuple | None = None
 
 
 @event.listens_for(Session, "before_flush")
@@ -42,37 +50,43 @@ def committed(session):
     changes = session.info.pop("changed_domains", None)
     if changes:
         with _guard:
-            if len(_dirty) + len(changes) > 500:
-                _dirty.clear()
-                _dirty.add(None)
+            entry = _snapshots.get(session.info.get("organization_id", current_org.get()))
+            if entry is None:
+                return  # A cache miss will fetch all domains.
+            if len(entry.dirty) + len(changes) > 500:
+                entry.dirty = {None}
             else:
-                _dirty.update(changes)
+                entry.dirty.update(changes)
 
 
 async def snapshot(fetch):
-    global _snapshot, _expires, _owner
+    org = current_org.get()
     async with _refresh:
         with _guard:
-            changed = set(_dirty)
-            _dirty.clear()
+            entry = _snapshots.setdefault(org, Snapshot())
+            _snapshots.move_to_end(org)
+            if len(_snapshots) > _MAX_SNAPSHOTS:
+                _snapshots.popitem(last=False)
+            changed, entry.dirty = entry.dirty, set()
         # Reconcile writes from other workers and rolling age thresholds.
-        full = current_org.get() != _owner or monotonic() >= _expires or None in changed
+        full = monotonic() >= entry.expires or None in changed
         if not full and not changed:
-            return _snapshot
+            return entry.data
         try:
             fresh = await fetch(None if full else changed)
-            updated = {} if full else _snapshot.copy()
+            updated = {} if full else entry.data.copy()
             for name in changed:
                 if name:
                     updated.pop(name.lower(), None)
             updated.update(fresh)
-            _owner = current_org.get()
-            _snapshot = updated
-            if full:
-                _expires = monotonic() + 60
+            with _guard:
+                entry.data = updated
+                entry.view = None
+                if full:
+                    entry.expires = monotonic() + 60
             return updated
         except BaseException:
-            _expires = 0
+            entry.expires = 0
             raise
 
 
@@ -161,21 +175,17 @@ def select_rows(data, search, risk_filter, mx_status, flags, min_emails, volume,
 
 # A full snapshot is immutable. Keep only the latest snapshot's overview and
 # last sort so adjacent pages don't scan and sort the entire dataset again.
-_view_lock = Lock()
-_view = None
-
-
 def report_view(data, *filters):
-    global _view
-    with _view_lock:
-        cached = _view if _view and _view[0] is data else None
+    with _guard:
+        entry = _snapshots.get(current_org.get())
+        cached = entry.view if entry and entry.data is data else None
     if cached and cached[1] == filters:
         return cached[2], cached[3]
     summary = cached[3] if cached else overview(data.values())
     rows = select_rows(data, *filters)
-    with _view_lock:
-        if data is _snapshot:
-            _view = (data, filters, rows, summary)
+    with _guard:
+        if entry and entry.data is data:
+            entry.view = (data, filters, rows, summary)
     return rows, summary
 
 

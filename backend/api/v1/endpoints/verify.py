@@ -65,7 +65,7 @@ async def verify_email_endpoint(payload: EmailVerifyRequest, force_fresh: bool =
 
     # Step 2: Run verification. Persists its own result internally.
     try:
-        result = await verify_email(email, force_fresh=force_fresh)
+        result = await verify_email(email, force_fresh=force_fresh or payload.force_fresh)
     except Exception as e:
         logger.error(f"Verification service failed for {email}: {str(e)}", exc_info=True)
         raise HTTPException(

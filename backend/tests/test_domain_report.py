@@ -46,8 +46,7 @@ def test_unclassified_is_not_safe():
 def test_views_do_not_leak_between_snapshots(monkeypatch):
     from services import domain_report as report
     data = {"example.test": row("example.test", 8, 1, 1)}
-    monkeypatch.setattr(report, "_snapshot", data)
-    monkeypatch.setattr(report, "_view", None)
+    monkeypatch.setitem(report._snapshots, report.current_org.get(), report.Snapshot(data=data))
     args = ("", "", "", "", 0, "", "", "", "", "priority", "desc")
     first, totals = report.report_view(data, *args)
     assert report.report_view(data, *args)[0] is first

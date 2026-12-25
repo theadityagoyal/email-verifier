@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import csv
 from tempfile import SpooledTemporaryFile
 from services.dashboard_cache import cached_read
-from services.delivery_history import enrich_rows
+from services.delivery_history import enrich_rows, provider_for
 from models.tenant import current_org
 from models.database import get_db
 from models.models import Email, Domain, Job, EmailStatus, JobStatus
@@ -73,7 +73,7 @@ REASON_FILTER_MAP = {
     "domain_not_found": ["DOMAIN_NOT_FOUND"],
     "invalid_syntax": ["SYNTAX_INVALID"],
     "mx_missing": ["NO_MX_RECORDS"],
-    "temp_failure": ["SMTP_TIMEOUT", "SMTP_BLOCKED", "SMTP_TEMP_FAILURE", "SMTP_RATE_LIMITED", "SMTP_RECIPIENT_LIMIT", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
+    "temp_failure": ["DNS_UNAVAILABLE", "SMTP_TIMEOUT", "SMTP_BLOCKED", "SMTP_TEMP_FAILURE", "SMTP_RATE_LIMITED", "SMTP_RECIPIENT_LIMIT", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
     # FIX: determine_sub_status() can return "smtp_mailbox_full" (reason_code
     # SMTP_MAILBOX_FULL) for SmtpOutcome.MAILBOX_FULL, but no filter group
     # ever included it — those emails had no matching "Reason" filter option.
@@ -401,6 +401,7 @@ async def get_new_domains_per_day(
 def _display_reason():
     # Older inconclusive SMTP outcomes were saved as hard rejections.
     return case(
+        (and_(Email.status == EmailStatus.invalid, Email.syntax_valid.is_(False)), "SYNTAX_INVALID"),
         (and_(Email.reason_code == "SMTP_REJECTED",
               Email.smtp_outcome == "evasion_suspected"), "MAILBOX_ACCEPTED_UNVERIFIED"),
         else_=Email.reason_code,
@@ -409,6 +410,8 @@ def _display_reason():
 
 def _email_row(row):
     item = EmailVerifyResponse.model_validate(row)
+    if item.status == EmailStatus.invalid and item.syntax_valid is False:
+        item.reason_code = "SYNTAX_INVALID"
     if item.reason_code == "SMTP_REJECTED" and (item.smtp_outcome or "").lower() == "evasion_suspected":
         item.reason_code = "MAILBOX_ACCEPTED_UNVERIFIED"
         item.sub_status = "mailbox_accepted_unverified"
@@ -513,11 +516,7 @@ def _email_query(search, status, domain, domain_exact, score_min, score_max, dat
     # Reason filter (maps to reason_code)
     if reason and reason in REASON_FILTER_MAP:
         reason_codes = REASON_FILTER_MAP[reason]
-        if reason in {"smtp_rejected", "unconfirmed"}:
-            query = query.where(Email.reason_code.in_(["SMTP_REJECTED", "MAILBOX_ACCEPTED_UNVERIFIED"]),
-                                _display_reason().in_(reason_codes))
-        else:
-            query = query.where(Email.reason_code.in_(reason_codes))
+        query = query.where(_display_reason().in_(reason_codes))
 
     return query
 
@@ -540,7 +539,14 @@ def _email_order(sort_by, direction):
     if field == "status":
         fields = (Email.verdict, Email.created_at, Email.id)
         return tuple(col.asc() if direction == "asc" else col.desc() for col in fields)
-    return (column.asc(), Email.id.asc()) if direction == "asc" else (column.desc(), Email.id.desc())
+    if field == "reason_code":
+        column = _display_reason()
+    if field == "score":
+        column = case((Email.verdict.in_(["unknown", "error", "processing"]), None), else_=Email.score)
+    order = (column.asc(), Email.id.asc()) if direction == "asc" else (column.desc(), Email.id.desc())
+    if field in {"score", "verified_at", "domain", "reason_code"}:
+        return (column.is_(None).asc(), *order)
+    return order
 
 
 
@@ -571,15 +577,9 @@ async def email_insights(
     """Status tabs share one breakdown across all matching pages."""
     query = _email_query(search, None, domain, domain_exact, score_min, score_max,
                          date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
-    # Group on indexed columns first, then correct legacy reasons once per group.
-    fields = (Email.verdict, Email.reason_code, Email.smtp_outcome)
+    fields = (Email.verdict, _display_reason())
     stmt = query.with_only_columns(*fields, func.count(Email.id)).group_by(*fields)
-    rows = (await db.execute(stmt)).all()
-    return _summarize_emails(
-        (bucket, "MAILBOX_ACCEPTED_UNVERIFIED" if code == "SMTP_REJECTED" and
-         (outcome or "").lower() == "evasion_suspected" else code, count)
-        for bucket, code, outcome, count in rows
-    )
+    return _summarize_emails((await db.execute(stmt)).all())
 
 
 @router.get("/emails/rows", response_model=list[EmailVerifyResponse], response_model_exclude_defaults=True)
@@ -709,7 +709,7 @@ async def export_emails(
 
     def serialize(row):
         e, bucket, effective = row
-        corrected = effective != e.reason_code
+        corrected = effective == "MAILBOX_ACCEPTED_UNVERIFIED" and effective != e.reason_code
         return {
             "email": e.email,
             "result": bucket,
@@ -717,7 +717,8 @@ async def export_emails(
             "domain": e.domain,
             "status": e.status.value if e.status else "",
             "score": None if bucket == "unknown" else e.score,
-            "provider": (e.smtp_diagnostics or {}).get("provider", ""),
+            "provider": provider_for(e.smtp_diagnostics, None)[0] or
+                        ("Other" if (e.smtp_diagnostics or {}).get("provider") else "Unknown"),
             "syntax_valid": e.syntax_valid,
             "domain_exists": e.domain_exists,
             "mx_found": e.mx_found,

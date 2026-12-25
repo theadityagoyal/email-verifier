@@ -52,6 +52,7 @@ const policyLabels = {
   policy:'Mail policy blocked this check',
 }
 const failureLabels = {
+  rate_cooldown:'Waiting for provider cooldown', rate_limited:'Provider rate limit',
   checks_paused:'Mailbox checks paused', provider_paused:'Provider checks paused',
   non_public_mx:'Mail server address unavailable',
   local_capacity:'Provider check deferred', timeout:'Mail server timed out', disconnected:'Connection closed',
@@ -64,6 +65,7 @@ export function guidance(row){
   const bucket = getStatusBucket(row)
   if(!row.syntax_valid && row.syntax_valid!=null) return 'Correct the email format and check again.'
   if(row.disposable) return 'Ask for a permanent email address before sending.'
+  if(row.reason_code==='DNS_UNAVAILABLE') return 'The DNS servers did not return a conclusive answer. Retry later.'
   if(row.sub_status==='dns_timeout_assumed') return 'The domain lookup timed out. Try a fresh check later.'
   if(row.domain_exists===false || row.mx_found===false) return 'Check the domain spelling or ask for another address.'
   if(row.sub_status==='smtp_rejected') return 'Ask the recipient for a corrected address before sending.'
@@ -81,6 +83,8 @@ export function guidance(row){
     if(row.sub_status==='smtp_gateway_accepted' || row.sub_status==='smtp_mailbox_disabled')
       return SUB_STATUS_LABELS[row.sub_status].summary
     const trace = row.smtp_diagnostics
+    if(trace?.reason==='rate_cooldown') return 'The provider temporarily limited checks. This address was deferred without contacting the mail server.'
+    if(trace?.reason==='rate_limited') return 'The provider limited checks. This response does not confirm whether the mailbox exists.'
     if(trace?.reason==='checks_paused') return 'The operator paused SMTP checks. This mailbox has not been checked.'
     if(trace?.reason==='provider_paused') return 'Checks for this provider paused after a policy block. Review SMTP health before retrying.'
     if(trace?.reason==='non_public_mx') return 'No public mail server address was available for this check.'
@@ -112,6 +116,7 @@ export function guidance(row){
 }
 
 export function reasonLabel(row){
+  if(row.reason_code==='DNS_UNAVAILABLE') return 'DNS lookup unavailable'
   if(recipientLimit(row)) return SUB_STATUS_LABELS.smtp_recipient_limit.label
   if(row.disposable) return 'Temporary email address'
   if(row.catch_all) return 'Accept-all response observed'

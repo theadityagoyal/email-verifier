@@ -5,12 +5,12 @@ import { useWorkspace } from '@/Workspace'
 import { getProviderMetrics, saveDelivery } from '@/services/api'
 import { formatDateTimeShortIST } from '@/utils/dateUtils'
 
-const labels = {delivered:'Delivered',hard_bounce:'Hard bounce',soft_bounce:'Soft bounce'}
+const labels = {delivered:'Delivered',hard_bounce:'Hard bounce',soft_bounce:'Soft bounce',complaint:'Complaint',trap_report:'Reported spam trap'}
 
 export function ProviderMetrics(){
   const [open,setOpen] = useState(false)
   const query = useQuery({queryKey:['emails','provider-metrics'],enabled:open,
-    queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000})
+    queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000,refetchInterval:open?60000:false})
   return <details className="card !py-3 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold">Delivery by provider <span className="font-normal text-[var(--foreground-muted)]"> &middot; Workspace reports over 30 days</span></summary>
     <p className="my-3 text-[var(--foreground-muted)]">Agreement compares Safe with delivery and Unsafe with hard bounces. It excludes temporary failures, Risky and Unknown. Reported samples may not represent the entire list.</p>
@@ -18,9 +18,9 @@ export function ProviderMetrics(){
       query.isLoading ? 'Loading reports...' : !query.data?.length ?
       'No reported outcomes yet. Expand an address to record its delivery result.' :
       <div className="overflow-x-auto"><table className="w-full text-left tabular-nums whitespace-nowrap">
-        <thead><tr>{['Provider','Reports','Delivered','Hard bounces','Soft bounces','Safe bounced','Unsafe delivered','Agreement'].map(t=><th className="py-2 pr-5" key={t}>{t}</th>)}</tr></thead>
+        <thead><tr>{['Provider','Reports','Delivered','Hard bounces','Soft bounces','Complaints','Trap reports','Safe bounced','Unsafe delivered','Agreement'].map(t=><th className="py-2 pr-5" key={t}>{t}</th>)}</tr></thead>
         <tbody>{query.data.map(r=><tr className="border-t" key={r.provider}>
-          {['provider','reports','delivered','hard_bounce','soft_bounce','safe_bounced','unsafe_delivered'].map(k=>
+          {['provider','reports','delivered','hard_bounce','soft_bounce','complaint','trap_report','safe_bounced','unsafe_delivered'].map(k=>
             <td key={k} className="py-2 pr-5">{r[k]}</td>)}
           <td>{r.comparable ? (100*r.matched/r.comparable).toFixed(1)+'% ('+r.matched+'/'+r.comparable+')' : 'N/A'}</td>
         </tr>)}</tbody>
@@ -49,6 +49,7 @@ export function DeliveryHistory({row}){
   }
   return <div className="mt-4 border-t pt-3 flex flex-wrap items-center justify-between gap-3">
     <div><p className="font-medium">Delivery history &middot; 30 days</p>
+      <Assessment row={row}/>
       {history ? <>
         <p>{history.delivered} delivered &middot; {history.hard_bounce} hard bounces &middot; {history.soft_bounce} soft bounces</p>
         <p className="text-xs text-[var(--foreground-muted)]">Latest check with feedback &middot; {labels[history.latest]} &middot; Reported {formatDateTimeShortIST(history.recorded_at)} IST</p>
@@ -62,5 +63,32 @@ export function DeliveryHistory({row}){
         {current && <option value="clear">Remove this report</option>}
       </select>
     </label>}
+  </div>
+}
+
+const actions = {reviewed:'No additional warning',confirm:'Confirm before sending',hold:'Hold sending',retry_later:'Retry later'}
+const signals = {
+  catch_all_previous_delivery:'Accept-all domain with past delivery',
+  catch_all_previous_failure:'Accept-all domain with a hard bounce',
+  catch_all_temporary_failure:'Accept-all domain with a temporary failure',
+  catch_all_unconfirmed:'Accept-all domain without mailbox evidence',
+  frequent_domain_bounces:'Frequent hard bounces on this domain',
+  previous_delivery:'Previously delivered', conflicting_evidence:'Conflicting evidence',
+  soft_bounce:'Temporary delivery failure', hard_bounce:'Permanent delivery failure',
+  disposable:'Disposable address', complaint:'Complaint received', trap_report:'Reported spam trap',
+  dns_unavailable:'DNS lookup unavailable',
+  gateway_response:'Gateway accepted the request. Confirm the mailbox separately.',
+  check_blocked:'SMTP check unavailable',
+}
+
+export function Assessment({row}){
+  const a = row.assessment
+  if(!a || (a.action==='reviewed' && !a.reasons.length)) return null
+  return <div className="my-2 rounded-lg border px-3 py-2 text-sm">
+    <strong className={a.action==='hold'?'text-red-600':''}>{actions[a.action]}</strong>
+    {a.delivery_score!=null && <span> &middot; Delivery score {a.delivery_score}/100</span>}
+    {!!a.reasons.length && <p className="mt-1">{a.reasons.map(k=>signals[k] || k).join(' / ')}</p>}
+    {a.domain_samples>0 && <p>Domain hard bounces {a.domain_hard_bounces}/{a.domain_samples} reported outcomes in 30 days</p>}
+    <p className="text-xs text-[var(--foreground-muted)]">Delivery guidance uses recent reports. Past delivery does not confirm a current mailbox.</p>
   </div>
 }

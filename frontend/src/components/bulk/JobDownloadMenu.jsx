@@ -6,14 +6,15 @@ import { downloadJobResults } from '@/services/api';
 import toast from 'react-hot-toast'
 
 const FILTER_OPTIONS = [
-  { key: 'all', label: 'All Results', icon: Layers, iconColor: 'text-[var(--foreground-muted)]' },
-  { key: 'safe', label: 'Safe Only', icon: ShieldCheck, iconColor: 'text-success' },
-  { key: 'risky', label: 'Risky Only', icon: ShieldAlert, iconColor: 'text-warning' },
-  { key: 'unknown', label: 'Unknown Only', icon: ShieldAlert, iconColor: 'text-slate-500' },
-  { key: 'unsafe', label: 'Unsafe Only', icon: ShieldX, iconColor: 'text-error' },
+  { key: 'latest', label: 'Latest results CSV', icon: Download, iconColor: 'text-[var(--primary)]' },
+  { key: 'all', label: 'Original results CSV', icon: Layers, iconColor: 'text-[var(--foreground-muted)]' },
+  { key: 'safe', label: 'Original safe only', icon: ShieldCheck, iconColor: 'text-success' },
+  { key: 'risky', label: 'Original risky only', icon: ShieldAlert, iconColor: 'text-warning' },
+  { key: 'unknown', label: 'Original unknown only', icon: ShieldAlert, iconColor: 'text-slate-500' },
+  { key: 'unsafe', label: 'Original unsafe only', icon: ShieldX, iconColor: 'text-error' },
 ];
 
-const MENU_WIDTH = 192; // matches w-48
+const MENU_WIDTH = 224;
 
 /**
  * Dropdown for downloading a completed bulk job's results, filtered by
@@ -55,7 +56,7 @@ export default function JobDownloadMenu({ jobId, fileName, onMissing, block = fa
       ? rect.left
       : Math.max(8, rect.right - MENU_WIDTH); // right-align to trigger, never off-screen left
     setCoords({
-      top: rect.bottom + 205 > window.innerHeight ? Math.max(8, rect.top - 205) : rect.bottom + 5,
+      top: rect.bottom + 260 > window.innerHeight ? Math.max(8, rect.top - 260) : rect.bottom + 5,
       left: Math.max(8,Math.min(left,window.innerWidth-MENU_WIDTH-8)),
     });
   }, [block]);
@@ -118,7 +119,7 @@ export default function JobDownloadMenu({ jobId, fileName, onMissing, block = fa
             <div className="fixed inset-0 z-[100]" onClick={() => setOpen(false)} />
             <div
               onClick={(e) => e.stopPropagation()}
-              className="fixed z-[101] rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-xl py-1.5"
+              className="fixed z-[101] rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-xl py-1.5 overflow-y-auto max-h-[85vh]"
               style={{ top: coords.top, left: coords.left, width: MENU_WIDTH }}
             >
               {FILTER_OPTIONS.map(({ key, label, icon: Icon, iconColor }) => (
