@@ -3,38 +3,17 @@ External developer API — single email verification.
 Auth: X-API-Key header. Rate limit: api_key.rate_limit_per_min (default 60/min).
 """
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 
-from models.database import ApiSession
 from models.models import ApiKey
 from schemas.schemas import EmailVerifyRequest
-from services.email_service import verify_email
-from services.domain_service import async_upsert_email_processing
+from services.email_service import PersistenceError, verify_email
 from api.external.v1.dependencies import rate_limit_verify
 from utils.usage_logger import log_api_usage
 from utils.logging import get_logger
-from utils.timezone import utc_now_naive
 
 router = APIRouter(prefix="/verify", tags=["External API - Verification"])
 logger = get_logger(__name__)
-
-
-def _extract_domain(email: str) -> str:
-    """Extract domain from email address."""
-    return email.split('@')[-1].lower() if '@' in email else ''
-
-
-async def _mark_processing(email: str, domain: str, now) -> None:
-    """Mark email as processing in a short-lived session."""
-    async with ApiSession() as session:
-        try:
-            await async_upsert_email_processing(session, email, domain, job_id=None, now=now)
-            await session.commit()
-        except Exception as e:
-            logger.warning(
-                f"Failed to mark email as processing for {email}: {str(e)}",
-                exc_info=False,
-            )
-            await session.rollback()
 
 
 @router.post("")
@@ -67,27 +46,27 @@ async def external_verify_email(
         email = payload.email
         if not email or not email.strip():
             resp_status = 400
-            return {
+            return JSONResponse(status_code=resp_status, content={
                 "success": False,
                 "error": {"code": "invalid_request", "message": "Email address cannot be empty"},
-            }
+            })
 
-        domain = _extract_domain(email)
-        now = utc_now_naive()
-
-        # Step 1: Mark as processing (short-lived session)
-        await _mark_processing(email, domain, now)
-
-        # Step 2: Run verification (persists its own result internally)
+        # Only the shared verification writes the final status.
         try:
             result = await verify_email(email, force_fresh=force_fresh or payload.force_fresh)
+        except PersistenceError:
+            resp_status = 503
+            return JSONResponse(status_code=resp_status, content={
+                "success": False,
+                "error": {"code": "save_failed", "message": "Could not save verification. Please retry."},
+            })
         except Exception as e:
             logger.error("external_verify_failed", email=email, api_key_id=api_key.id, error=str(e), exc_info=True)
             resp_status = 500
-            return {
+            return JSONResponse(status_code=resp_status, content={
                 "success": False,
                 "error": {"code": "verification_failed", "message": "Email verification service failed"},
-            }
+            })
 
         logger.info(
             "external_verify_success",

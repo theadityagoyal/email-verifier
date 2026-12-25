@@ -9,7 +9,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, delete, func, case
 import io
 import csv
-from itertools import chain, islice
 from urllib.parse import quote
 import pandas as pd
 
@@ -19,12 +18,13 @@ from models.models import Job, SmtpRetryQueue, Email, EmailStatus, JobStatus, No
 from schemas.schemas import JobStatusResponse, BulkUploadResponse, JobCancelResponse
 from services.notification_service import async_create_notification
 from utils.logging import get_logger
-from utils.status_buckets import classify_email_bucket, email_bucket_case
+from utils.status_buckets import classify_email_bucket
+from services.job_counts import job_bucket_counts
 from utils.timezone import utc_now_naive
 from services.job_activity import running_checks
 from services.dashboard_cache import cached_read
-from utils.email_utils import detect_email_column, unique_upload_emails
-from utils.file_utils import upload_directory, local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
+from utils.email_utils import detect_email_column, email_column_index, unique_upload_emails
+from utils.file_utils import sheet_rows, upload_directory, local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 
 
 # Constants
@@ -41,25 +41,7 @@ async def _apply_live_job_bucket_counts(db: AsyncSession, responses: list[JobSta
     if not job_ids:
         return
 
-    snapshots = (await db.execute(select(JobResult.job_id, JobResult.bucket, func.count())
-        .where(JobResult.job_id.in_(job_ids)).group_by(JobResult.job_id, JobResult.bucket))).all()
-    legacy = job_ids - {row[0] for row in snapshots}
-    bucket_expr = email_bucket_case()
-    rows = (
-        await db.execute(
-            select(Email.job_id, bucket_expr.label("bucket"), func.count(Email.id))
-            .where(Email.job_id.in_(legacy))
-            .group_by(Email.job_id, bucket_expr)
-        )
-    ).all() if legacy else []
-    rows = list(rows) + list(snapshots)
-    counts = {
-        job_id: {"safe": 0, "risky": 0, "unsafe": 0, "unknown": 0, "error": 0}
-        for job_id in job_ids
-    }
-    for job_id, bucket, count in rows:
-        if bucket in counts[job_id]:
-            counts[job_id][bucket] = count
+    counts = await job_bucket_counts(db, responses)
 
     now = utc_now_naive()
     q = SmtpRetryQueue
@@ -78,11 +60,12 @@ async def _apply_live_job_bucket_counts(db: AsyncSession, responses: list[JobSta
             job.retry_exhausted = total
 
     for response in responses:
-        response.error_count = counts[response.job_id]["error"]
-        response.verified = counts[response.job_id]["safe"]
-        response.unknown = counts[response.job_id]["unknown"]
-        response.risky = counts[response.job_id]["risky"]
-        response.invalid = counts[response.job_id]["unsafe"]
+        buckets = counts[response.job_id]
+        response.error_count = buckets.get("error", 0)
+        response.verified = buckets.get("safe", 0)
+        response.unknown = buckets.get("unknown", 0)
+        response.risky = buckets.get("risky", 0)
+        response.invalid = buckets.get("unsafe", 0)
 
 
 def _email_export_bucket(e: Email) -> str:
@@ -144,8 +127,6 @@ def _split_preview(content, filename, expand=False):
     review = []
     examples = []
     for i, row in enumerate(rows, 2):
-        if len(row) > len(header):
-            raise HTTPException(422, f"Row {i} has extra columns. Quote cells containing commas.")
         value = str(row[column]).strip() if len(row) > column else ""
         parts = [value]
         if "@" not in value:
@@ -203,6 +184,8 @@ async def preview_bulk(file: UploadFile = File(...)):
         return await asyncio.to_thread(_split_preview, content, name)
     except HTTPException:
         raise
+    except FileReadError as exc:
+        raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(422, "Could not read the spreadsheet.") from exc
 
@@ -232,7 +215,10 @@ async def bulk_upload(
             raise HTTPException(status_code=413, detail=f"File too large. Max {MAX_FILE_SIZE_MB} MB.")
 
         if split_multiple:
-            content = await asyncio.to_thread(_split_preview, content, safe_filename, True)
+            try:
+                content = await asyncio.to_thread(_split_preview, content, safe_filename, True)
+            except FileReadError as exc:
+                raise HTTPException(422, str(exc)) from exc
             safe_filename = sanitize_filename(Path(safe_filename).stem[:120] + "-split.csv")
             original_filename = safe_filename
 
@@ -506,37 +492,11 @@ async def retry_job(
             detail=f"Job cannot be retried — current status is '{job.status.value}'. Only 'failed' or 'pending' jobs can be retried.",
         )
 
-    # Store original params before reset
     original_s3_key = job.s3_key
     original_force_fresh = job.force_fresh
-    # Detect email column from the stored file
-    try:
-        if original_s3_key.startswith("local:"):
-            path_part = original_s3_key.replace("local:", "")
-            job_id_part, filename = path_part.split("/", 1)
-            filepath = local_upload_path(job_id_part, filename)
-            with open(filepath, "rb") as f:
-                raw = f.read()
-        else:
-            from services.s3_service import download_file_from_s3
-            raw = download_file_from_s3(original_s3_key)
-            # BUGFIX (minor, defensive): `filename` was previously only ever
-            # assigned inside the `if original_s3_key.startswith("local:")`
-            # branch above. When retrying a job stored on S3 (not local),
-            # `filename` was undefined and `read_upload_file(raw, filename)`
-            # below raised a NameError — silently swallowed by the except
-            # clause and masked as a generic "email column detection
-            # failed" fallback to email_col="email". Falls back to the
-            # job's own stored file_name so S3-backed retries still detect
-            # the real email column instead of silently guessing "email".
-            filename = job.file_name
-        df = read_upload_file(raw, filename)
-        email_col = detect_email_column(df)
-    except Exception as e:
-        logger.warning(f"Failed to detect email column for job {job_id}: {str(e)}")
-        email_col = "email"  # fallback
 
-    # Reset job state
+    # The worker already reads the original and detects its column. Never
+    # download or parse a second copy on the request's event loop.
     job.status = JobStatus.processing
     job.current_stage = "processing"
     job.progress_percent = 0
@@ -550,7 +510,7 @@ async def retry_job(
     job.recovery_count = 0
     if await db.scalar(select(JobResult.id).where(JobResult.job_id == job_id).limit(1)):
         await db.commit()
-        background_tasks.add_task(process_bulk_job_sync, job_id, original_s3_key, email_col, original_force_fresh)
+        background_tasks.add_task(process_bulk_job_sync, job_id, original_s3_key, None, original_force_fresh)
         return BulkUploadResponse(job_id=job_id, message='Resuming saved upload', total_emails=job.total)
     # Legacy jobs lack checkpoints.
     job.processed = 0
@@ -566,8 +526,8 @@ async def retry_job(
     await db.commit()
 
     # Re-queue the background job with original parameters
-    logger.info("job_retry_dispatched", job_id=job_id, force_fresh=original_force_fresh, email_col=email_col)
-    background_tasks.add_task(process_bulk_job_sync, job_id, original_s3_key, email_col, original_force_fresh)
+    logger.info("job_retry_dispatched", job_id=job_id, force_fresh=original_force_fresh)
+    background_tasks.add_task(process_bulk_job_sync, job_id, original_s3_key, None, original_force_fresh)
 
     return BulkUploadResponse(
         job_id=job_id,
@@ -633,29 +593,8 @@ def _original_sheet(s3_key, filename):
 
 
 def _sheet_rows(content, filename):
-    # Keep headers as data so blank and duplicate column names survive unchanged.
-    if filename.lower().endswith(".csv"):
-        try:
-            text = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = content.decode("latin-1")
-        rows = csv.reader(io.StringIO(text, newline=""))
-    else:
-        frame = pd.read_excel(io.BytesIO(content), header=None, dtype=str, keep_default_na=False)
-        rows = frame.itertuples(index=False, name=None)
-    header = next((list(row) for row in rows if row), None)
-    if not header:
-        raise ValueError("Missing upload header")
-    sample = list(islice(rows, 30))
-    # Positional column names avoid ambiguous lookups for repeated headers.
-    preview = pd.DataFrame([list(row[:len(header)]) + [""] * max(0, len(header)-len(row))
-                            for row in sample if row])
-    if preview.empty:
-        raise ValueError("No data rows")
-    preview.columns = [f"{i}-{name}" for i, name in enumerate(header)]
-    exact = next((i for i, name in enumerate(header) if name.strip().lower() == "email"), None)
-    column = exact if exact is not None else preview.columns.get_loc(detect_email_column(preview))
-    return header, column, chain(sample, rows)
+    rows = sheet_rows(content, filename)
+    return rows.header, email_column_index(rows.header, rows), rows
 
 
 # Only strip fields generated by previous verifier exports. A user's own
@@ -668,7 +607,7 @@ _LEGACY_RESULT_FIELDS = {
 }
 
 
-def _source_columns(header, sample):
+def _source_columns(header, rows, column):
     names = [str(label).strip().lower() for label in header]
     keep = [i for i, name in enumerate(names) if name not in _LEGACY_RESULT_FIELDS]
     # Recognize a re-upload of the two-column export without removing business
@@ -677,13 +616,21 @@ def _source_columns(header, sample):
         a, b = keep[-2:]
         if names[a] not in {"score", "verification score"} or names[b] not in {"status", "verification status"}:
             break
-        values = [(str(row[a]).strip(), str(row[b]).strip().lower()) for row in sample if b < len(row)]
-        if not values or not all(
-            (not score and not status) or
-            (status in {"safe","unsafe","risky","unknown"} and (not score or
-             (score.isdecimal() and len(score) <= 3 and int(score) <= 100)))
-            for score, status in values
-        ):
+        # Inspect the whole candidate pair, including late business data.
+        # All-blank columns are not evidence of a previous verification.
+        found = False
+        for row in rows:
+            score = str(row[a]).strip() if a < len(row) else ""
+            status = str(row[b]).strip().lower() if b < len(row) else ""
+            if not score and not status:
+                if column < len(row) and "@" in str(row[column]):
+                    return keep
+                continue
+            if (status not in {"safe", "unsafe", "risky", "unknown", "error"} or
+                    (score and not (score.isdecimal() and len(score) <= 3 and int(score) <= 100))):
+                return keep
+            found = True
+        if not found:
             break
         keep = keep[:-2]
     return keep
@@ -691,8 +638,7 @@ def _source_columns(header, sample):
 
 def _scored_csv(sheet, results, selected):
     header, column, rows = sheet
-    sample = list(islice(rows, 50))
-    keep = _source_columns(header, sample)
+    keep = _source_columns(header, rows, column)
     existing = {str(header[i]).strip().lower() for i in keep}
     def extra(label):
         if label.lower() not in existing:
@@ -707,7 +653,7 @@ def _scored_csv(sheet, results, selected):
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow([*(header[i] for i in keep), extra("Score"), extra("Status")])
-    for row in chain(sample, rows):
+    for row in rows:
         address = canonical_email(row[column]) if column < len(row) else ""
         score, bucket = results.get(address, ("", ""))
         if selected != "all" and bucket != selected:
@@ -802,7 +748,7 @@ async def export_job_results(
                                   .where(JobResult.job_id == job_id))).all()
     if snapshots:
         for address, bucket, score in snapshots:
-            results[address] = (None if bucket == "unknown" else score, bucket)
+            results[address] = (score if bucket in {"safe", "risky", "unsafe"} else None, bucket)
     else:
         collect(await db.execute(fields.where(Email.job_id == job_id)))
     if latest and snapshots:

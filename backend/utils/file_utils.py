@@ -1,22 +1,13 @@
-"""
-Shared CSV/Excel reading logic for bulk email uploads.
-
-Previously this exact encoding-fallback / malformed-CSV-recovery logic was
-copy-pasted (with small drift between copies) in three places:
-  - api/v1/endpoints/bulk.py           (_read_file)
-  - api/external/v1/endpoints/bulk.py  (_read_file)
-  - tasks/bulk_processor.py            (inline in process_bulk_job_sync)
-
-This module is the single source of truth for all three.
-"""
-from pathlib import Path
-from models.tenant import current_org
+"""Shared, positional CSV and Excel parsing for verification and export."""
+import csv
 import io
 import os
 import re
+from pathlib import Path
 
 import pandas as pd
-from pandas.errors import EmptyDataError, ParserError
+
+from models.tenant import current_org
 
 # The project root is bind-mounted at /app in Compose; the container root is ephemeral.
 UPLOAD_BASE_DIR = Path(__file__).resolve().parents[1] / "uploads_data"
@@ -38,10 +29,10 @@ def local_upload_path(folder, filename):
 SUPPORTED_EXTENSIONS = [".csv", ".xlsx", ".xls"]
 
 # Encodings tried in order for CSV files that aren't valid UTF-8.
-_CSV_ENCODINGS = ["utf-8", "latin-1", "cp1252"]
+_CSV_ENCODINGS = ["utf-8-sig", "cp1252", "latin-1"]
 
 
-class FileReadError(Exception):
+class FileReadError(ValueError):
     """Raised when an uploaded file can't be parsed into a DataFrame.
     Callers (API endpoints, background jobs) are responsible for turning
     this into whatever error shape they need (HTTPException, job failure, ...)."""
@@ -86,65 +77,72 @@ def sanitize_filename(filename: str) -> str:
     return sanitized or "upload"
 
 
-def read_upload_file(content: bytes, filename: str) -> pd.DataFrame:
-    """
-    Read a CSV or Excel upload into a pandas DataFrame.
+class SheetRows:
+    """Replayable rows for column detection and exports without buffering CSV rows."""
 
-    CSV files are tried against a small list of common encodings; if a
-    given encoding raises a ParserError (malformed/inconsistent CSV), we
-    fall back to treating the file as a single email-per-line list instead
-    of failing outright.
+    def __init__(self, source):
+        self.source = source
+        self.header = next(self._records(), None)
+        if self.header is None:
+            raise FileReadError("File is empty.")
 
-    Args:
-        content: raw file bytes
-        filename: original filename (used only to determine the format)
-
-    Returns:
-        pd.DataFrame
-
-    Raises:
-        FileReadError: if the file can't be read as CSV/Excel at all
-    """
-    filename_lower = (filename or "").lower()
-
-    if filename_lower.endswith(".csv"):
-        return _read_csv(content)
-
-    if filename_lower.endswith((".xlsx", ".xls")):
+    def _records(self):
         try:
-            return pd.read_excel(io.BytesIO(content))
-        except Exception as e:
-            raise FileReadError(f"Excel file reading failed: {str(e)}")
+            rows = iter(self.source())
+            for row in rows:
+                # A comma-only header still names positional columns.
+                if (isinstance(row, list) and len(row) > 1) or any(cell.strip() for cell in row):
+                    yield list(row)
+                    break
+            yield from rows
+        except csv.Error as exc:
+            raise FileReadError(f"Malformed CSV: {exc}") from exc
 
+    def __iter__(self):
+        records = self._records()
+        next(records)
+        for i, row in enumerate(records, 2):
+            if len(row) > len(self.header):
+                raise FileReadError(f"Row {i} has extra columns. Quote cells containing commas.")
+            yield row
+
+
+def sheet_rows(content: bytes, filename: str) -> SheetRows:
+    name = (filename or "").lower()
+    if name.endswith(".csv"):
+        for encoding in _CSV_ENCODINGS:
+            try:
+                decoded = content.decode(encoding)
+                break
+            except UnicodeDecodeError:
+                continue
+        return SheetRows(lambda: csv.reader(io.StringIO(decoded, newline=""), strict=True))
+    if name.endswith((".xlsx", ".xls")):
+        try:
+            frame = pd.read_excel(io.BytesIO(content), header=None, dtype=str, keep_default_na=False)
+        except Exception as exc:
+            raise FileReadError(f"Excel file reading failed: {exc}") from exc
+        return SheetRows(lambda: frame.itertuples(index=False, name=None))
     raise FileReadError(f"Unsupported file format. Only {', '.join(SUPPORTED_EXTENSIONS)} accepted.")
 
 
-def _read_csv(content: bytes) -> pd.DataFrame:
-    last_error: Exception | None = None
-
-    for encoding in _CSV_ENCODINGS:
-        try:
-            return pd.read_csv(io.BytesIO(content), encoding=encoding)
-        except EmptyDataError as exc:
-            raise FileReadError("File is empty.") from exc
-        except UnicodeDecodeError as e:
-            last_error = e
-            continue
-        except ParserError as e:
-            last_error = e
-            # Fallback: treat each non-empty line as a single column (email)
-            try:
-                text_content = content.decode(encoding, errors="replace")
-            except UnicodeDecodeError:
-                text_content = content.decode("utf-8", errors="replace")
-
-            lines = [line.strip() for line in text_content.splitlines() if line.strip() != ""]
-            if not lines:
-                return pd.DataFrame(columns=["email"])
-
-            header = lines[0]
-            data_lines = lines[1:] if "@" not in header or header.lower().startswith("email") else lines
-            col_name = "email" if header.lower() == "email" else header
-            return pd.DataFrame({col_name: data_lines})
-
-    raise FileReadError(f"Could not decode CSV file with common encodings: {str(last_error)}")
+def read_upload_file(content: bytes, filename: str) -> pd.DataFrame:
+    rows = sheet_rows(content, filename)
+    # Give duplicate labels unique internal names. Exports keep the original header.
+    columns = []
+    used = set()
+    suffixes = {}
+    for name in rows.header:
+        label = name
+        suffix = suffixes.get(name, 1)
+        while label in used:
+            label = f"{name}.{suffix}"
+            suffix += 1
+        suffixes[name] = suffix
+        columns.append(label)
+        used.add(label)
+    return pd.DataFrame.from_records(
+        (row if len(row) == len(columns) else list(row) + [""] * (len(columns) - len(row))
+         for row in rows if row),
+        columns=columns,
+    )

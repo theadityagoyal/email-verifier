@@ -4,6 +4,7 @@ from typing import Optional, List
 
 from sqlalchemy import select
 from services.job_activity import set_stage
+from services import bulk_dns
 
 from validators.syntax_validator import validate_syntax, is_role_based, wire_domain
 from validators.dns_validator import optional_record, LookupUnavailable, async_check_domain_exists, async_get_mx_records, async_get_spf_record, async_get_dmarc_record
@@ -109,9 +110,7 @@ async def _persist_result(response, job_id, now):
             if attempt < 2 and isinstance(exc, (DBAPIError, PoolTimeout, TimeoutError)):
                 await asyncio.sleep(0.25 * 4 ** attempt)
                 continue
-            if job_id:
-                raise PersistenceError("Bulk result was not committed") from exc
-            return
+            raise PersistenceError("Verification result was not committed") from exc
 
 
 async def _schedule_smtp_retry(session, response, job_id, now):
@@ -152,6 +151,23 @@ async def _schedule_smtp_retry(session, response, job_id, now):
         next_retry_at=now + timedelta(seconds=delay), last_outcome=response.smtp_outcome,
         job_id=job_id, status="pending",
     ))
+
+
+async def _lookup_dns(domain):
+    checked_at = utc_now_naive()
+    exists = None
+    try:
+        exists = await async_check_domain_exists(domain)
+        records = tuple(await async_get_mx_records(domain)) if exists else ()
+    except (LookupUnavailable, TimeoutError):
+        return bulk_dns.DnsRecords(exists, None, None, None, checked_at)
+    spf = dmarc = None
+    if exists:
+        spf, dmarc = await asyncio.gather(
+            optional_record(async_get_spf_record, domain),
+            optional_record(async_get_dmarc_record, domain),
+        )
+    return bulk_dns.DnsRecords(exists, records, spf, dmarc, checked_at)
 
 
 @share_verification
@@ -247,7 +263,6 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             dns_check_applicable = True
             dns_reused = False
             dns_checked_at = existing.dns_checked_at if existing else None
-            persist_mx_records: Optional[List[str]] = None
 
             if dns_fresh:
                 domain_exists = bool(existing.domain_exists)
@@ -264,11 +279,12 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             else:
                 set_stage("Checking DNS and mail records")
                 dns_name = wire_domain(domain)
-                domain_exists = None
-                try:
-                    domain_exists = await async_check_domain_exists(dns_name)
-                    mx_records_for_smtp = await async_get_mx_records(dns_name) if domain_exists else []
-                except (LookupUnavailable, TimeoutError):
+                if job_id and reuse_enabled and dns_mx_ttl_days > 0:
+                    records, dns_reused = await bulk_dns.lookup(job_id, dns_name, _lookup_dns)
+                else:
+                    records = await _lookup_dns(dns_name)
+                domain_exists = records.exists
+                if records.mx is None:
                     response = EmailVerifyResponse(
                         email=email, domain=domain, syntax_valid=True, domain_exists=domain_exists,
                         status=EmailStatus.uncertain, score=None, role_based=role, disposable=disposable,
@@ -276,19 +292,11 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                         sub_status="dns_unavailable", reason_code="DNS_UNAVAILABLE", confidence="low")
                     await _persist_result(response, job_id, now)
                     return response
-                mx_found = len(mx_records_for_smtp) > 0
-                persist_mx_records = mx_records_for_smtp  # real DNS result, safe to cache on Domain
-                dns_checked_at = now
+                mx_records_for_smtp = list(records.mx)
+                mx_found = bool(mx_records_for_smtp)
+                dns_checked_at = records.checked_at
+                spf_valid, dmarc_valid = records.spf, records.dmarc
                 logger.info("mx_checked", email=email, mx_records=mx_records_for_smtp, mx_found=mx_found)
-
-                # Phase 5: SPF/DMARC presence lookups (cheap, same DNS batch)
-                spf_valid = dmarc_valid = None
-                if domain_exists:
-                    spf_valid, dmarc_valid = await asyncio.gather(
-                        optional_record(async_get_spf_record, dns_name),
-                        optional_record(async_get_dmarc_record, dns_name),
-                    )
-                logger.debug("spf_dmarc_checked", email=email, spf_valid=spf_valid, dmarc_valid=dmarc_valid)
 
             # 6. SMTP verification
             smtp_check_applicable = (not disposable) and mx_found
@@ -443,7 +451,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 status=status,
                 username_quality=username_analysis.get("verdict"),
                 username_flags=username_analysis.get("flags"),
-                mx_records=mx_records_for_smtp if dns_reused else persist_mx_records,
+                mx_records=mx_records_for_smtp,
                 dns_checked_at=dns_checked_at,
                 smtp_checked_at=smtp_checked_at,
                 record_existed=record_existed,

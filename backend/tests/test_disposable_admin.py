@@ -107,7 +107,7 @@ def test_keep_previous_on_failure(monkeypatch):
 def test_env(monkeypatch):
     monkeypatch.setenv("PLATFORM_ADMINS", '[["north","owner@example.org"]]')
     monkeypatch.setenv("DISPOSABLE_REFRESH_COOLDOWN", "88")
-    cfg = Settings(_env_file=None)
+    cfg = Settings(_env_file=None, DATABASE_URL=settings.DATABASE_URL)
     assert cfg.PLATFORM_ADMINS == [("north", "owner@example.org")]
     assert cfg.DISPOSABLE_REFRESH_COOLDOWN == 88
     with pytest.raises(ValidationError):

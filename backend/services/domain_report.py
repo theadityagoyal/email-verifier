@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from io import StringIO
 from threading import Lock
 from time import monotonic
+from weakref import WeakValueDictionary
 
 from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
@@ -15,7 +16,7 @@ from models.models import Domain, Email
 from validators.score_calculator import TRUSTED_DOMAINS
 
 _guard = Lock()
-_refresh = asyncio.Lock()
+_refresh = WeakValueDictionary()
 _snapshots = OrderedDict()
 _MAX_SNAPSHOTS = 8
 
@@ -61,7 +62,9 @@ def committed(session):
 
 async def snapshot(fetch):
     org = current_org.get()
-    async with _refresh:
+    # Coalesce concurrent loads for the same organization only. Locks are
+    # released from the registry once the last reader finishes.
+    async with _refresh.setdefault(org, asyncio.Lock()):
         with _guard:
             entry = _snapshots.setdefault(org, Snapshot())
             _snapshots.move_to_end(org)

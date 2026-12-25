@@ -1,33 +1,11 @@
 from fastapi import APIRouter, HTTPException, status
 
-from models.database import ApiSession
 from schemas.schemas import EmailVerifyRequest, EmailVerifyResponse
-from services.email_service import verify_email
-from services.domain_service import async_upsert_email_processing
+from services.email_service import PersistenceError, verify_email
 from utils.logging import get_logger
-from utils.timezone import utc_now_naive
 
 router = APIRouter(prefix="/verify-email", tags=["Verification"])
 logger = get_logger(__name__)
-
-
-def _extract_domain(email: str) -> str:
-    """Extract domain from email address."""
-    return email.split('@')[-1].lower() if '@' in email else ''
-
-
-async def _mark_processing(email: str, domain: str, now) -> None:
-    """Mark email as processing in a short-lived session."""
-    async with ApiSession() as session:
-        try:
-            await async_upsert_email_processing(session, email, domain, job_id=None, now=now)
-            await session.commit()
-        except Exception as e:
-            logger.warning(
-                f"Failed to mark email as processing for {email}: {str(e)}",
-                exc_info=False,
-            )
-            await session.rollback()
 
 
 @router.post("", response_model=EmailVerifyResponse, status_code=status.HTTP_200_OK)
@@ -47,8 +25,6 @@ async def verify_email_endpoint(payload: EmailVerifyRequest, force_fresh: bool =
         force_fresh: If true, bypass TTL cache and force fresh DNS/SMTP checks
     """
     email = payload.email
-    domain = _extract_domain(email)
-    now = utc_now_naive()
 
     logger.info(f"Starting email verification for: {email}", force_fresh=force_fresh)
 
@@ -60,12 +36,12 @@ async def verify_email_endpoint(payload: EmailVerifyRequest, force_fresh: bool =
             detail="Email address cannot be empty"
         )
 
-    # Step 1: Mark as processing (short-lived session) — immediate UI feedback
-    await _mark_processing(email, domain, now)
-
-    # Step 2: Run verification. Persists its own result internally.
+    # Show progress in the client. Only the shared check commits a result,
+    # so duplicate callers cannot overwrite a completed verification.
     try:
         result = await verify_email(email, force_fresh=force_fresh or payload.force_fresh)
+    except PersistenceError as exc:
+        raise HTTPException(503, "Could not save verification. Please retry.") from exc
     except Exception as e:
         logger.error(f"Verification service failed for {email}: {str(e)}", exc_info=True)
         raise HTTPException(

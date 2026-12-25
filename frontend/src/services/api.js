@@ -252,7 +252,7 @@ export const getEmailInsights = (params, signal) =>
   apiEnhanced.get('/emails/insights', { params, signal }).then(r => r.data)
 
 export const deleteEmail = (email) =>
-  apiEnhanced.delete(`/emails/${encodeURIComponent(email)}`).then((r) => r.data)
+  apiEnhanced.delete('/emails', { params: { email } }).then((r) => r.data)
 
 export const exportEmails = (params) => {
   const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v != null && v !== '')).toString()

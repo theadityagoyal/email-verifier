@@ -21,18 +21,13 @@ from schemas.schemas import (
     FlaggedOverview, DomainSummary,
 )
 from utils.logging import get_logger
-from utils.status_buckets import (
-    SAFE_STATUSES,
-    RISKY_STATUSES,
-    UNSAFE_STATUSES,
-    email_bucket_case as bucket_case,
-)
+from utils.status_buckets import email_bucket_case as bucket_case
 from utils.timezone import utc_now_naive
 
 router = APIRouter(tags=["Dashboard"])
 logger = get_logger(__name__)
 
-ALL_STATUSES = SAFE_STATUSES + RISKY_STATUSES + UNSAFE_STATUSES + [EmailStatus.processing, EmailStatus.error]
+ALL_STATUSES = list(EmailStatus)
 
 LOW_SAMPLE_THRESHOLD = 5
 RISK_HEALTHY_MAX = 10
@@ -416,7 +411,7 @@ def _email_row(row):
         item.reason_code = "MAILBOX_ACCEPTED_UNVERIFIED"
         item.sub_status = "mailbox_accepted_unverified"
         item.smtp_valid = None
-    if item.result == "unknown":
+    if item.result in {"unknown", "processing", "error"}:
         item.score = None
     if item.sub_status == "smtp_ambiguous_trusted":
         item.smtp_valid = None
@@ -483,6 +478,9 @@ def _email_query(search, status, domain, domain_exact, score_min, score_max, dat
         else:
             query = query.where(Email.domain.contains(domain.strip().lower(), autoescape=True))
 
+    if score_min is not None or score_max is not None:
+        # Processing and failed rechecks can retain the previous check's score.
+        query = query.where(Email.verdict.in_(("safe", "risky", "unsafe")))
     if score_min is not None:
         query = query.where(Email.score >= score_min)
     if score_max is not None:
@@ -731,7 +729,7 @@ async def export_emails(
             "stored_reason_code": e.reason_code,
             "domain": e.domain,
             "status": e.status.value if e.status else "",
-            "score": None if bucket == "unknown" else e.score,
+            "score": e.score if bucket in {"safe", "risky", "unsafe"} else None,
             "provider": provider_for(e.smtp_diagnostics, None)[0] or
                         ("Other" if (e.smtp_diagnostics or {}).get("provider") else "Unknown"),
             "syntax_valid": e.syntax_valid,
@@ -1078,7 +1076,8 @@ async def bulk_delete_domains(
     }
 
 
-@router.delete("/emails/{email}")
+@router.delete("/emails")
+@router.delete("/emails/{email:path}")
 async def delete_email(
     email: str,
     db: AsyncSession = Depends(get_db),

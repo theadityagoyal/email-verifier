@@ -6,10 +6,8 @@ statusBucket.js.
 """
 from fastapi import APIRouter
 
+from utils.status_buckets import SAFE_STATUSES, RISKY_STATUSES, UNSAFE_STATUSES
 from api.v1.endpoints.dashboard import (
-    SAFE_STATUSES,
-    RISKY_STATUSES,
-    UNSAFE_STATUSES,
     LOW_SAMPLE_THRESHOLD,
     RISK_HEALTHY_MAX,
     RISK_WATCH_MAX,

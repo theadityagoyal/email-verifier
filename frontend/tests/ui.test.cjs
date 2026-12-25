@@ -5,7 +5,6 @@ const { parse } = require('@babel/parser')
 const traverse = require('@babel/traverse').default
 const postcss = require('postcss')
 const tailwind = require('tailwindcss')
-const config = require('../tailwind.config.js')
 
 const files = fs.readdirSync('src', { recursive: true }).filter(f => /\.jsx?$/.test(f))
 const read = file => fs.readFileSync('src/' + file, 'utf8')
@@ -28,6 +27,7 @@ test('JavaScript and JSX references resolve', () => {
 })
 
 test('theme colors and spinners have generated CSS', async () => {
+  const { default: config } = await import('../tailwind.config.js')
   const { root } = await postcss([tailwind(config)]).process('@tailwind utilities;', { from: undefined })
   const selectors = new Set()
   root.walkRules(rule => {

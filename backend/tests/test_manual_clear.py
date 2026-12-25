@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from api.v1.endpoints.delivery import Report, report_delivery
+from utils.timezone import utc_now_naive
 from models.models import DeliveryFeedback
 from services import delivery_history as history
 from tasks.ses_feedback import record
@@ -29,7 +30,7 @@ async def test_delivery_compares_utc_instants(stamp):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("existing", [True, False])
 async def test_clear_is_durable_and_correctable(existing):
-    now = datetime.utcnow()
+    now = utc_now_naive()
     row = NS(id=8, email="a@example.org", verified_at=now, smtp_checked_at=now,
              smtp_outcome="valid", smtp_diagnostics={}, mx_found=False,
              status=NS(value="verified"), verdict="safe")

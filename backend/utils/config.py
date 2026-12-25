@@ -1,5 +1,5 @@
 from pydantic import Field, field_validator, TypeAdapter
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
 import json
 
@@ -104,9 +104,7 @@ class Settings(BaseSettings):
             value = json.loads(value.replace("%22", '"'))
         return TypeAdapter(List[str]).validate_python(value)
 
-    class Config:
-        env_file = ".env"
-        extra = "ignore"
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     @property
     def cors_origins_list(self) -> List[str]:

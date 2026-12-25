@@ -12,7 +12,7 @@ function addressKey(value){
   }
 }
 
-/** Preview small UTF-8 CSVs locally. Leave unusual formats and large files to pandas. */
+/** Preview small UTF-8 CSVs locally. Leave unusual formats and large files to the server. */
 export async function previewUploadFile(file){
   if(!/\.csv$/i.test(file.name) || file.size>2*1024*1024) return {supported:false}
   const text=await file.text()
@@ -36,17 +36,33 @@ export async function previewUploadFile(file){
   const header=cells(lines[0])
   if(!header) return {supported:false}
   let col=-1
-  for(const pattern of [/^email$/i,/e[ _-]?mail/i,/mail(?!ing)/i]){
-    col=header.findIndex(v=>!v.includes('@') && pattern.test(v))
+  const labels=header.map(value=>value.replace(/[_-]+/g,' '))
+  const metadata=/\b(status|score|verified|verification|validity|validation|opt out|bounce|sent|opened)\b/i
+  for(const pattern of [/^email$/i,/^e mail$/i,/\be ?mail\b/i,/\bmail\b/i]){
+    col=labels.findIndex(v=>!v.includes('@') && !metadata.test(v) && pattern.test(v))
     if(col>=0) break
   }
   if(col<0 && header.some(v=>/^[^@\s]+@[^@\s]+$/.test(v))) return {supported:true,problem:'Add an email header above the first address so it is not skipped.'}
-  if(col<0) return {supported:false}
+  if(col<0){
+    // Match the server's non-empty sample for sheets labelled "Contact", etc.
+    const samples=labels.map(label=>metadata.test(label)?0:10)
+    for(let i=1;i<lines.length && col<0;i++){
+      const row=cells(lines[i])
+      if(!row || row.length>header.length) return {supported:false}
+      col=row.findIndex((cell,j)=>{
+        if(!cell || !samples[j]) return false
+        samples[j]--
+        return cell.includes('@')
+      })
+    }
+    if(col<0 || header[col].includes('@')) return {supported:false}
+  }
   const seen=new Set()
   let duplicates=0, skipped=0, multiple=0
   for(let i=1;i<lines.length;i++){
     const row=cells(lines[i])
-    if(!row || row.length>header.length) return {supported:false}
+    if(!row) return {supported:false}
+    if(row.length>header.length) return {supported:true,problem:'Row '+(i+1)+' has extra columns. Quote cells containing commas.'}
     const value=addressKey((row[col] || '').toLowerCase())
     if(value.indexOf('@')!==value.lastIndexOf('@')) multiple++
     if(!value.includes('@')) skipped++

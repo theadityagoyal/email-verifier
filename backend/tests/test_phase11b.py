@@ -1,5 +1,6 @@
 import asyncio
-from datetime import datetime, timedelta
+from datetime import timedelta
+from utils.timezone import utc_now_naive
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, AsyncMock
 
@@ -44,7 +45,7 @@ async def test_duplicate_check_shares_only_matching_org_job_and_freshness():
 @pytest.mark.asyncio
 async def test_no_retry_for_resolved_or_outdated_lease(monkeypatch):
     entry = NS(id=8, email="a@example.org", attempt=1, job_id="a",
-               mx_records=["mx.example.org"], lease_until=datetime.utcnow())
+               mx_records=["mx.example.org"], lease_until=utc_now_naive())
     row = NS(**vars(entry), next_retry_at=entry.lease_until)
     email = NS(verdict="safe", job_id="a", smtp_diagnostics={}, smtp_outcome="valid")
     session = AsyncMock()
@@ -97,7 +98,7 @@ async def test_scheduler_skips_a_large_blocked_provider(monkeypatch):
 
 def test_progress_respects_cooldowns_and_no_false_finish_time(monkeypatch):
     monkeypatch.setattr(policy, "_budgets", {})
-    now = datetime.utcnow()
+    now = utc_now_naive()
     host = "smtp.google.com"
     rows = [(host, "pending", 100, 90, now, now + timedelta(seconds=300), 0),
             (host, "failed", 2, 2, now, now, 2),

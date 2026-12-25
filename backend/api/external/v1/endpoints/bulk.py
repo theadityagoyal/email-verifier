@@ -14,8 +14,8 @@ import uuid
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
-from utils.status_buckets import classify_email_bucket, email_bucket_case
-from sqlalchemy import func
+from utils.status_buckets import classify_email_bucket
+from services.job_counts import job_bucket_counts
 from sqlalchemy import select
 
 from models.database import get_db
@@ -171,13 +171,7 @@ async def external_get_job_status(
     if not job:
         raise HTTPException(status_code=404, detail={"code": "job_not_found", "message": "Job not found"})
 
-    from models.models import JobResult
-    bucket = email_bucket_case()
-    counts = dict((await db.execute(
-        select(bucket, func.count()).where(Email.job_id == job_id).group_by(bucket)
-    )).all())
-    counts = dict((await db.execute(select(JobResult.bucket, func.count())
-        .where(JobResult.job_id == job_id).group_by(JobResult.bucket))).all()) or counts
+    counts = (await job_bucket_counts(db, [job]))[job.job_id]
     cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
 
     return {
@@ -193,6 +187,7 @@ async def external_get_job_status(
             "invalid": counts.get("unsafe", 0),
             "risky": counts.get("risky", 0),
             "unknown": counts.get("unknown", 0),
+            "error_count": counts.get("error", 0),
             "estimated_time_remaining": job.estimated_time_remaining,
             "created_at": job.created_at.isoformat() if job.created_at else None,
             "completed_at": job.completed_at.isoformat() if job.completed_at else None,
@@ -252,7 +247,7 @@ async def external_export_job_results(
             "result": verdict,
             "provider": (e.smtp_diagnostics or {}).get("provider", ""),
             "status": e.status.value if e.status else "",
-            "score": None if verdict == "unknown" else e.score,
+            "score": e.score if verdict in {"safe", "risky", "unsafe"} else None,
             "disposable": e.disposable,
             "role_based": e.role_based,
             "catch_all": e.catch_all,

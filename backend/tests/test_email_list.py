@@ -67,3 +67,29 @@ async def test_upload_filter_recovers_repeated_addresses_and_scopes_domains(monk
     with pytest.raises(HTTPException) as error:
         await d._upload_scope("deleted", db)
     assert error.value.status_code == 404
+
+
+@pytest.mark.parametrize("status", ["processing", "error", "uncertain"])
+def test_no_stale_scores_for_unclassified_verifications(status):
+    from api.v1.endpoints.dashboard import _email_row
+    row = dict(email="test@example.org", status=status, score=97, verified_at=None,
+               syntax_valid=True, domain="example.org")
+    assert _email_row(row).score is None
+    for bounds in ((76, 100), (0, None), (None, 45)):
+        q = _email_query(None, None, None, False, *bounds, None, None, None, None)
+        assert "emails.verdict IN ('safe', 'risky', 'unsafe')" in str(
+            q.compile(compile_kwargs={"literal_binds": True}))
+
+
+@pytest.mark.asyncio
+async def test_dashboard_counts_and_trends_include_uncertain():
+    from api.v1.endpoints import dashboard
+    db = AsyncMock()
+    rows = Mock()
+    db.execute.return_value = rows
+    rows.all.return_value = [(dashboard.EmailStatus.uncertain, "unknown", 3, 0, 0, 0)]
+    total, statuses, buckets, *_ = await dashboard._counts(db)
+    assert total == sum(statuses.values()) == statuses["uncertain"] == buckets["unknown"] == 3
+    rows.all.return_value = [(dashboard.EmailStatus.uncertain, "unknown", "recent", 3)]
+    trend, *_ = await dashboard._compute_dashboard_trends(db)
+    assert trend["uncertain"] == 3

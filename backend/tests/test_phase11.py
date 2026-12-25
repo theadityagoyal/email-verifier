@@ -1,6 +1,6 @@
 import csv
 import io
-from datetime import datetime
+from utils.timezone import utc_now_naive
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -72,7 +72,7 @@ async def test_retry_does_not_consume_attempt_during_cooldown(monkeypatch):
         pause_seconds=lambda: 300 if mx == "paused" else 0))
     leased = await scheduler._claim_due_retries(1)
     assert [row.id for row in leased] == [1]
-    assert rows[0].attempt == 1 and rows[0].next_retry_at > datetime.utcnow()
+    assert rows[0].attempt == 1 and rows[0].next_retry_at > utc_now_naive()
     db.commit.assert_awaited_once()
 
 

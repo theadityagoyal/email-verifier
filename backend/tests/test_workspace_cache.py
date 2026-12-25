@@ -61,3 +61,32 @@ async def test_provider_signals_only_for_operators(monkeypatch):
     with organization_scope(1):
         result = await admin.smtp_health(dict(profile, organization="north"))
         assert result["providers"] == [{"blocked": 5}] and "ses" not in result
+
+
+@pytest.mark.asyncio
+async def test_slow_domain_refresh_does_not_block_other_workspaces(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(reports, "_snapshots", OrderedDict())
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def slow(_):
+        started.set()
+        await release.wait()
+        return {"slow": 1}
+
+    async def fast(_):
+        return {"fast": 2}
+
+    with organization_scope(2):
+        assert await reports.snapshot(fast) == {"fast": 2}
+    with organization_scope(1):
+        pending = asyncio.create_task(reports.snapshot(slow))
+        await started.wait()
+        same = asyncio.create_task(reports.snapshot(fast))
+    try:
+        with organization_scope(2):
+            assert await asyncio.wait_for(reports.snapshot(slow), 1) == {"fast": 2}
+        assert not same.done()
+    finally:
+        release.set()
+        assert await pending == await same == {"slow": 1}

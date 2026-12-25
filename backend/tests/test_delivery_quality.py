@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
+from utils.timezone import utc_now_naive
 from services.assessment import assess
 from tasks.ses_feedback import parse, record
 from services import email_service as service
@@ -115,7 +116,7 @@ async def test_bulk_and_ses_mysql(monkeypatch):
             await _apply_live_job_bucket_counts(session, [first])
             assert first.verified == 1 and first.invalid == 0
         with SyncSessionLocal() as db:
-            now = datetime.utcnow() + timedelta(seconds=2)
+            now = utc_now_naive() + timedelta(seconds=2)
             assert record(db, address, now, now, "delivered")
             db.commit()
             assert not record(db, address, now, now, "delivered")

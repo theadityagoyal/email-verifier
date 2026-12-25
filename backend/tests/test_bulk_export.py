@@ -129,3 +129,95 @@ def test_idn_single_bulk_and_export_share_one_address():
 def test_role_suffix_length(name, role):
     from validators.syntax_validator import is_role_based
     assert is_role_based(name + "@example.net") is role
+
+
+@pytest.mark.parametrize("raw", [
+    b"Name,Email\nAna,a@example.com,cc@example.com\nBen,b@example.com,dd@example.com\n",
+    b"Name,Email\nAna,a@example.com\nBen,b@example.com,extra\n",
+    b'Name,Email\nAna,"a@example.com\n',
+])
+def test_bad_csv_is_never_shifted_or_treated_as_a_list(raw):
+    from api.v1.endpoints import bulk
+    from api.external.v1.endpoints import bulk as external
+    from fastapi import HTTPException
+    for reader in (bulk._read_file, external._read_file):
+        with pytest.raises(HTTPException) as exc:
+            reader(raw, "input.csv")
+        assert exc.value.status_code == 400
+
+
+@pytest.mark.parametrize("raw", [
+    b"  \n\t\nName,Email\nAna,a@example.com\n",
+    b"Name,Contact\n" + b"Ana,\n" * 45 + b"Ben,a@example.com\n",
+    b"Email Status,Work Email\nActive,a@example.com\n",
+    b"Email_Score,Email-Verification,Email Address\n10,valid,a@example.com\n",
+    b'Name,Work Email\n"Ana,\nBen",a@example.com\n',
+])
+def test_preview_upload_and_download_match_sparse_or_ambiguous_headers(raw):
+    from api.v1.endpoints import bulk
+    df = bulk._read_file(raw, "input.csv")
+    column = bulk._detect_email_column(df)
+    assert bulk._count_unique_and_duplicates(df, column) == (["a@example.com"], 0)
+    assert bulk._split_preview(raw, "input.csv")["unique"] == 1
+    assert export(raw)[-1][-2:] == ["94", "Safe"]
+
+
+@pytest.mark.parametrize("late", [b"45,Interested", b",", b"90,Safe"])
+def test_keep_business_fields_even_when_initial_rows_are_blank(late):
+    raw = b"Email,Score,Status\n" + b"a@example.com,,\n" * 50 + b"b@example.com," + late + b"\n"
+    rows = export(raw)
+    assert rows[0] == ["Email", "Score", "Status", "Verification Score", "Verification Status"]
+    assert rows[-1] == ["b@example.com", *late.decode().split(","), "0", "Unsafe"]
+    assert len(rows) == 52
+
+
+def test_keep_late_business_data_even_after_verifier_like_values():
+    raw = b"Email,Score,Status\na@example.com,94,Safe\nb@example.com,70,Prospect\n"
+    assert export(raw)[-1][1:3] == ["70", "Prospect"]
+    assert export(b"Email,Score,Status\na@example.com,,Error\n")[0] == ["Email", "Score", "Status"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["local:job/input.xlsx", "archive/input.xlsx"])
+async def test_retry_leaves_file_io_and_column_detection_to_worker(key, monkeypatch):
+    from fastapi import BackgroundTasks
+    from unittest.mock import AsyncMock, Mock
+    from api.v1.endpoints import bulk
+    from services import s3_service
+    from models.models import JobStatus
+    job = SimpleNamespace(status=JobStatus.failed, file_name="input.xlsx", s3_key=key,
+                          total=10, force_fresh=True)
+    db = AsyncMock()
+    result = Mock()
+    result.scalar_one_or_none.return_value = job
+    db.execute.return_value = result
+    db.scalar.return_value = 1
+    tasks = BackgroundTasks()
+    monkeypatch.setattr(bulk, "local_upload_path", lambda *_: pytest.fail("local read in request"))
+    monkeypatch.setattr(s3_service, "download_file_from_s3", lambda *_: pytest.fail("S3 read in request"))
+    response = await bulk.retry_job("job", db, tasks)
+    assert response.total_emails == 10 and job.status == JobStatus.processing
+    assert len(tasks.tasks) == 1
+    assert tasks.tasks[0].args == ("job", key, None, True)
+
+
+def test_blank_positional_headers_are_preserved():
+    raw = b",,\nAna,a@example.com,ABC\n"
+    assert export(raw) == [["", "", "", "Score", "Status"],
+                           ["Ana", "a@example.com", "ABC", "94", "Safe"]]
+
+
+@pytest.mark.asyncio
+async def test_inconsistent_csv_rejected_before_saving_or_splitting():
+    from api.v1.endpoints import bulk
+    from fastapi import HTTPException, UploadFile
+    from unittest.mock import Mock
+    raw = b"Name,Email\nAna,a@example.com,cc@example.com\n"
+    for split in (False, True):
+        db = Mock()
+        file = UploadFile(io.BytesIO(raw), filename="data.csv")
+        with pytest.raises(HTTPException) as exc:
+            await bulk.bulk_upload(file, db=db, split_multiple=split)
+        assert exc.value.status_code in (400, 422)
+        assert "extra columns" in exc.value.detail
+        db.add.assert_not_called()

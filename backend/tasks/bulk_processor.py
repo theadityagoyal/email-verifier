@@ -272,7 +272,7 @@ def _update_job_counter(db, job_id, result):
         job.status = new_status
 
 
-def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", force_fresh: bool = False) -> None:
+def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None, force_fresh: bool = False) -> None:
     """
     Process bulk job using ThreadPoolExecutor (synchronous, no Celery).
     This runs in a background thread pool worker thread from BackgroundTasks.
@@ -283,7 +283,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
     Args:
         job_id: The unique identifier for the job
         s3_key: The S3 key (or local path indicator) of the file to process
-        email_col: The column name containing email addresses (default: "email")
+        email_col: The selected column, or None to detect it on resume
         force_fresh: If True, bypass TTL cache and force fresh DNS/SMTP checks
     """
     logger.info("process_bulk_job_sync_started", job_id=job_id)
@@ -328,7 +328,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str = "email", fo
 
         df = read_upload_file(raw, filename_for_parsing)
 
-        if email_col not in df.columns:
+        if email_col is None or email_col not in df.columns:
             email_col = detect_email_column(df)
 
         # ── Mandatory bulk dedup ─────────────────────────────────────────

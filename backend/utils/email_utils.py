@@ -2,29 +2,41 @@ import pandas as pd
 import re
 
 
+_METADATA = re.compile(r"\b(status|score|verified|verification|validity|validation|opt out|bounce|sent|opened)\b")
+_LABELS = (r"^email$", r"^e mail$", r"\be ?mail\b", r"\bmail\b")
+
+
+def email_column_index(header, rows) -> int:
+    """Use the same positional selection for uploads, split previews and exports."""
+    labels = [re.sub(r"[_-]+", " ", str(name).strip().lower()) for name in header]
+    candidates = [i for i, label in enumerate(labels) if not _METADATA.search(label)]
+    for pattern in _LABELS:
+        for i in candidates:
+            if "@" not in labels[i] and re.search(pattern, labels[i]):
+                return i
+
+    # Sample non-empty cells, even when the first rows have missing addresses.
+    remaining = dict.fromkeys(candidates, 10)
+    for row in rows:
+        for i in tuple(remaining):
+            if i >= len(row) or pd.isna(row[i]) or not str(row[i]).strip():
+                continue
+            if "@" in str(row[i]):
+                if "@" in labels[i]:
+                    raise ValueError("Add an email header above the first address.")
+                return i
+            remaining[i] -= 1
+            if remaining[i] == 0:
+                del remaining[i]
+        if not remaining:
+            break
+    raise ValueError("No column resembling an e-mail address found.")
+
+
 def detect_email_column(df: pd.DataFrame) -> str:
-    """Prefer explicit email labels over generic mail labels and sampled data."""
     if df.empty:
         raise ValueError("DataFrame is empty")
-
-    for pattern in (r"^email$", r"e[ _-]?mail", r"mail(?!ing)"):
-        for col in df.columns:
-            label = str(col).strip().lower()
-            if "@" not in label and re.search(pattern, label):
-                return col
-
-    # Content fallback
-    # Use a reasonable sample size to balance performance and accuracy
-    SAMPLE_SIZE = min(10, len(df))
-    for col in df.columns:
-        # Take a small sample to avoid expensive ops on huge frames
-        sample = df[col].dropna().astype(str).head(SAMPLE_SIZE)
-        if sample.str.contains("@").sum() >= 1:
-            if "@" in str(col):
-                raise ValueError("Add an email header above the first address.")
-            return col
-
-    raise ValueError("No column resembling an e-mail address found.")
+    return df.columns[email_column_index(df.columns, df.itertuples(index=False, name=None))]
 
 
 def unique_upload_emails(df: pd.DataFrame, email_col: str) -> tuple[list[str], int]:

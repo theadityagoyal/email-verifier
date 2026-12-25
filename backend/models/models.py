@@ -123,7 +123,6 @@ class Email(Owned, Base):
         Index('ix_emails_domain_status', 'domain', 'status'),
         Index('ix_emails_status', 'status'),
         Index('ix_emails_job_id_status', 'job_id', 'status'),
-        Index('ix_emails_verified_at', 'verified_at'),
     )
     created_at = Column(DateTime, default=utc_now_naive)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
