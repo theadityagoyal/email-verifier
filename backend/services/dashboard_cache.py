@@ -11,7 +11,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from models.tenant import current_org
-from models.models import Domain, Email, Job, DeliveryFeedback
+from models.models import Domain, Email, Job, DeliveryFeedback, Notification
+
+_TRACKED = (Email, Domain, Job, DeliveryFeedback, Notification)
+_TABLES = {model.__tablename__ for model in _TRACKED}
 
 
 _entries = OrderedDict()
@@ -32,7 +35,7 @@ def _revision(org):
 
 @event.listens_for(Session, "before_flush")
 def _track_writes(session, *_):
-    if any(isinstance(row, (Email, Domain, Job, DeliveryFeedback))
+    if any(isinstance(row, _TRACKED)
            for row in session.new | session.dirty | session.deleted):
         session.info["dashboard_changed"] = True
 
@@ -41,7 +44,7 @@ def _track_writes(session, *_):
 def _track_bulk(state):
     if state.is_delete or state.is_update or state.is_insert:
         table = getattr(state.statement, "table", None)
-        if getattr(table, "name", None) in {m.__tablename__ for m in (Domain, Email, Job, DeliveryFeedback)}:
+        if getattr(table, "name", None) in _TABLES:
             state.session.info["dashboard_changed"] = True
 
 

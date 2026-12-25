@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -11,6 +11,7 @@ from api.v1.endpoints.auth import require_admin
 from models.database import get_db
 from models.models import Email, DeliveryFeedback, Domain
 from services.delivery_history import provider_for, provider_metrics
+from services.dashboard_cache import cached_read
 from utils.timezone import utc_now_naive
 from validators.syntax_validator import canonical_email
 
@@ -28,7 +29,10 @@ async def report_delivery(payload: Report, db: AsyncSession = Depends(get_db)):
     row = await db.scalar(select(Email).options(undefer(Email.verdict)).where(Email.email == canonical_email(payload.email)).with_for_update())
     if not row:
         raise HTTPException(404, "Address not found")
-    if row.verified_at != payload.verified_at or row.status.value in ("error", "processing"):
+    verified_at = payload.verified_at
+    if verified_at.tzinfo is not None:
+        verified_at = verified_at.astimezone(timezone.utc).replace(tzinfo=None)
+    if row.verified_at != verified_at or row.status.value in ("error", "processing"):
         raise HTTPException(409, "Verification changed. Refresh the list and try again.")
     # Reopening a cached result must not create additional samples.
     checked = row.smtp_checked_at if row.smtp_outcome and row.smtp_checked_at else row.verified_at
@@ -52,5 +56,6 @@ async def report_delivery(payload: Report, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/emails/provider-metrics")
+@cached_read(15)
 async def delivery_metrics(db: AsyncSession = Depends(get_db)):
     return await provider_metrics(db)

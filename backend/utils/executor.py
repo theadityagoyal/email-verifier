@@ -67,6 +67,9 @@ def shutdown_executor(wait: bool = True) -> None:
     if _executor is not None:
         logger.info(f"Shutting down SMTP executor (wait={wait}, active_threads={_executor._thread_name_prefix})")
         _executor.shutdown(wait=wait)
+        if wait:
+            from models.database import close_bulk_pools
+            close_bulk_pools()
         _executor = None
         logger.info("SMTP executor shutdown complete")
     else:

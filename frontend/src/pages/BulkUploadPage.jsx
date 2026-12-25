@@ -110,7 +110,11 @@ export default function BulkUploadPage() {
       setIsLoadingJobs(true);
       setLoadError(false);
       try {
-        const data = await listJobs();
+        const data = await queryClient.fetchQuery({
+          queryKey: ['jobs', 'initial'],
+          queryFn: ({signal}) => listJobs(undefined, signal),
+          staleTime: reload ? 0 : 1000,
+        });
         if (cancelled) return;
         const jobsArray = normalizeJobsList(data);
         setHasOlder(jobsArray.length === 500);
@@ -486,7 +490,7 @@ export default function BulkUploadPage() {
 
         {trackedId ? <JobActivity key={trackedId} id={trackedId} onSnapshot={pollJob} visible={isTabVisible}
           expanded={expandedJob===trackedId} onToggleExpand={handleToggleExpand}
-          onRetry={async id=>{await handleRetry(id); queryClient.invalidateQueries({queryKey:['job-activity',id]})}}
+          onRetry={async id=>{await handleRetry(id); queryClient.invalidateQueries({queryKey:['jobs']}); queryClient.invalidateQueries({queryKey:['job-activity',id]})}}
           onDelete={handleDelete} onCancel={handleCancel} isCancelling={!!cancellingIds[trackedId]}/>
           : <>
         {!isLoadingJobs && <TopStatsRow jobs={visibleJobs}/>}

@@ -4,7 +4,7 @@ from services import domain_report as report
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from sqlalchemy import and_, case, cast, delete, func, Integer, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 import csv
@@ -673,18 +673,23 @@ async def _csv_export(db, statement, fields, serialize, filename, scalar):
                 writer.writerows(serialize(item) for item in batch)
         finally:
             await result.close()
+        small = output.tell() <= 256 * 1024
         output.seek(0)
     except BaseException:
         output.close()
         raise
+
+    headers = {"Content-Disposition": f"attachment; filename={filename}"}
+    if small:
+        with output:
+            return Response(output.read(), media_type="text/csv", headers=headers)
 
     def chunks():
         with output:
             while part := output.read(65536):
                 yield part
 
-    return StreamingResponse(chunks(), media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={filename}"})
+    return StreamingResponse(chunks(), media_type="text/csv", headers=headers)
 
 
 @router.get("/emails/export")
@@ -707,8 +712,18 @@ async def export_emails(
     query = _email_query(search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
     order_col = _email_order(sort_by, sort_order)
 
-    def serialize(row):
-        e, bucket, effective = row
+    # Flat rows avoid building ORM entities (and loading unrelated columns)
+    # for a one-pass CSV export. Keep ORM columns for workspace filtering.
+    query = query.with_only_columns(
+        Email.email, Email.domain, Email.status, Email.score, Email.smtp_diagnostics,
+        Email.syntax_valid, Email.domain_exists, Email.mx_found, Email.smtp_valid,
+        Email.disposable, Email.role_based, Email.catch_all, Email.verified_at,
+        Email.spf_valid, Email.dmarc_valid, Email.smtp_outcome, Email.smtp_response_code,
+        Email.sub_status, Email.confidence, Email.reason_code,
+        bucket_case().label("bucket"), _display_reason().label("effective"))
+
+    def serialize(e):
+        bucket, effective = e.bucket, e.effective
         corrected = effective == "MAILBOX_ACCEPTED_UNVERIFIED" and effective != e.reason_code
         return {
             "email": e.email,
@@ -737,7 +752,7 @@ async def export_emails(
             "reason_code": effective or "",
         }
 
-    return await _csv_export(db, query.add_columns(bucket_case(), _display_reason()).order_by(*order_col),
+    return await _csv_export(db, query.order_by(*order_col),
         ["email","domain","status","score","provider","syntax_valid","domain_exists","mx_found","smtp_valid","disposable","role_based","catch_all","verified_at","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","stored_reason_code"],
         serialize, "export.csv", scalar=False)
 

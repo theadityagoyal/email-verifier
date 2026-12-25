@@ -135,8 +135,6 @@ def _split_preview(content, filename, expand=False):
         header, column, rows = _sheet_rows(content, filename)
     except (ValueError, csv.Error) as exc:
         raise HTTPException(422, "Check the file header and email column.") from exc
-    if any("@" in name for name in header):
-        raise HTTPException(422, "Add a header above the first address.")
     target = io.BytesIO()
     stream = io.TextIOWrapper(target, encoding="utf-8", newline="")
     writer = csv.writer(stream)
@@ -153,7 +151,8 @@ def _split_preview(content, filename, expand=False):
         if "@" not in value:
             skipped += 1
         else:
-            original.add(canonical_email(value))
+            key = canonical_email(value)
+            original.add(key)
             cells += 1
             if value.count("@") > 1:
                 multiple += 1
@@ -167,7 +166,10 @@ def _split_preview(content, filename, expand=False):
                 elif len(review) < 10:
                     review.append(i)
             addresses += len(parts)
-            expanded.update(map(canonical_email, parts))
+            if len(parts) == 1:
+                expanded.add(key)
+            else:
+                expanded.update(map(canonical_email, parts))
         if expand:
             for part in parts:
                 copy = list(row)

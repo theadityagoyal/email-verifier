@@ -2,7 +2,6 @@ import { ensureConfigLoaded } from '@/utils/statusBucket';
 import RouteFallback from '@/components/ui/RouteFallback';
 import { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
 import {
   Mail,
   Upload,
@@ -166,10 +165,8 @@ export default function Layout() {
                     `}
                   >
                     {active && (
-                      <motion.span
-                        layoutId="sidebar-active-pill"
+                      <span
                         className="absolute inset-0 rounded-xl bg-gradient-to-r from-indigo-500 to-violet-600 shadow-lg shadow-indigo-500/25"
-                        transition={{ type: 'spring', stiffness: 400, damping: 32 }}
                       />
                     )}
                     <Icon size={20} className="relative z-10 transition-transform duration-200" />
@@ -204,16 +201,11 @@ export default function Layout() {
                 )}
               </button>
 
-              <AnimatePresence>
                 {sidebarProfileOpen && (
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setSidebarProfileOpen(false)} />
-                    <motion.div
-                      initial={{ opacity: 0, y: 8, scale: 0.97 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: 8, scale: 0.97 }}
-                      transition={{ duration: 0.15 }}
-                      className="absolute left-4 right-4 bottom-full z-50 mb-2 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
+                    <div
+                      className="menu-enter absolute left-4 right-4 bottom-full z-50 mb-2 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
                     >
                       <Link
                         to="/settings"
@@ -225,10 +217,9 @@ export default function Layout() {
                       <button onClick={signOut} className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[var(--card-hover)]">
                         <LogOut size={15} /> Sign out
                       </button>
-                    </motion.div>
+                    </div>
                   </>
                 )}
-              </AnimatePresence>
             </div>
 
           </div>
@@ -288,16 +279,11 @@ export default function Layout() {
                     />
                   </button>
 
-                  <AnimatePresence>
                     {headerProfileOpen && (
                       <>
                         <div className="fixed inset-0 z-40" onClick={() => setHeaderProfileOpen(false)} />
-                        <motion.div
-                          initial={{ opacity: 0, y: 8, scale: 0.97 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: 8, scale: 0.97 }}
-                          transition={{ duration: 0.15 }}
-                          className="absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
+                        <div
+                          className="menu-enter absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
                         >
                           <div className="px-3.5 py-2 border-b border-[var(--border)]">
                             <p className="text-sm font-medium text-[var(--foreground)]">{user.name}</p>
@@ -313,10 +299,9 @@ export default function Layout() {
                           <button onClick={signOut} className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[var(--card-hover)]">
                             <LogOut size={15} /> Sign out
                           </button>
-                        </motion.div>
+                        </div>
                       </>
                     )}
-                  </AnimatePresence>
                 </div>
               </div>
 

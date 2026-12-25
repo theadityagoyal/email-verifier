@@ -8,7 +8,7 @@ RUN npm ci --legacy-peer-deps
 
 COPY . .
 
-RUN npm run build
+RUN npm run build && for asset in dist/assets/*.js dist/assets/*.css; do gzip -9c "$asset" > "$asset.gz" || exit 1; done
 
 FROM nginx:alpine
 

@@ -38,6 +38,40 @@ digest = hashlib.sha256(token.encode()).digest()
 
 
 @pytest.mark.asyncio
+async def test_concurrent_checks_only_share_before_select(account):
+    result = auth.issue(Response(), 1, "north", "North", account.email, "admin", account.salt)
+    bearer = NS(credentials=result["token"])
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def execute(*args):
+        calls.append(account.role)
+        snapshot = NS(role=account.role, salt=account.salt)
+        if len(calls) == 1:
+            started.set()
+            await release.wait()
+        return NS(first=lambda: snapshot)
+
+    @asynccontextmanager
+    async def connect():
+        yield NS(execute=execute)
+
+    auth.api_engine.connect = connect
+    first = asyncio.gather(*(auth.require_session(bearer) for _ in range(5)), return_exceptions=True)
+    await asyncio.wait_for(started.wait(), 2)
+    account.role = "member"
+    try:
+        with pytest.raises(HTTPException) as denied:
+            await asyncio.wait_for(auth.require_session(bearer), 2)
+        assert denied.value.status_code == 401
+    finally:
+        release.set()
+    assert all(isinstance(e, HTTPException) and e.status_code == 401 for e in await first)
+    assert calls == ["admin", "member"]
+    assert not auth._pending_checks
+
+
+@pytest.mark.asyncio
 async def test_reset_during_login_cleanup(account):
     started, release = asyncio.Event(), asyncio.Event()
 

@@ -7,9 +7,18 @@ import AdminRoute from './components/AdminRoute';
 // FIX (audit #35): route-level code splitting. Previously all 5 pages
 // (including recharts + framer-motion heavy ones) were eagerly imported
 // into one bundle. Each page now loads on-demand.
-const DashboardPage = lazy(() => import('./pages/DashboardPage'));
+const loadDashboard = () => import('./pages/DashboardPage');
+const loadBulk = () => import('./pages/BulkUploadPage');
+const DashboardPage = lazy(loadDashboard);
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'));
-const BulkUploadPage = lazy(() => import('./pages/BulkUploadPage'));
+const BulkUploadPage = lazy(loadBulk);
+
+// Fetch only the current route's code while the session is being restored.
+if (typeof window !== 'undefined' && sessionStorage.getItem('workspaceToken')) {
+  const load = window.location.pathname === '/' ? loadDashboard :
+    window.location.pathname === '/bulk' ? loadBulk : null;
+  if (load) load().catch(() => {}); // React.lazy handles errors on navigation.
+}
 const EmailListPage = lazy(() => import('./pages/EmailListPage'));
 const DomainsPage = lazy(() => import('./pages/DomainsPage'));
 const ApiKeysPage = lazy(() => import('./pages/ApiKeysPage'));

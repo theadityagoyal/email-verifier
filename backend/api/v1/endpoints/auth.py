@@ -11,7 +11,7 @@ from weakref import WeakValueDictionary
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select, update
+from sqlalchemy import bindparam, select, update
 from sqlalchemy.exc import IntegrityError
 
 from accounts import password_hash
@@ -101,6 +101,26 @@ def issue(response, org_id, slug, name, email, role, salt):
     return {**profile, "token": token, "expires_in": lifetime}
 
 
+_session_account = select(users.c.role, users.c.salt).where(
+    users.c.organization_id == bindparam("org_id"), users.c.email == bindparam("address"))
+_pending_checks = {}
+
+
+async def _lookup_session(batch, profile):
+    # Concurrent requests for the same session can wait for one connection.
+    # Stop accepting joiners BEFORE the SELECT, so a later request never
+    # reuses an earlier snapshot of the user's role or password salt.
+    try:
+        async with api_engine.connect() as db:
+            _pending_checks.pop(batch, None)
+            return (await db.execute(_session_account, {
+                "org_id": profile["organization_id"], "address": profile["email"],
+            })).first()
+    finally:
+        if _pending_checks.get(batch) is asyncio.current_task():
+            _pending_checks.pop(batch, None)
+
+
 async def require_session(token: HTTPAuthorizationCredentials | None = Depends(bearer)):
     key = token.credentials if token else ""
     session = sessions.get(key)
@@ -109,10 +129,12 @@ async def require_session(token: HTTPAuthorizationCredentials | None = Depends(b
         sessions.pop(key, None)
         raise invalid
     profile, expiry, salt = session
-    async with api_engine.connect() as db:
-        account = (await db.execute(select(users.c.role, users.c.salt).where(
-            users.c.organization_id == profile["organization_id"],
-            users.c.email == profile["email"]))).first()
+    batch = (asyncio.get_running_loop(), key)
+    lookup = _pending_checks.get(batch)
+    if lookup is None:
+        lookup = asyncio.create_task(_lookup_session(batch, profile))
+        _pending_checks[batch] = lookup
+    account = await asyncio.shield(lookup)
     if (not account or account.role != profile["role"] or account.salt != salt
             or sessions.get(key) is not session or expiry <= time.monotonic()):
         sessions.pop(key, None)

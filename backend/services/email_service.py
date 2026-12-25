@@ -14,7 +14,7 @@ from validators.disposable_checker import is_disposable
 from validators.score_calculator import calculate_score, determine_status, determine_sub_status, determine_confidence, determine_reason_code, TRUSTED_DOMAINS
 from schemas.schemas import EmailVerifyResponse
 from models.database import verification_session
-from models.models import Email as EmailModel, Domain as DomainModel, SmtpRetryQueue, EmailStatus
+from models.models import Email as EmailModel, Domain as DomainModel, SmtpRetryQueue, EmailStatus, DeliveryFeedback
 from services.domain_service import async_upsert_email, async_upsert_domain, async_upsert_email_error_terminal
 from utils.config import settings
 from utils.logging import get_logger
@@ -79,12 +79,26 @@ async def _persist_result(response, job_id, now):
                     await async_upsert_email(session, response, job_id, now)
                     if not response.smtp_reused:
                         await _schedule_smtp_retry(session, response, job_id, now)
+                # Check the indexed workspace feedback window before locking the
+                # domain counter. Most new workspaces have no reports to aggregate.
+                if job_id:
+                    needs_stored_mx = (response.mx_found and not response.smtp_diagnostics
+                                       and (response.dns_reused or not response.mx_records))
+                    needs_history = (response.status == EmailStatus.error or needs_stored_mx
+                                     or await session.scalar(select(DeliveryFeedback.id).where(
+                                         DeliveryFeedback.recorded_at >= utc_now_naive() - timedelta(days=30)
+                                     ).limit(1)))
                 if response.domain:
                     await async_upsert_domain(session, response.domain, None if response.dns_reused else response.mx_records, now)
                 if job_id:
-                    saved = await session.scalar(select(EmailModel).where(EmailModel.email == response.email))
-                    if saved:
-                        await enrich_rows(session, [saved], [response])
+                    if needs_history:
+                        saved = await session.scalar(select(EmailModel).where(EmailModel.email == response.email))
+                        if saved:
+                            await enrich_rows(session, [saved], [response])
+                    else:
+                        response.mail_provider, response.provider_source = provider_for(
+                            response.smtp_diagnostics, response.mx_records if response.mx_found else None)
+                        response.delivery_history = None
                     from tasks.bulk_processor import _update_job_counter
                     await session.run_sync(_update_job_counter, job_id, response)
                 await session.commit()

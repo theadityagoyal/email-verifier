@@ -63,6 +63,10 @@ async def test_isolated_workspaces(monkeypatch):
         await call("DELETE", "notifications/clear-all", b)
         assert (await call("GET", "notifications", a)).json()["total"] == 1
         assert (await call("GET", "notifications", b)).json()["total"] == 0
+        assert (await call("GET", "notifications/unread-count", a)).json()["unread_count"] == 1
+        await call("POST", "notifications/read-all", a)
+        assert (await call("GET", "notifications/unread-count", a)).json()["unread_count"] == 0
+        assert (await call("GET", "notifications", a)).json()["items"][0]["is_read"]
         for owner, domains in [(a, ["private.org", "common.org"]), (b, ["common.org"])]:
             with organization_scope(owner["organization_id"]):
                 async with ApiSession() as db:
@@ -79,6 +83,11 @@ async def test_isolated_workspaces(monkeypatch):
             assert (await call("GET", "domains/report", owner)).json()["total"] == n
             for path in ["emails", "domains/report", "emails/export", "dashboard/overview", "jobs"]:
                 res = await call("GET", path, owner)
+                assert res.headers["cache-control"] == "private, no-store"
+                assert float(res.headers["x-process-time-ms"]) >= 0
+                if path == "emails/export":
+                    assert len(res.text.splitlines()) == n + 1
+                    assert "test@common.org" in res.text
                 if n == 1:
                     assert "private.org" not in res.text and "secret.csv" not in res.text
         from models.models import EmailStatus

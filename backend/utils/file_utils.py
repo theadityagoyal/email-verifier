@@ -16,7 +16,7 @@ import os
 import re
 
 import pandas as pd
-from pandas.errors import ParserError
+from pandas.errors import EmptyDataError, ParserError
 
 # The project root is bind-mounted at /app in Compose; the container root is ephemeral.
 UPLOAD_BASE_DIR = Path(__file__).resolve().parents[1] / "uploads_data"
@@ -125,6 +125,8 @@ def _read_csv(content: bytes) -> pd.DataFrame:
     for encoding in _CSV_ENCODINGS:
         try:
             return pd.read_csv(io.BytesIO(content), encoding=encoding)
+        except EmptyDataError as exc:
+            raise FileReadError("File is empty.") from exc
         except UnicodeDecodeError as e:
             last_error = e
             continue

@@ -4,6 +4,7 @@ import { ArrowRight, Building2, Eye, EyeOff, LockKeyhole, Mail, MailCheck } from
 import { QueryClientProvider } from '@tanstack/react-query'
 import { workspaceQueries } from './services/workspaceQueries'
 import { auth, forgetSession } from './services/session'
+import { getOverview, listJobs } from './services/api'
 import RouteFallback from './components/ui/RouteFallback'
 import PasswordRecovery from './components/PasswordRecovery'
 
@@ -20,6 +21,15 @@ export default function Workspace({ children }) {
 
 function SessionQueries({ user, signOut, children }) {
   const [client] = useState(() => workspaceQueries(user.organization_id))
+  const { pathname } = useLocation()
+  useEffect(() => {
+    // Start the primary read before the lazy route finishes mounting.
+    if (pathname === '/') {
+      client.prefetchQuery({queryKey:['dashboard-stats','overview'], queryFn:({signal})=>getOverview(signal)})
+    } else if (pathname === '/bulk') {
+      client.prefetchQuery({queryKey:['jobs','initial'], queryFn:({signal})=>listJobs(undefined,signal), staleTime:1000})
+    }
+  }, [client, pathname])
   useEffect(() => () => client.clear(), [client])
   return (
     <QueryClientProvider client={client}>

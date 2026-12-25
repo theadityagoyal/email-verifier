@@ -11,6 +11,22 @@ from tasks.ses_feedback import record
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stamp", ["12:00:00Z", "12:00:00+00:00", "17:30:00+05:30"])
+async def test_delivery_compares_utc_instants(stamp):
+    from fastapi import HTTPException
+    row = NS(id=8, verified_at=datetime(2026, 1, 1, 12), status=NS(value="verified"),
+             smtp_outcome=None, smtp_diagnostics={}, mx_found=False, verdict="safe")
+    db = NS(scalar=AsyncMock(side_effect=[row, None, row]), add=Mock(), commit=AsyncMock())
+    report = Report(email="a@example.org", verified_at="2026-01-01T" + stamp, outcome="delivered")
+    assert await report_delivery(report, db) == {"outcome": "delivered"}
+    row.verified_at = datetime(2026, 1, 1, 12, 0, 1)
+    with pytest.raises(HTTPException) as exc:
+        await report_delivery(report, db)
+    assert exc.value.status_code == 409
+    db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("existing", [True, False])
 async def test_clear_is_durable_and_correctable(existing):
     now = datetime.utcnow()

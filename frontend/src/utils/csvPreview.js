@@ -1,3 +1,17 @@
+// Compare Unicode domains and their ASCII aliases without changing the uploaded file.
+function addressKey(value){
+  const at=value.indexOf('@')
+  if(at<1 || at!==value.lastIndexOf('@') || value.length>254) return value
+  const domain=value.slice(at+1)
+  if(!/[^\x00-\x7f]/.test(domain) || /[^\x00-\x7f]/.test(value.slice(0,at)) ||
+      !/^[\p{L}\p{M}\p{N}.-]+$/u.test(domain)) return value
+  try {
+    return value.slice(0,at+1)+new URL('https://'+domain).hostname
+  } catch {
+    return value
+  }
+}
+
 /** Preview small UTF-8 CSVs locally. Leave unusual formats and large files to pandas. */
 export async function previewUploadFile(file){
   if(!/\.csv$/i.test(file.name) || file.size>2*1024*1024) return {supported:false}
@@ -21,16 +35,19 @@ export async function previewUploadFile(file){
   }
   const header=cells(lines[0])
   if(!header) return {supported:false}
-  if(header.some(v=>v.includes('@'))) return {supported:true,problem:'Add an email header above the first address so it is not skipped.'}
-  let col=header.findIndex(v=>v.toLowerCase()==='email')
-  if(col<0) col=header.findIndex(v=>/mail/i.test(v))
+  let col=-1
+  for(const pattern of [/^email$/i,/e[ _-]?mail/i,/mail(?!ing)/i]){
+    col=header.findIndex(v=>!v.includes('@') && pattern.test(v))
+    if(col>=0) break
+  }
+  if(col<0 && header.some(v=>/^[^@\s]+@[^@\s]+$/.test(v))) return {supported:true,problem:'Add an email header above the first address so it is not skipped.'}
   if(col<0) return {supported:false}
   const seen=new Set()
   let duplicates=0, skipped=0, multiple=0
   for(let i=1;i<lines.length;i++){
     const row=cells(lines[i])
     if(!row || row.length>header.length) return {supported:false}
-    const value=(row[col] || '').toLowerCase()
+    const value=addressKey((row[col] || '').toLowerCase())
     if(value.indexOf('@')!==value.lastIndexOf('@')) multiple++
     if(!value.includes('@')) skipped++
     else if(seen.has(value)) duplicates++

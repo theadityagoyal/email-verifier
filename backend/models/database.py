@@ -2,7 +2,7 @@
 
 The ASGI loop owns ApiSession. Background threads run independent event
 loops and must never borrow its aiomysql connections. Their async sessions
-use NullPool, while synchronous workers share a bounded thread-safe pool.
+use NullPool unless a long-lived bulk worker owns the loop.
 """
 import asyncio
 import logging
@@ -47,17 +47,47 @@ def get_async_database_url() -> str:
 # Even NullPool shares SQLAlchemy's first-connect asyncio mutex across sessions.
 # A thread with its own loop needs a separate engine, including on cold startup.
 _worker = threading.local()
+_bulk_engines = {}
+_bulk_lock = threading.Lock()
+
+
+def bind_bulk_loop(loop):
+    """Only persistent executor threads can keep a connection between checks."""
+    _worker.bulk_loop = loop
+
+
+def close_bulk_pools():
+    """Called from a synchronous thread after the bulk executor has joined."""
+    with _bulk_lock:
+        engines = list(_bulk_engines.items())
+        _bulk_engines.clear()
+    for loop, engine in engines:
+        if not loop.is_closed():
+            try:
+                loop.run_until_complete(engine.dispose())
+                loop.run_until_complete(loop.shutdown_default_executor())
+            finally:
+                loop.close()
 
 
 def AsyncSessionLocal():
     loop = asyncio.get_running_loop()
     if getattr(_worker, "loop", None) is not loop:
+        # Each bulk thread runs one check at a time. Never share its pool
+        # with another loop, including a temporary loop on the same thread.
+        persistent = getattr(_worker, "bulk_loop", None) is loop
+        pool = (dict(pool_size=1, max_overflow=0, pool_pre_ping=True,
+                     pool_recycle=settings.DB_POOL_RECYCLE, pool_timeout=settings.DB_POOL_TIMEOUT)
+                if persistent else dict(poolclass=NullPool))
         engine = create_async_engine(
             get_async_database_url(),
-            poolclass=NullPool,
+            **pool,
             connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT},
             echo=settings.DEBUG and settings.DEBUG_SQL,
         )
+        if persistent:
+            with _bulk_lock:
+                _bulk_engines[loop] = engine
         _worker.sessions = async_sessionmaker(
             engine, sync_session_class=WorkspaceSession, expire_on_commit=False, autoflush=False)
         _worker.loop = loop
@@ -139,8 +169,8 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
     async with ApiSession() as session:
         try:
             yield session
-            await session.commit()
-            logger.debug("Database session committed successfully")
+            if session.in_transaction():
+                await session.commit()
         except SQLAlchemyError as e:
             await session.rollback()
             logger.error(f"Database error in session: {str(e)}", exc_info=True)

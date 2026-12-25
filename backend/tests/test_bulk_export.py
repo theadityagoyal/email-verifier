@@ -8,6 +8,30 @@ from api.v1.endpoints.bulk import _sheet_rows, _scored_csv, _email_export_bucket
 from models.models import EmailStatus
 
 
+def test_upload_preview_and_export_choose_same_email_column():
+    from api.v1.endpoints import bulk
+    raw = b"Mailing Address,Work Email,Reply @ HQ\nDelhi,a@example.com,yes\n"
+    frame = bulk._read_file(raw, "data.csv")
+    assert bulk._detect_email_column(frame) == "Work Email"
+    assert bulk._split_preview(raw, "data.csv")["unique"] == 1
+    assert _sheet_rows(raw, "data.csv")[1] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw,detail", [
+    (b"", "empty"),
+    (b" \n\n", "empty"),
+    (b"a@example.com\nb@example.com\n", "header"),
+])
+async def test_bad_csv_rejected_before_creating_job(raw, detail):
+    from fastapi import HTTPException, UploadFile
+    from api.v1.endpoints.bulk import bulk_upload
+    with pytest.raises(HTTPException) as exc:
+        await bulk_upload(UploadFile(io.BytesIO(raw), filename="data.csv"))
+    assert exc.value.status_code == 400
+    assert detail in exc.value.detail.lower()
+
+
 def export(raw, selected="all", name="data.csv"):
     results = {"a@example.com": (94, "safe"), "b@example.com": (0, "unsafe"),
                "c@example.com": (60, "risky")}

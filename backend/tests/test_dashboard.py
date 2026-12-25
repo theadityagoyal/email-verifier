@@ -75,9 +75,35 @@ def test_csv_multiple_batches_and_quoting():
         db = SimpleNamespace(stream=AsyncMock(return_value=cursor))
         response = await _csv_export(db, Mock(), ["item"], lambda x: {"item": x}, "out.csv", False)
         cursor.close.assert_awaited_once()
-        assert "".join([part async for part in response.body_iterator]) == 'item\r\n"a,b"\r\nc\r\n'
+        assert response.body == b'item\r\n"a,b"\r\nc\r\n'
+        large = "x" * (1024 * 1024 + 1)
+        response = await _csv_export(db, Mock(), ["item"], lambda x: {"item": large + x}, "out.csv", False)
+        assert "".join([part async for part in response.body_iterator]) == f'item\r\n"{large}a,b"\r\n{large}c\r\n'
 
     asyncio.run(run())
+
+
+def test_bulk_connection_reuse_is_limited_to_persistent_loop():
+    from models import database as db
+    from sqlalchemy.pool import NullPool
+
+    async def check(persistent):
+        if persistent:
+            db.bind_bulk_loop(asyncio.get_running_loop())
+        async with db.verification_session() as session:
+            pool = session.bind.pool
+        if persistent:
+            assert pool.size() == 1
+            async with db.verification_session() as other:
+                assert other.bind.pool is pool
+        else:
+            assert isinstance(pool, NullPool)
+
+    try:
+        asyncio.run(check(True))
+        asyncio.run(check(False))
+    finally:
+        db.bind_bulk_loop(None)
 
 
 def test_worker_loop_never_borrows_api_connections():

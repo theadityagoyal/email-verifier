@@ -1,5 +1,4 @@
 import { useState, useEffect } from 'react';
-import { motion } from 'framer-motion';
 import {
   BookOpen,
   FileCode,
@@ -84,12 +83,8 @@ export default function HelpMenu() {
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <motion.div
-            initial={{ opacity: 0, y: 8, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.97 }}
-            transition={{ duration: 0.15 }}
-            className="absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-[var(--muted)] bg-[var(--card)] shadow-xl overflow-hidden"
+          <div
+            className="menu-enter absolute right-0 top-full z-50 mt-2 w-72 rounded-xl border border-[var(--muted)] bg-[var(--card)] shadow-xl overflow-hidden"
             role="menu"
             aria-label="Help & documentation"
           >
@@ -125,12 +120,8 @@ export default function HelpMenu() {
                         <ChevronRight className="h-4 w-4 text-[var(--foreground-muted)] flex-shrink-0" />
                       </div>
 
-                      <motion.div
-                        initial={{ opacity: 0, height: 0 }}
-                        animate={{ opacity: 1, height: 'auto' }}
-                        exit={{ opacity: 0, height: 0 }}
-                        transition={{ duration: 0.15 }}
-                        className="border-t border-[var(--muted)] bg-[color:color-mix(in_srgb,var(--muted)_30%,transparent)]"
+                      <div
+                        className="menu-enter border-t border-[var(--muted)] bg-[color:color-mix(in_srgb,var(--muted)_30%,transparent)]"
                       >
                         <div className="px-3.5 py-2 space-y-2 ml-11">
                           {item.shortcuts.map((s, i) => (
@@ -144,7 +135,7 @@ export default function HelpMenu() {
                             </div>
                           ))}
                         </div>
-                      </motion.div>
+                      </div>
                     </>
                   )} {!item.shortcuts && (
                     <a
@@ -187,7 +178,7 @@ export default function HelpMenu() {
                 </div>
               ))}
             </div>
-          </motion.div>
+          </div>
         </>
       )}
     </div>

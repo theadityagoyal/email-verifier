@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.datastructures import MutableHeaders
 import time
 
 from fastapi import Depends
@@ -111,7 +112,7 @@ async def lifespan(app: FastAPI):
     bind_api_loop(None)
     await api_engine.dispose()
     logger.info("application_shutdown")
-    shutdown_executor(wait=True)
+    await asyncio.to_thread(shutdown_executor, wait=True)
     stop_retry_scheduler(wait=True)
     stop_job_watchdog(wait=True)
 
@@ -135,17 +136,31 @@ app.add_middleware(
 )
 
 
-@app.middleware("http")
-async def add_process_time_header(request: Request, call_next):
-    start = time.time()
-    with organization_scope(None):
-        response = await call_next(request)
-    if request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "private, no-store"
-    duration = round((time.time() - start) * 1000, 2)
-    response.headers["X-Process-Time-Ms"] = str(duration)
-    logger.info("request", method=request.method, path=request.url.path, ms=duration)
-    return response
+class RequestTiming:
+    """Set headers without wrapping every response in a second streaming task."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        start = time.perf_counter()
+
+        async def send_response(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                if scope["path"].startswith("/api/"):
+                    headers["Cache-Control"] = "private, no-store"
+                duration = round((time.perf_counter() - start) * 1000, 2)
+                headers["X-Process-Time-Ms"] = str(duration)
+                logger.info("request", method=scope["method"], path=scope["path"], ms=duration)
+            await send(message)
+
+        with organization_scope(None):
+            await self.app(scope, receive, send_response)
+
+
+app.add_middleware(RequestTiming)
 
 
 @app.exception_handler(Exception)

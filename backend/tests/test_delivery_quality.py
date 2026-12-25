@@ -137,7 +137,11 @@ async def test_bulk_and_ses_mysql(monkeypatch):
             db.commit()
         await service.verify_email(address, job_id=key, force_fresh=True)
         service.async_verify_smtp.reset_mock()
-        await asyncio.to_thread(bulk_processor.process_bulk_job_sync, key, "test.csv")
+        from utils.executor import shutdown_executor
+        try:
+            await asyncio.to_thread(bulk_processor.process_bulk_job_sync, key, "test.csv")
+        finally:
+            await asyncio.to_thread(shutdown_executor, wait=True)
         assert service.async_verify_smtp.await_count == 1
         with SyncSessionLocal() as db:
             job = db.scalar(select(Job).where(Job.job_id == key))

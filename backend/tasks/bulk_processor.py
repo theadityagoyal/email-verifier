@@ -155,6 +155,8 @@ def _get_thread_event_loop() -> asyncio.AbstractEventLoop:
             )
         )
         _thread_local.loop = loop
+        from models.database import bind_bulk_loop
+        bind_bulk_loop(loop)
     return loop
 
 
