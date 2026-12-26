@@ -65,6 +65,9 @@ async def test_failed_commits_return_503_and_never_log_success(monkeypatch):
     app = FastAPI()
     app.include_router(verify.router)
     app.include_router(external.router)
+    # Isolate the result commit failure from the separate request-credit transaction.
+    app.dependency_overrides[verify.meter_check] = lambda: None
+    app.dependency_overrides[external.meter_check] = lambda: None
     app.dependency_overrides[external.rate_limit_verify] = lambda: SimpleNamespace(id=1)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         for path in ("/verify-email", "/verify"):

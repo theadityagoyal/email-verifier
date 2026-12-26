@@ -105,6 +105,7 @@ export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleEx
         </button>}
         {pending>0 && tracking && <span className="text-xs text-[var(--foreground-muted)]">{pending.toLocaleString()} retries pending</span>}
         {job.error_count>0 && <Link className="text-xs hover:underline text-rose-700 dark:text-rose-400" to={'/emails?status=error&job_id='+job.job_id}>{job.error_count} check errors</Link>}
+        {job.status==='completed' && <Link className="underline text-xs" to={'/tools?tab=quality&job_id='+encodeURIComponent(job.job_id)}>Quality report</Link>}
         {onTrack && <button type="button" onClick={()=>onTrack(job.job_id)} className="ml-auto inline-flex gap-1 items-center text-xs font-semibold text-[var(--primary)] hover:underline">
           {active?'Track live':'Original results'}<ChevronRight size={14}/>
         </button>}

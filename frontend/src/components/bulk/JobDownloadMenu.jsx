@@ -8,7 +8,7 @@ import toast from 'react-hot-toast'
 const FILTER_OPTIONS = [
   { key: 'latest', label: 'Latest results CSV', icon: Download, iconColor: 'text-[var(--primary)]' },
   { key: 'all', label: 'Original results CSV', icon: Layers, iconColor: 'text-[var(--foreground-muted)]' },
-  { key: 'safe', label: 'Original safe only', icon: ShieldCheck, iconColor: 'text-success' },
+  { key: 'safe', label: 'Still safe · unblocked', icon: ShieldCheck, iconColor: 'text-success' },
   { key: 'risky', label: 'Original risky only', icon: ShieldAlert, iconColor: 'text-warning' },
   { key: 'unknown', label: 'Original unknown only', icon: ShieldAlert, iconColor: 'text-slate-500' },
   { key: 'unsafe', label: 'Original unsafe only', icon: ShieldX, iconColor: 'text-error' },

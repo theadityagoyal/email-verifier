@@ -50,8 +50,8 @@ export default function UploadFilter({id, onChange, target}){
       <button className="inline-flex items-center gap-2 rounded-lg border py-2 px-3 text-[var(--primary)] max-w-full" aria-label="Clear upload filter" onClick={()=>select('')}>
         <span className="truncate">{job?.file_name || (error?'Upload unavailable':id)} &middot; {id.slice(0,8)}</span><X className="shrink-0" size={15}/>
       </button>
-      <Link className="underline font-medium" to={'/'+target+'?job_id='+encodeURIComponent(id)}>{target==='emails'?'View emails':'View domains'}</Link>
-      <p className="w-full text-xs text-[var(--foreground-muted)]">Latest saved results for this file. If the original file is missing, only addresses still linked to this upload appear.</p>
+      {target && <><Link className="underline font-medium" to={'/'+target+'?job_id='+encodeURIComponent(id)}>{target==='emails'?'View emails':'View domains'}</Link>
+      <p className="w-full text-xs text-[var(--foreground-muted)]">Latest saved results for this file. If the original file is missing, only addresses still linked to this upload appear.</p></>}
     </>}
   </div>
 }

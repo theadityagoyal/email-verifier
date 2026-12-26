@@ -5,6 +5,7 @@ export const reasons = {
   smtp_rejected:'Mailbox rejected', catch_all:'Catch-all', disposable:'Disposable address',
   role_based:'Role account', domain_not_found:'Domain not found', invalid_syntax:'Invalid format',
   mx_missing:'No mail servers', mailbox_full:'Mailbox full', temp_failure:'Temporary failure or block',
+  rate_limited:'SMTP rate limit',
   unconfirmed:'Mailbox unconfirmed', provider_risk:'High-risk provider', unknown:'Other inconclusive responses',
 }
 

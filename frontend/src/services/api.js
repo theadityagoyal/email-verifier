@@ -297,7 +297,12 @@ async function saveExport(url, filename) {
 }
 
 export const downloadEmailsExport = (params) =>
-  saveExport(exportEmails(params), 'emails-export.csv')
+  saveExport(exportEmails(params), (params.preset || 'emails') + '-export.csv')
+
+export const toolRequest = (path, method='get', data) =>
+  apiEnhanced({url:'/tools/'+path,method,data}).then(response=>response.data)
+export const downloadComparison = params =>
+  saveExport(apiEnhanced.defaults.baseURL+'/tools/compare?'+new URLSearchParams({...params,download:true}), 'comparison.csv')
 
 // ── Domains ───────────────────────────────────────────────────────────────
 // listDomains forwards whatever params object it's given (page, size,

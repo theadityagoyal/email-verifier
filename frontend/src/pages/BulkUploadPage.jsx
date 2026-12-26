@@ -172,7 +172,7 @@ export default function BulkUploadPage() {
     setFilePreview(prev=>({...prev,loading:true}))
     try {
       const result = await previewBulk(file)
-      setFilePreview({...result,inspected:true})
+      setFilePreview(prev=>({...result,inspected:true,typos:prev?.typos}))
     } catch(err) {
       setFilePreview(prev=>({...prev,loading:false}))
       toast.error(err.message || 'Could not preview addresses.')
@@ -182,6 +182,7 @@ export default function BulkUploadPage() {
   const uploadMutation = useMutation({
     mutationFn: ({ file, forceFresh }) => bulkUpload(file, forceFresh, splitMultiple),
     onSuccess: (data) => {
+      if (data.suppressed) toast(data.suppressed.toLocaleString()+' suppressed addresses found. Safe exports will exclude them.', {duration:8000})
       const newJob = {
         job_id: data.job_id,
         status: data.status || 'pending',

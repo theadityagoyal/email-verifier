@@ -22,7 +22,7 @@ from models.database import check_database_connection, ApiSession
 configure_logging()
 logger = get_logger(__name__)
 
-from tasks import ses_feedback
+from tasks import ses_feedback, workspace_automation
 from tasks.retry_scheduler import start_retry_scheduler, stop_retry_scheduler
 from tasks.job_watchdog import start_job_watchdog, stop_job_watchdog
 
@@ -109,8 +109,11 @@ async def lifespan(app: FastAPI):
     # handles the common case, this catches whatever slips through.
     start_job_watchdog()
     ses_feedback.start()
+    automation = asyncio.create_task(workspace_automation.run())
 
     yield
+    automation.cancel()
+    await asyncio.gather(automation, return_exceptions=True)
     await asyncio.to_thread(ses_feedback.shutdown)
     stop_retry_scheduler(wait=True)
     stop_job_watchdog(wait=True)

@@ -73,6 +73,8 @@ class Settings(BaseSettings):
 
     # Exact workspace slug and account pairs, configured by the operator.
     PLATFORM_ADMINS: list[tuple[str, str]] = Field(default_factory=list)
+    WORKSPACE_WEBHOOKS: dict[str, dict[str, str]] = Field(default_factory=dict)
+    CONTACT_IMPORTS: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
     DISPOSABLE_REFRESH_COOLDOWN: int = Field(3600, ge=1)
 
     # Disposable email checker

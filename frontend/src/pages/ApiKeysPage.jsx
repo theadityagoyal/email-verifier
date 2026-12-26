@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -8,14 +8,10 @@ import {
   BarChart3, Loader2,
 } from 'lucide-react';
 import {
-  BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-} from 'recharts';
-import {
   listApiKeys, createApiKey, activateApiKey, revokeApiKey, deleteApiKey, getApiKeyUsage,
 } from '@/services/api';
 import Button from '@/components/ui/Button';
 import { useActionDialog } from '@/components/ui/ActionDialog';
-import { useTheme } from '@/styles/theme';
 import { formatDateTimeIST } from '@/utils/dateUtils';
 
 // ── Create Key modal ─────────────────────────────────────────────────────────
@@ -190,8 +186,9 @@ export function KeyMetrics({keys}){
   </dl>
 }
 
+const ApiUsageChart = lazy(() => import('@/components/charts/ApiUsageChart'));
+
 function UsageChart({ prefix, onAuthError }) {
-  const theme = useTheme();
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['admin-api-key-usage', prefix],
@@ -240,29 +237,9 @@ function UsageChart({ prefix, onAuthError }) {
           No usage recorded yet
         </div>
       ) : (
-        <ResponsiveContainer width="100%" height={280}>
-          <BarChart data={chartData} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
-            <CartesianGrid strokeDasharray="3 3" stroke="var(--muted)" />
-            <XAxis dataKey="date" tick={{ fill: 'var(--foreground)', fontSize: 11 }} />
-            <YAxis tick={{ fill: 'var(--foreground)', fontSize: 11 }} allowDecimals={false} />
-            <Tooltip
-              contentStyle={{
-                background: 'var(--background)',
-                border: '1px solid var(--muted)',
-                borderRadius: 8,
-                padding: '8px 12px',
-              }}
-              labelStyle={{ color: 'var(--foreground)', fontSize: '0.875rem' }}
-            />
-            <Legend
-              verticalAlign="top"
-              height={36}
-              wrapperStyle={{ display: 'flex', justifyContent: 'center', marginTop: '-10px' }}
-            />
-            <Bar dataKey="verify" name="Verify" fill={theme.primary} radius={4} />
-            <Bar dataKey="bulk" name="Bulk" fill={theme.accent} radius={4} />
-          </BarChart>
-        </ResponsiveContainer>
+        <Suspense fallback={<div className="h-[280px] grid place-items-center" role="status">Loading chart...</div>}>
+          <ApiUsageChart chartData={chartData}/>
+        </Suspense>
       )}
     </div>
   );

@@ -75,6 +75,8 @@ export function DeliveryHistory({row}){
 
 const actions = {reviewed:'No additional warning',confirm:'Confirm before sending',hold:'Hold sending',retry_later:'Retry later'}
 const signals = {
+  suppressed:'Suppressed by this workspace. Excluded from Safe exports.',
+  rate_limited:'Mailbox verification delayed by a temporary limit',
   catch_all_previous_delivery:'Accept-all domain with past delivery',
   catch_all_previous_failure:'Accept-all domain with a hard bounce',
   catch_all_temporary_failure:'Accept-all domain with a temporary failure',

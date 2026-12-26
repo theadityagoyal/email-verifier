@@ -13,6 +13,7 @@ import csv
 from tempfile import SpooledTemporaryFile
 from services.dashboard_cache import cached_read, drop_workspace_reads
 from services.delivery_history import enrich_rows, provider_for
+from services.controls import export_policy, log_event
 from models.tenant import current_org
 from models.database import get_db
 from models.models import Email, Domain, Job, EmailStatus, JobStatus
@@ -70,7 +71,8 @@ REASON_FILTER_MAP = {
     "domain_not_found": ["DOMAIN_NOT_FOUND"],
     "invalid_syntax": ["SYNTAX_INVALID"],
     "mx_missing": ["NO_MX_RECORDS"],
-    "temp_failure": ["DNS_UNAVAILABLE", "SMTP_TIMEOUT", "SMTP_BLOCKED", "SMTP_TEMP_FAILURE", "SMTP_RATE_LIMITED", "SMTP_RECIPIENT_LIMIT", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
+    "temp_failure": ["DNS_UNAVAILABLE", "SMTP_TIMEOUT", "SMTP_BLOCKED", "SMTP_TEMP_FAILURE", "SMTP_RECIPIENT_LIMIT", "GREYLISTED_UNCONFIRMED", "DNS_TIMEOUT_ASSUMED", "SMTP_AMBIGUOUS_TRUSTED"],
+    "rate_limited": ["SMTP_RATE_LIMITED"],
     # FIX: determine_sub_status() can return "smtp_mailbox_full" (reason_code
     # SMTP_MAILBOX_FULL) for SmtpOutcome.MAILBOX_FULL, but no filter group
     # ever included it — those emails had no matching "Reason" filter option.
@@ -698,6 +700,7 @@ async def _csv_export(db, statement, fields, serialize, filename, scalar):
 
 @router.get("/emails/export")
 async def export_emails(
+    preset: str | None = None,
     search: str | None = Query(default=None),
     status: str | None = Query(default=None),
     domain: str | None = Query(default=None),
@@ -716,6 +719,7 @@ async def export_emails(
     query = _email_query(search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
     order_col = _email_order(sort_by, sort_order)
 
+    query = export_policy(query, status, preset)
     # Flat rows avoid building ORM entities (and loading unrelated columns)
     # for a one-pass CSV export. Keep ORM columns for workspace filtering.
     query = query.with_only_columns(
@@ -1076,6 +1080,7 @@ async def bulk_delete_domains(
     email_result = await db.execute(delete(Email).where(Email.domain.in_(domains)))
     await db.execute(delete(SmtpRetryQueue).where(SmtpRetryQueue.domain.in_(domains)))
     await prune_domains(db, domains)
+    log_event(db, "Workspace", "domains.deleted", f"{len(domains)} domains, {email_result.rowcount} addresses")
     await db.commit()
     drop_workspace_reads()
     bulk_dns.invalidate(domains=set(domains))
@@ -1104,6 +1109,7 @@ async def delete_email(
     await db.execute(delete(SmtpRetryQueue).where(SmtpRetryQueue.email == email))
     if domain:
         await prune_domains(db, [domain])
+    log_event(db, "Workspace", "address.deleted")
     await db.commit()
     drop_workspace_reads()
     if domain:

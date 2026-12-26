@@ -30,6 +30,16 @@ export default function UploadZone({dragActive,onDragEnter,onDragLeave,onDragOve
             <span>Column &middot; {preview.emailColumn}</span>
           </div>:'Address and duplicate counts will appear after upload.'}
       </div>
+      {!!preview?.typos?.length && !preview.loading && <details open className="rounded-xl border border-amber-500/50 bg-amber-500/5 p-3 text-sm">
+        <summary className="font-semibold cursor-pointer">Possible domain typos · {preview.typos.reduce((n,t)=>n+t.count,0).toLocaleString()} unique entries</summary>
+        <p className="my-2">Confirm these domains in the source file. Suggestions are never applied automatically.</p>
+        <ul className="max-h-40 overflow-y-auto space-y-1">
+          {preview.typos.map(t=><li key={t.source} className="flex flex-wrap justify-between gap-2">
+            <span>{t.source} → <strong>{t.target}</strong>?</span>
+            <span>{t.count} {t.count===1?'address':'addresses'}</span>
+          </li>)}
+        </ul>
+      </details>}
       {preview && !preview.loading && !preview.problem && (!preview.supported || preview.multiple>0 || preview.inspected) &&
         <div className="rounded-lg border p-3 text-sm space-y-2">
           {preview.multiple>0 && <p>{preview.multiple} rows contain multiple @ signs. Unsplit lists may be marked invalid.</p>}

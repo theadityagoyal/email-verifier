@@ -62,6 +62,7 @@ const failureLabels = {
 }
 
 export function guidance(row){
+  if(row.assessment?.reasons?.includes('suppressed')) return 'Hold sending. This address or its domain is suppressed in your workspace.'
   const bucket = getStatusBucket(row)
   if(!row.syntax_valid && row.syntax_valid!=null) return 'Correct the email format and check again.'
   if(row.disposable) return 'Ask for a permanent email address before sending.'
@@ -83,7 +84,8 @@ export function guidance(row){
     if(row.sub_status==='smtp_gateway_accepted' || row.sub_status==='smtp_mailbox_disabled')
       return SUB_STATUS_LABELS[row.sub_status].summary
     const trace = row.smtp_diagnostics
-    if(trace?.reason==='rate_cooldown') return 'The provider temporarily limited checks. This address was deferred without contacting the mail server.'
+    if(trace?.reason==='rate_cooldown') return 'Provider checks were on cooldown. This attempt was queued without contacting the mail server. The mailbox remains unconfirmed.'
+    if(trace?.reason==='local_capacity') return 'The verification service was at capacity. Try again later. The mailbox remains unconfirmed.'
     if(trace?.reason==='rate_limited') return 'The provider limited checks. This response does not confirm whether the mailbox exists.'
     if(trace?.reason==='checks_paused') return 'The operator paused SMTP checks. This mailbox has not been checked.'
     if(trace?.reason==='provider_paused') return 'Checks for this provider paused after a policy block. Review SMTP health before retrying.'

@@ -12,6 +12,13 @@ test('domain and email reports render scoped counts, reasons and exact address l
   try {
     const {Assessment} = await server.ssrLoadModule('/src/components/pages/DeliveryHistory.jsx')
     const {reasonLabel, guidance, resolveCheckStatus} = await server.ssrLoadModule('/src/components/verify/statusConfig.js')
+    const {getStatusBucket} = await server.ssrLoadModule('/src/utils/statusBucket.js')
+    for (const [status,flags,expected] of [
+      ['processing',{disposable:true},'processing'], ['error',{disposable:true},'error'],
+      ['uncertain',{},'unknown'], ['verified',{catch_all:true},'risky'],
+      ['verified',{role_based:true},'safe'], ['verified',{disposable:true},'unsafe'],
+      ['unconfirmed',{},'risky'], ['invalid',{},'unsafe'],
+    ]) assert.equal(getStatusBucket({status,...flags}),expected)
     const outage = {status:'uncertain',syntax_valid:true,reason_code:'DNS_UNAVAILABLE',mx_found:null,score:null}
     assert.equal(reasonLabel(outage), 'DNS lookup unavailable')
     assert.match(guidance(outage), /Retry later/)
@@ -35,6 +42,19 @@ test('domain and email reports render scoped counts, reasons and exact address l
     const preview=await previewUploadFile({name:'demo.csv',size:100,text:async()=>'name,email\n"One, Two",a@example.com\ntwo,A@example.com\nthree,invalid'})
     assert.deepEqual(preview,{supported:true,emailColumn:'email',unique:1,duplicates:1,skipped:1})
     const csv = text=>previewUploadFile({name:'input.csv',size:text.length,text:async()=>text})
+    const {domainSuggestion} = await server.ssrLoadModule('/src/utils/domainSuggestion.js')
+    assert.equal(domainSuggestion(' Sam+sales@GMIAL.COM ').email,'Sam+sales@gmail.com')
+    for (const address of ['a@gmail.com','a@example.org','a@company.gamil.com','a@@gmial.com','a@x.com,b@gamil.com']) {
+      assert.equal(domainSuggestion(address),null)
+    }
+    const {default:Suggestion} = await server.ssrLoadModule('/src/components/verify/DomainSuggestion.jsx')
+    assert.match(renderToStaticMarkup(h(Suggestion,{email:'a@gamil.com',onUse:()=>{}})),/a@gmail.com.*type="button".*Use suggestion/)
+    const typoPreview = await csv('email\na@gamil.com\nA@GAMIL.COM\nb@gamil.com\nc@outlok.com\nd@gmail.com')
+    assert.deepEqual(typoPreview.typos,[{source:'gamil.com',target:'gmail.com',count:2},{source:'outlok.com',target:'outlook.com',count:1}])
+    assert.equal(typoPreview.unique,4)
+    const typoHtml=renderToStaticMarkup(h(UploadZone,{selectedFile:{name:'demo.csv',size:100},preview:typoPreview}))
+    assert.match(typoHtml,/Possible domain typos.*3 unique entries/)
+    assert.doesNotMatch(typoHtml,/a@gamil.com/)
     const contacts = await csv('Mailing Address,Work Email,Reply @ HQ\nDelhi,a@example.org,yes')
     assert.equal(contacts.emailColumn,'Work Email')
     assert.equal(contacts.unique,1)
@@ -58,6 +78,15 @@ test('domain and email reports render scoped counts, reasons and exact address l
       {items:[row],total:1,pages:1,overview:{high:[1,4],old:[1,2]}})
     const render = child=>renderToStaticMarkup(h(StaticRouter,{location:'/domains'},
       h(QueryClientProvider,{client},child)))
+    const {contactCSV} = await server.ssrLoadModule('/src/components/pages/ContactImport.jsx')
+    assert.equal(contactCSV([{id:'=2+2',email:'a@example.org'}]),'Contact ID,Email\r\n"\'=2+2","a@example.org"')
+    const {Providers,Suppressions,Reports}=await server.ssrLoadModule('/src/components/pages/QualityTools.jsx')
+    client.setQueryData(['tools','providers'],[{provider:'Google',addresses:15,safe:10,unknown:5,limited:3,cooldown:2,capacity:1}])
+    assert.match(render(h(Providers)),/Google.*15.*10.*5/)
+    assert.match(render(h(Suppressions,{admin:true})),/Add suppression/)
+    assert.doesNotMatch(render(h(Suppressions,{admin:false})),/Add suppression/)
+    client.setQueryData(['tools','quality?job_id=demo'],{name:'demo.csv',total:10,counts:{safe:8},safe_share:80,coverage:90})
+    assert.match(render(h(Reports,{initial:'demo'})),/80%.*90%/)
     const multi = await previewUploadFile({name:'test.csv',size:60,text:async()=>'Email\na@example.org;b@example.org'})
     assert.equal(multi.multiple,1)
     assert.ok(compareUploadNames({file_name:'A2.csv'},{file_name:'a10.csv'})<0)
@@ -163,6 +192,14 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(start,/Run a fresh check/)
     assert.match(start,/name@example.test/)
     const report=patch=>render(h(VerificationReport,{row:{...verified,...patch}}))
+    const limited = report({status:'uncertain',smtp_valid:null,score:null,reason_code:'SMTP_RATE_LIMITED',
+      sub_status:'smtp_rate_limited',assessment:{action:'retry_later',reasons:['rate_limited']},
+      smtp_diagnostics:{provider:'Google',reason:'rate_cooldown',stage:'queue',replies:[],retry_after_epoch:Date.now()/1000+600}})
+    assert.match(limited,/without contacting the mail server/)
+    assert.match(limited,/Estimated retry in.*IST/)
+    assert.match(limited,/emails\?reason=rate_limited/)
+    assert.match(limited,/Mailbox verification delayed/)
+    assert.match(report({status:'uncertain',smtp_diagnostics:{reason:'local_capacity'}}),/service was at capacity/)
     assert.match(report({}),/Safe/)
     assert.match(report({role_based:true}),/Safe/)
     assert.match(report({role_based:true}),/shared inbox/)

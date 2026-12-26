@@ -110,60 +110,26 @@ export function ensureConfigLoaded() {
  * Reads from moduleConfig (embedded defaults until loadConfig() resolves).
  *
  * @param {Object} email - { status, disposable, role_based, catch_all }
- * @returns {'safe'|'risky'|'unsafe'|'processing'} - bucket for UI rendering
+ * @returns {'safe'|'risky'|'unsafe'|'unknown'|'processing'|'error'} - bucket for UI rendering
  */
 export function getStatusBucket({ status, disposable, role_based, catch_all }) {
   const statusLower = (status || "").toLowerCase();
-  const { safeStatuses, riskyStatuses, unsafeStatuses, processingStatus, errorStatus } =
+  const { safeStatuses, riskyStatuses, processingStatus, errorStatus } =
     moduleConfig.emailStatusBuckets;
 
   if (statusLower === processingStatus) return "processing";
   if (statusLower === (errorStatus || "error")) return "error";
 
-  // 1. Disposable is always unsafe (highest priority)
-  if (disposable === true) {
-    return "unsafe";
-  }
-
+  if (disposable === true) return "unsafe";
   if (statusLower === "uncertain" || statusLower === "unknown") return "unknown";
-  if (safeStatuses.includes(statusLower) && catch_all === true) {
-    return "risky";
-  }
-
-  // 3. Safe status
-  if (safeStatuses.includes(statusLower)) {
-    return "safe";
-  }
-
-  // 4. Risky/uncertain status
-  if (riskyStatuses.includes(statusLower)) {
-    return "risky";
-  }
-
-  // 5. Unsafe status
-  if (unsafeStatuses.includes(statusLower)) {
-    return "unsafe";
-  }
-
-  // 6. Processing
-  if (statusLower === processingStatus) {
-    return "processing";
-  }
-
-  // 7. Verification error (pipeline crashed mid-run — distinct from "unsafe",
-  // which implies a confirmed-bad address). FIX: previously missing, so
-  // error-status emails always fell through to step 8's "unsafe" default.
-  if (errorStatus && statusLower === errorStatus) {
-    return "error";
-  }
-
-  // 8. Default (matches backend's ELSE 'unsafe')
+  if (safeStatuses.includes(statusLower)) return catch_all === true ? "risky" : "safe";
+  if (riskyStatuses.includes(statusLower)) return "risky";
   return "unsafe";
 }
 
 /**
  * Get display label for a bucket.
- * @param {string} bucket - 'safe'|'risky'|'unsafe'|'processing'|...
+ * @param {string} bucket - 'safe'|'risky'|'unsafe'|'unknown'|'processing'|'error'|...
  * @returns {string} - Human-readable label
  */
 export function getBucketLabel(bucket) {
@@ -172,7 +138,7 @@ export function getBucketLabel(bucket) {
 
 /**
  * Get Lucide icon name for a bucket.
- * @param {string} bucket - 'safe'|'risky'|'unsafe'|'processing'|...
+ * @param {string} bucket - 'safe'|'risky'|'unsafe'|'unknown'|'processing'|'error'|...
  * @returns {string} - Lucide icon component name
  */
 export function getBucketIcon(bucket) {

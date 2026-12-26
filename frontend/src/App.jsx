@@ -10,6 +10,7 @@ import AdminRoute from './components/AdminRoute';
 const loadDashboard = () => import('./pages/DashboardPage');
 const loadBulk = () => import('./pages/BulkUploadPage');
 const DashboardPage = lazy(loadDashboard);
+const ToolsPage = lazy(() => import('./pages/ToolsPage'));
 const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'));
 const BulkUploadPage = lazy(loadBulk);
 
@@ -38,6 +39,7 @@ function App() {
       '/bulk': 'Bulk Upload - EmailVerifier',
       '/emails': 'Email List - EmailVerifier',
       '/domains': 'Domains - EmailVerifier',
+      '/tools': 'Workspace tools - EmailVerifier',
       '/settings': 'Settings - EmailVerifier',
       '/admin/login': 'Admin Login - EmailVerifier',
       '/admin/api-keys': 'API Keys - EmailVerifier',
@@ -60,6 +62,7 @@ function App() {
           <Route path="/bulk" element={<BulkUploadPage />} />
           <Route path="/emails" element={<EmailListPage />} />
           <Route path="/domains" element={<DomainsPage />} />
+          <Route path="/tools" element={<ToolsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route
             path="/admin/api-keys"

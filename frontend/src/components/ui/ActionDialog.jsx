@@ -9,7 +9,7 @@ export function useActionDialog() {
 
 export default function ActionDialog({
   title, actionLabel, cancelLabel = 'Cancel', subject, detail, message, kept,
-  icon: Icon = Trash2, inputLabel, validate, onConfirm, onDismiss,
+  icon: Icon = Trash2, inputLabel, validate, onConfirm, onDismiss, destructive = !inputLabel,
 }) {
   const dialog = useRef(null)
   const input = useRef(null)
@@ -53,7 +53,7 @@ export default function ActionDialog({
       className="m-auto w-[calc(100%-2rem)] max-w-md max-h-[90dvh] rounded-2xl border bg-[var(--card)] p-0 text-left text-sm font-normal text-[var(--foreground)] shadow-2xl backdrop:bg-slate-950/50 backdrop:backdrop-blur-sm">
       <form onSubmit={submit} className="p-5 sm:p-6">
         <header className="flex items-center gap-3">
-          <span className={'rounded-xl p-3 ' + (inputLabel ? 'bg-violet-500/10 text-[var(--primary)]' : 'bg-red-500/10 text-red-700 dark:text-red-400')}>
+          <span className={'rounded-xl p-3 ' + (!destructive ? 'bg-violet-500/10 text-[var(--primary)]' : 'bg-red-500/10 text-red-700 dark:text-red-400')}>
             <ActionIcon size={21} aria-hidden="true"/>
           </span>
           <h2 id={id} className="text-lg font-semibold">{title}</h2>
@@ -77,7 +77,7 @@ export default function ActionDialog({
         <div className="flex flex-wrap justify-end gap-3 border-t pt-4 font-medium">
           <button type="button" onClick={dismiss} className="rounded-lg border px-4 py-2.5 hover:bg-[var(--muted)]">{cancelLabel}</button>
           <button type="submit" className={'flex items-center gap-2 rounded-lg px-4 py-2.5 text-white ' +
-            (inputLabel ? 'bg-violet-700 hover:bg-violet-800' : 'bg-red-700 hover:bg-red-800')}>
+            (!destructive ? 'bg-violet-700 hover:bg-violet-800' : 'bg-red-700 hover:bg-red-800')}>
             <ActionIcon size={16} aria-hidden="true"/>{actionLabel}
           </button>
         </div>

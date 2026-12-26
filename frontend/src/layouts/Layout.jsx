@@ -8,6 +8,7 @@ import {
   List,
   BarChart,
   LayoutGrid,
+  SlidersHorizontal,
   Menu,
   X,
   Settings,
@@ -27,6 +28,7 @@ const baseNavItems = [
   { path: '/bulk', label: 'Bulk Upload', icon: Upload },
   { path: '/emails', label: 'Email List', icon: List },
   { path: '/domains', label: 'Domains', icon: BarChart },
+  { path: '/tools', label: 'Workspace tools', icon: SlidersHorizontal },
 ];
 
 // FIX (audit #29): shared Escape-key-closes-dropdown hook. Click-outside was

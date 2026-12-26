@@ -1,0 +1,50 @@
+import { useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import { toolRequest } from '@/services/api'
+import { field, primary, State, useTool } from './QualityTools'
+
+const providers={hubspot:'HubSpot',zoho:'Zoho CRM',salesforce:'Salesforce',mailchimp:'Mailchimp'}
+
+export function contactCSV(rows) {
+  function quote(text) {
+    const safe = /^[\s]*[=+@-]/.test(text) ? "'"+text : text
+    return '"' + safe.replaceAll('"','""') + '"'
+  }
+  return ['Contact ID,Email', ...rows.map(row=>quote(row.id)+','+quote(row.email))].join('\r\n')
+}
+
+export default function ContactImport(){
+  const connectors = useTool('connectors')
+  const [provider,setProvider]=useState('')
+  const load=useMutation({mutationFn:cursor=>toolRequest('contacts','post',{provider,cursor})})
+  const page=load.data
+  function save(){
+    const url=URL.createObjectURL(new Blob([contactCSV(page.rows)],{type:'text/csv'}))
+    const a=document.createElement('a')
+    a.href=url
+    a.download=provider+'-contacts.csv'
+    a.click()
+    setTimeout(()=>URL.revokeObjectURL(url),1000)
+  }
+  return <div className="space-y-3">
+    <State query={connectors}/>
+    <div className="flex flex-wrap gap-2">
+      <select className={field} aria-label="Contact provider" value={provider} disabled={load.isPending}
+        onChange={e=>{load.reset();setProvider(e.target.value)}}>
+        <option value="">Choose a CRM</option>
+        {Object.entries(providers).map(([key,name])=><option key={key} value={key} disabled={!connectors.data?.includes(key)}>
+          {name}{connectors.data?.includes(key)?'':' · setup required'}
+        </option>)}
+      </select>
+      <button className={primary} disabled={!provider || load.isPending} onClick={()=>load.mutate('')}>Read first page</button>
+    </div>
+    <p>Ask the operator to configure provider access. Each request reads one page. Save each CSV before moving on, then review it in Bulk Upload. No contacts are updated in the CRM.</p>
+    {load.isPending && <p role="status">Reading contacts…</p>}
+    {load.isError && <button className="underline" onClick={()=>load.mutate(load.variables)}>{load.error.message} Retry</button>}
+    {page && <div className="flex gap-3 flex-wrap items-center">
+      <strong>{page.rows.length} contacts with email</strong>
+      {!!page.rows.length && <button className={field} onClick={save}>Download page CSV</button>}
+      {page.cursor && <button className={field} onClick={()=>load.mutate(page.cursor)}>Next page</button>}
+    </div>}
+  </div>
+}

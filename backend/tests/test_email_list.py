@@ -5,6 +5,16 @@ from fastapi import HTTPException
 from api.v1.endpoints.dashboard import _summarize_emails, _email_query, email_rows
 
 
+def test_rate_limit_filter_and_counts_distinguish_other_temporary_failures():
+    metrics = _summarize_emails([("unknown", "SMTP_RATE_LIMITED", 9),
+                                 ("unknown", "SMTP_TIMEOUT", 2)])
+    assert metrics["reasons"]["unknown"] == {"rate_limited": 9, "temp_failure": 2}
+    for reason in ("rate_limited", "temp_failure"):
+        query = _email_query(None, None, None, False, None, None, None, None, None, reason)
+        sql = str(query.compile(compile_kwargs={"literal_binds": True}))
+        assert ("SMTP_RATE_LIMITED" in sql) == (reason == "rate_limited")
+
+
 def test_grouped_counts_keep_unclassified_separate():
     metrics = _summarize_emails([
         ("safe", "MAILBOX_CONFIRMED", 8),

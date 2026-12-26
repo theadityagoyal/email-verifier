@@ -50,10 +50,17 @@ async def enrich_rows(db, records, items):
         .where(Email.domain.in_({r.domain for r in records}), Feedback.outcome.in_(["delivered", "hard_bounce"]),
                Feedback.recorded_at >= utc_now_naive() - timedelta(days=30)).group_by(Email.domain))
     by_domain = {domain: (count, int(hard)) for domain, count, hard in stats}
+    from models.operations import Suppression
+    targets = {target for r in records if getattr(r, "email", None) for target in (r.email, r.domain) if target}
+    excluded = set((await db.scalars(select(Suppression.target).where(
+        Suppression.target.in_(targets)))).all()) if targets else set()
     for row, item in zip(records, items):
         item.mail_provider, item.provider_source = provider_for(row.smtp_diagnostics, routes.get(row.domain))
         item.delivery_history = history.get(row.id)
         item.assessment = assess(item, item.delivery_history, by_domain.get(row.domain))
+        if excluded and (row.email in excluded or row.domain in excluded):
+            item.assessment.update(action="hold", delivery_score=0)
+            item.assessment["reasons"].append("suppressed")
     return items
 
 

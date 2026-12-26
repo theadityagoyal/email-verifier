@@ -82,6 +82,9 @@ def record(db, address, sent, when, outcome):
     report.recorded_at = when
     report.source_time = when
     report.outcome = outcome
+    from services.controls import BLOCKING, automatic_block
+    if outcome in BLOCKING:
+        db.execute(automatic_block(row.email, outcome))
     return True
 
 

@@ -591,6 +591,8 @@
 }
 
 @media print {
+  body:has(.print-report) :is(aside, main > header, footer, .no-print) {display:none !important;}
+  body:has(.print-report) main {margin:0 !important;}
   body:has(#verify-report) * { visibility: hidden; }
   body:has(#verify-report) .no-print { display: none !important; }
   #verify-report, #verify-report * { visibility: visible !important; }

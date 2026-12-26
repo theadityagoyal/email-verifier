@@ -11,6 +11,7 @@ from api.v1.endpoints.auth import require_admin
 from models.database import get_db
 from models.models import Email, DeliveryFeedback, Domain
 from services.delivery_history import provider_for, provider_metrics
+from services.controls import BLOCKING, automatic_block
 from services.dashboard_cache import cached_read
 from utils.timezone import utc_now_naive
 from validators.syntax_validator import canonical_email
@@ -51,6 +52,8 @@ async def report_delivery(payload: Report, db: AsyncSession = Depends(get_db)):
         provider, _ = provider_for(row.smtp_diagnostics, hosts)
         db.add(DeliveryFeedback(email_id=row.id, checked_at=checked, recorded_at=utc_now_naive(),
             provider=provider or "Unknown", verdict=row.verdict, outcome=payload.outcome))
+    if payload.outcome in BLOCKING:
+        await db.execute(automatic_block(row.email, payload.outcome))
     await db.commit()
     return {"outcome": payload.outcome}
 

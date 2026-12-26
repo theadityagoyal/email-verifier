@@ -205,6 +205,7 @@ class JobStatusResponse(BaseModel):
 
 
 class BulkUploadResponse(BaseModel):
+    suppressed: int = 0
     job_id: str
     message: str
     total_emails: int

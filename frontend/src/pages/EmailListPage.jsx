@@ -37,6 +37,7 @@ export default function EmailListPage(){
   const [selected,setSelected] = useState([])
   const [deleting,setDeleting] = useState(false)
   const [exporting,setExporting] = useState(false)
+  const [preset,setPreset] = useState('')
   const pending = search.trim()!==(filters.search || '') || domain.trim()!==(filters.domain || '')
   const invalid = Boolean(filters.date_from && filters.date_to && filters.date_from>filters.date_to)
 
@@ -92,7 +93,7 @@ export default function EmailListPage(){
 
   async function download(){
     setExporting(true)
-    try { await downloadEmailsExport(query) }
+    try { await downloadEmailsExport({...query,preset}) }
     catch { toast.error('Export failed. Please retry.') }
     finally { setExporting(false) }
   }
@@ -131,11 +132,24 @@ export default function EmailListPage(){
       </div>
       <div className="flex flex-wrap gap-2">
         {!!checked.length && <Button variant="danger" disabled={busy} onClick={requestRemoval}><Trash2 size={16}/>Delete selected ({checked.length})</Button>}
+        <select value={preset} aria-label="Smart export" onChange={e=>setPreset(e.target.value)}
+          className="border rounded-lg bg-[var(--card)] px-3 py-2 text-sm max-w-full">
+          <option value="">Current filters</option>
+          <option value="marketing">Safe · marketing review</option>
+          <option value="public">Safe · public providers</option>
+          <option value="custom">Safe · custom domains</option>
+          <option value="individual">Safe · exclude shared inboxes</option>
+          <option value="retry">Unknown and errors</option>
+          <option value="invalid">Unsafe</option>
+          <option value="suppressed">Suppressed · review only</option>
+        </select>
         <Button variant="outline" disabled={busy || !rows.length || exporting} onClick={download}>
           <Download size={16}/>{exporting?'Exporting...':filtered?'Export matches':'Export CSV'}
         </Button>
       </div>
     </header>
+    <p className="text-xs text-[var(--foreground-muted)]">Smart exports narrow the active filters. Safe exports exclude suppressed addresses.
+      Marketing review also excludes shared inboxes and reported soft bounces. Confirm consent before sending. Full CSVs are for analysis.</p>
     <ProviderMetrics/>
     <UploadFilter id={filters.job_id} target="domains" onChange={job_id=>change({job_id})}/>
     {!invalid && <EmailInsights data={summary.data} status={status} reason={filters.reason} change={change}/>}

@@ -18,7 +18,7 @@ export const SUB_STATUS_LABELS = Object.freeze({
   smtp_mailbox_full: { label: 'Mailbox Full', color: 'warning', summary: "The recipient's mailbox is full or over quota — mail may bounce until they clear space." },
   smtp_blocked: { label: 'Check blocked', color: 'warning', summary: 'The server blocked the check. Mailbox availability is unknown.' },
   smtp_recipient_limit: { label: 'Recipient limit reached', color: 'warning', summary: 'The mail server temporarily limited recipient checks. Mailbox verification is incomplete.' },
-  smtp_rate_limited: { label: 'Rate Limited', color: 'warning', summary: 'Too many connection attempts — server temporarily unavailable.' },
+  smtp_rate_limited: { label: 'Rate Limited', color: 'warning', summary: 'A temporary limit delayed the mailbox check. Review the retry timing before checking again.' },
   smtp_temp_failure: { label: 'Temporary Failure', color: 'warning', summary: 'Server returned a temporary error — may succeed if retried.' },
   smtp_gateway_accepted: { label: 'Gateway accepted recipient', color: 'warning', summary: 'The receiving gateway accepted the address. It cannot confirm the destination mailbox.' },
   smtp_mailbox_disabled: { label: 'Mailbox inactive or disabled', color: 'warning', summary: 'The server reports an inactive mailbox. Confirm an active address with the recipient before sending.' },

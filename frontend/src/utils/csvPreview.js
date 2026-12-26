@@ -1,3 +1,5 @@
+import { domainSuggestion } from './domainSuggestion.js'
+
 // Compare Unicode domains and their ASCII aliases without changing the uploaded file.
 function addressKey(value){
   const at=value.indexOf('@')
@@ -58,6 +60,7 @@ export async function previewUploadFile(file){
     if(col<0 || header[col].includes('@')) return {supported:false}
   }
   const seen=new Set()
+  const typos = new Map()
   let duplicates=0, skipped=0, multiple=0
   for(let i=1;i<lines.length;i++){
     const row=cells(lines[i])
@@ -67,8 +70,17 @@ export async function previewUploadFile(file){
     if(value.indexOf('@')!==value.lastIndexOf('@')) multiple++
     if(!value.includes('@')) skipped++
     else if(seen.has(value)) duplicates++
-    else seen.add(value)
+    else {
+      seen.add(value)
+      const suggestion = domainSuggestion(value)
+      if (suggestion) {
+        const {source, target} = suggestion
+        const count = (typos.get(source)?.count || 0) + 1
+        typos.set(source, {source, target, count})
+      }
+    }
   }
   if(!seen.size) return {supported:true,problem:'No addresses found. Check the email column.'}
-  return {supported:true,emailColumn:header[col],unique:seen.size,duplicates,skipped,...(multiple?{multiple}:{})}
+  return {supported:true,emailColumn:header[col],unique:seen.size,duplicates,skipped,...(multiple?{multiple}:{}),
+    ...(typos.size ? {typos:[...typos.values()].sort((a,b)=>b.count-a.count)} : {})}
 }

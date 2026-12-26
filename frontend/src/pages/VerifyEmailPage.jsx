@@ -1,5 +1,8 @@
 import { Assessment } from '@/components/pages/DeliveryHistory'
-import { useEffect, useState, useRef } from 'react'
+import { useState, useRef } from 'react'
+import RetryTiming from '@/components/verify/RetryTiming'
+import ScoreExplanation from '@/components/verify/ScoreExplanation'
+import DomainSuggestion from '@/components/verify/DomainSuggestion'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Mail, X, Loader2, ArrowUpRight, ShieldCheck, ShieldAlert, ShieldX, AlertTriangle, History, ArrowRight } from 'lucide-react'
@@ -11,27 +14,10 @@ import { getFlagInfo } from '@/components/verify/usernameFlags'
 import QuickActions from '@/components/verify/QuickActions'
 import RecentVerificationsList from '@/components/verify/RecentVerificationsList'
 import StatusBadge from '@/components/ui/StatusBadge'
-import { formatDateTimeShortIST, parseUTC } from '@/utils/dateUtils'
+import { formatDateTimeShortIST } from '@/utils/dateUtils'
 
 const muted = 'text-[var(--foreground-muted)]'
 const link = 'inline-flex items-center gap-1 text-sm font-semibold text-[var(--primary)] hover:underline'
-function Cooldown({row}) {
-  const seconds = row.smtp_diagnostics?.remaining_seconds
-  const until = row.smtp_diagnostics?.retry_after_epoch * 1000 || parseUTC(row.verified_at)?.getTime() + seconds * 1000
-  const [now, setNow] = useState(Date.now)
-  const waiting = Number.isFinite(until) && until > now
-  useEffect(() => {
-    if (!waiting) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [waiting, until])
-  if (!seconds || !Number.isFinite(until)) return null
-  const left = Math.ceil((until - now) / 1000)
-  return <p className="text-sm font-medium mt-2 tabular-nums">
-    {waiting ? `Estimated retry in ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')} (around ${formatDateTimeShortIST(new Date(until).toISOString())} IST)`
-      : 'The recorded pause has elapsed. A fresh check can confirm current availability.'}
-  </p>
-}
 
 const outcomes = [
   [ShieldCheck,'Safe','Low delivery risk. You can use this address if the recipient opted in.','text-emerald-700 dark:text-emerald-400'],
@@ -54,6 +40,7 @@ function ResultGuide(){
 }
 
 export function VerificationReport({row,saved,onReset}){
+  if(row.planError) return <p role="alert" className="card text-error">{row.planError} Ask your workspace admin to review Plan & credits.</p>
   if(row.status==='processing') return <p role="status" className="card">Verification is still in progress. Check the Email List for updates.</p>
   if(row.status==='error' || row.verification_error || !row.status) return <div role="alert" className="card flex gap-3">
     <AlertTriangle className="text-warning shrink-0" size={20}/>
@@ -76,13 +63,14 @@ export function VerificationReport({row,saved,onReset}){
           <h2 className="text-lg font-semibold break-all">{row.email}</h2>
           <h3 className="mt-3 text-sm font-semibold">{reasonLabel(row)}</h3>
           <p className={'mt-1 text-sm leading-6 '+muted}>{guidance(row)}</p>
-          <Cooldown key={row.verified_at} row={row}/>
+          <RetryTiming key={row.verified_at} row={row} showLink/>
         </div>
         <div className="rounded-xl bg-[var(--background)] py-3 px-4 text-center shrink-0">
           <span className={'block text-xs mb-1 '+muted}>Score</span>
           {row.score==null?'Unscored':<><strong className="text-2xl tabular-nums">{row.score}</strong><span className={'text-xs '+muted}>/100</span></>}
         </div>
       </div>
+      <ScoreExplanation row={row}/>
       <Assessment row={row}/>
       {row.smtp_diagnostics && <div className="rounded-lg border px-3 py-2 text-sm">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
@@ -155,7 +143,9 @@ export default function VerifyEmailPage(){
     refetchInterval:visible?60000:false,
   })
   const busy=verification.isPending
-  const result=saved || (verification.isError ? {email:verification.variables.address,status:'error',request_failed:true,pending_check:verification.error?.status===504} : verification.data)
+  const result=saved || (verification.isError ? {email:verification.variables.address,status:'error',request_failed:true,
+    planError:verification.error?.status===402 ? verification.error.message : null,
+    pending_check:verification.error?.status===504} : verification.data)
   function edit(value,row=null){
     if(busy) return
     verification.reset()
@@ -194,6 +184,7 @@ export default function VerifyEmailPage(){
               {busy?<Loader2 className="animate-spin" size={18}/>:<ShieldCheck size={18}/>}{busy?'Checking...':result?'Check again':'Verify email'}
             </button>
           </div>
+          {!busy && <DomainSuggestion email={email} onUse={value=>{edit(value); input.current?.focus()}}/>}
           <label className="mt-4 flex gap-2.5 items-start cursor-pointer">
             <input type="checkbox" disabled={busy} checked={fresh} onChange={e=>setFresh(e.target.checked)} className="mt-1 size-4 accent-violet-700"/>
             <span className="text-sm font-medium">Run a fresh check<span className={'block text-xs mt-1 font-normal '+muted}>Skip saved DNS and mailbox results. This may take longer.</span></span>

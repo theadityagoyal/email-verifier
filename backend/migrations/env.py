@@ -8,6 +8,7 @@ from alembic import context
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from models.models import Base
+from models import operations  # register workspace tables in Alembic metadata
 from utils.config import settings
 
 config = context.config

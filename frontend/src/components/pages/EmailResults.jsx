@@ -9,6 +9,9 @@ import { getStatusBucket } from '@/utils/statusBucket'
 import { CHECK_DEFS, resolveCheckStatus, reasonLabel, guidance } from '@/components/verify/statusConfig'
 import { DeliveryHistory } from './DeliveryHistory'
 import SortHeader from './SortHeader'
+import RetryTiming from '@/components/verify/RetryTiming'
+import ScoreExplanation from '@/components/verify/ScoreExplanation'
+import DomainSuggestion from '@/components/verify/DomainSuggestion'
 
 function Result({row}){
   const key=getStatusBucket(row)
@@ -38,7 +41,8 @@ const advice = {
 function Details({jobId,row,reason,byDomain}){
   const status = getStatusBucket(row)
   const history = row.delivery_history
-  const recommendation = history?.latest==='hard_bounce' ? 'Recent hard bounce. Pause sending until the recipient confirms the address.'
+  const recommendation = row.assessment?.action==='hold' ? 'Hold sending. Review the delivery warnings before using this address.'
+    : history?.latest==='hard_bounce' ? 'Recent hard bounce. Pause sending until the recipient confirms the address.'
     : history?.latest==='soft_bounce' ? 'Temporary delivery failure reported. Check again before resending.'
     : row.catch_all && history?.latest==='delivered' ? 'Previously delivered. The current accept-all response still leaves this mailbox unconfirmed.'
     : row.sub_status==='smtp_ambiguous_trusted'
@@ -55,6 +59,9 @@ function Details({jobId,row,reason,byDomain}){
         <Link className="underline" to={'/domains?search='+encodeURIComponent(row.domain)+(jobId?"&job_id="+encodeURIComponent(jobId):"")}>Domain report</Link>
       </div>}
     </div>
+    <DomainSuggestion email={row.email}/>
+    {complete && <RetryTiming row={row}/>}
+    {complete && <div className="mt-3"><ScoreExplanation row={row}/></div>}
     {complete && <dl className="mt-4 grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
       {CHECK_DEFS.map(def=>{
         const label = resolveCheckStatus(def.key,row).label
@@ -109,6 +116,7 @@ export default function EmailResults({jobId,rows,selected=[],setSelected,byDomai
                   {row.smtp_diagnostics?.gateway?'Gateway':'Provider'} {row.mail_provider || (row.smtp_diagnostics?.provider!=='Other' && row.smtp_diagnostics?.provider) || 'unknown'}
                   {row.provider_source==='mx'?' (MX)':''}
                 </span>
+                {row.assessment?.reasons?.includes('suppressed') && <strong className="text-red-600">Suppressed</strong>}
                 {!!row.delivery_history?.complaint && <strong className="text-red-600">Complaint</strong>}
                 {!!row.delivery_history?.trap_report && <strong className="text-red-600">Reported spam trap</strong>}
                 {row.delivery_history?.latest==='hard_bounce' && <strong className="text-red-600">Hard bounce</strong>}

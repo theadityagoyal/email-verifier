@@ -1,6 +1,8 @@
 import asyncio
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
+from api.v1.endpoints.auth import require_session, sessions
+from services.controls import single_charge
 
 from schemas.schemas import EmailVerifyRequest, EmailVerifyResponse
 from services.email_service import PersistenceError, verify_email
@@ -17,7 +19,12 @@ def _finish_check(task):
         logger.warning("verification_task_failed", error_type=type(task.exception()).__name__)
 
 
-@router.post("", response_model=EmailVerifyResponse, status_code=status.HTTP_200_OK)
+async def meter_check(payload: EmailVerifyRequest, key=Depends(require_session)):
+    await single_charge(sessions[key][0]["email"])
+
+
+@router.post("", response_model=EmailVerifyResponse, status_code=status.HTTP_200_OK,
+             dependencies=[Depends(meter_check)])
 async def verify_email_endpoint(payload: EmailVerifyRequest, force_fresh: bool = False):
     """
     Verify a single email address through the full validation pipeline.

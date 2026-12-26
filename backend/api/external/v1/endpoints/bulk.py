@@ -105,6 +105,8 @@ async def external_bulk_upload(
             raise HTTPException(status_code=400, detail={"code": "no_valid_emails", "message": "No valid emails found in file"})
 
         job_id = str(uuid.uuid4())
+        from services.controls import charge
+        await charge(db, "API key " + str(api_key.id), "upload.accepted", total, job_id)
 
         # Sanitize filename for filesystem use (prevents path traversal)
         s3_key = f"local:{job_id}/{safe_filename}"

@@ -16,7 +16,12 @@ router = APIRouter(prefix="/verify", tags=["External API - Verification"])
 logger = get_logger(__name__)
 
 
-@router.post("")
+async def meter_check(payload: EmailVerifyRequest, api_key=Depends(rate_limit_verify)):
+    from services.controls import single_charge
+    await single_charge("API key " + str(api_key.id))
+
+
+@router.post("", dependencies=[Depends(meter_check)])
 async def external_verify_email(
     payload: EmailVerifyRequest,
     force_fresh: bool = False,

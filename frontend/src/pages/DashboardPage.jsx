@@ -106,6 +106,23 @@ export default function DashboardPage() {
           </Link>
         })}
       </section>
+      {buckets && (buckets.unknown>0 || buckets.unsafe>0 || buckets.risky>0) && <section className="card space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">Recommended actions</h2>
+          <Link className="underline text-sm" to="/tools?tab=providers">Check provider health</Link>
+        </div>
+        <div className="grid gap-3 lg:grid-cols-3">
+          {[
+            ['unsafe','Check spelling and permanent failures','Keep these out of recipient lists.'],
+            ['unknown','Review inconclusive checks','Check provider cooldowns and pending retries before rechecking.'],
+            ['risky','Confirm recipients','Review catch-all responses and delivery history.'],
+          ].filter(([key])=>buckets[key]>0).map(([key,title,advice])=>
+            <Link key={key} to={'/emails?status='+key} className="rounded-xl border p-3 text-sm hover:border-[var(--primary)]">
+              <span className="font-semibold">{buckets[key].toLocaleString()} {key} · {title}</span>
+              <span className="mt-1 block text-[var(--foreground-muted)]">{advice}</span>
+            </Link>)}
+        </div>
+      </section>}
       <section aria-label="Delivery monitoring" className="space-y-3">
         {quality.isError && <LoadError retry={quality.refetch}/>}
         {quality.data?.filter(r=>r.complaint || r.trap_report || r.safe_bounced || r.unsafe_delivered).map(r=>
@@ -113,6 +130,7 @@ export default function DashboardPage() {
             <strong>{r.provider} &middot; Review delivery reports</strong>
             <p>Last 30 days &middot; {r.safe_bounced} Safe addresses bounced, {r.unsafe_delivered} Unsafe addresses delivered,
               {' '}{r.complaint} complaints and {r.trap_report} reported traps.</p>
+            <Link className="underline" to="/tools?tab=suppressions">Review suppression list</Link>
           </div>)}
         <ProviderMetrics/>
       </section>

@@ -240,6 +240,9 @@ async def bulk_upload(
             raise HTTPException(status_code=400, detail="No valid emails found in file.")
 
         job_id = str(uuid.uuid4())
+        from services.controls import charge, suppressed_count
+        exclusions = await suppressed_count(db, unique_emails)
+        await charge(db, "Workspace", "upload.accepted", total, job_id)
         s3_key = f"local:{job_id}/{safe_filename}"
 
         # Upload to local storage (S3 optional)
@@ -299,6 +302,7 @@ async def bulk_upload(
         return BulkUploadResponse(
             job_id=job_id,
             message="Job queued",
+            suppressed=exclusions,
             total_emails=total,
             duplicate_emails_removed=duplicate_emails_removed,
         )
@@ -755,6 +759,14 @@ async def export_job_results(
             if job.created_at:
                 stmt = stmt.where(Email.verified_at >= job.created_at)
             collect(await db.execute(stmt))
+    if filter_status == "safe":
+        from services.controls import export_policy
+        candidates = [key for key, (_, result) in results.items() if result == "safe"]
+        allowed = set()
+        for start in range(0, len(candidates), 1000):
+            stmt = select(Email.email).where(Email.email.in_(candidates[start:start+1000]))
+            allowed.update((await db.scalars(export_policy(stmt, "safe", None))).all())
+        results = {key: value for key, value in results.items() if key in allowed}
     prefix = "" if filter_status == "all" else filter_status + "_"
     stem = Path(sanitize_filename(job.file_name or "upload")).stem
     kind = "results_only" if missing_file else "verified"
