@@ -67,7 +67,7 @@ export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleEx
           {job.status==='failed' && <button className="inline-flex gap-1 items-center text-sm font-medium" onClick={()=>onRetry(job.job_id)}><RotateCcw size={16}/>Retry</button>}
           {active ? <button disabled={stopping} className="inline-flex items-center gap-1 text-sm disabled:opacity-50" onClick={()=>onCancel(job.job_id)}>
             <CircleStop size={16}/>{stopping?'Stopping...':'Cancel'}
-          </button> : <JobActionsMenu jobId={job.job_id} onCopyId={copy} onDelete={onDelete}/>}
+          </button> : <JobActionsMenu jobId={job.job_id} fileName={job.file_name} createdAt={job.created_at} onCopyId={copy} onDelete={onDelete}/>}
         </div>
       </div>
       <dl aria-label="First pass results" className="grid grid-cols-2 sm:grid-cols-5 gap-y-3 rounded-xl bg-[var(--background)] px-4 py-3">

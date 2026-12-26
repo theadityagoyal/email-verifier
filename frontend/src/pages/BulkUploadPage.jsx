@@ -354,8 +354,6 @@ export default function BulkUploadPage() {
   const deletingJobs = useRef(new Set())
   const handleDelete = useCallback(async (jobId) => {
     if (deletingJobs.current.has(jobId)) return
-    const name = jobsRef.current.find(job=>job.job_id===jobId)?.file_name || jobId
-    if (!window.confirm('Permanently delete '+name+'? This removes the original file, saved results, retries, upload notifications and addresses unique to this upload. Addresses shared with other uploads are kept.')) return
     deletingJobs.current.add(jobId)
     const progress = toast.loading('Checking shared addresses and deleting upload...')
     try {

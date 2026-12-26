@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreVertical, Copy, Trash2 } from 'lucide-react';
+import DeleteUploadDialog from './DeleteUploadDialog';
 
 const MENU_WIDTH = 176; // matches w-44
 
@@ -11,8 +12,9 @@ const MENU_WIDTH = 176; // matches w-44
  * was getting silently clipped. Now portaled to document.body with fixed
  * coordinates from the trigger button's real screen position.
  */
-export default function JobActionsMenu({ jobId, onCopyId, onDelete }) {
+export default function JobActionsMenu({ jobId, fileName, createdAt, onCopyId, onDelete }) {
   const [open, setOpen] = useState(false);
+  const [confirming, setConfirming] = useState(false);
   const [coords, setCoords] = useState({ top: 0, left: 0 });
   const triggerRef = useRef(null);
 
@@ -77,7 +79,12 @@ export default function JobActionsMenu({ jobId, onCopyId, onDelete }) {
                 <Copy className="h-3.5 w-3.5" /> Copy Job ID
               </button>
               <button
-                onClick={() => { onDelete(jobId); setOpen(false); }}
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setOpen(false);
+                  triggerRef.current.focus({ preventScroll: true });
+                  setConfirming(true);
+                }}
                 className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] transition-colors"
               >
                 <Trash2 className="h-3.5 w-3.5" /> Delete Upload
@@ -86,6 +93,12 @@ export default function JobActionsMenu({ jobId, onCopyId, onDelete }) {
           </>,
           document.body
         )}
+      {confirming && <DeleteUploadDialog
+        fileName={fileName || jobId}
+        createdAt={createdAt}
+        onDismiss={() => setConfirming(false)}
+        onConfirm={() => onDelete(jobId)}
+      />}
     </div>
   );
 }
