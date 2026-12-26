@@ -14,6 +14,7 @@ import {
   listApiKeys, createApiKey, activateApiKey, revokeApiKey, deleteApiKey, getApiKeyUsage,
 } from '@/services/api';
 import Button from '@/components/ui/Button';
+import { useActionDialog } from '@/components/ui/ActionDialog';
 import { useTheme } from '@/styles/theme';
 import { formatDateTimeIST } from '@/utils/dateUtils';
 
@@ -270,6 +271,7 @@ function UsageChart({ prefix, onAuthError }) {
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function ApiKeysPage() {
+  const [ask, dialog] = useActionDialog();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -332,6 +334,7 @@ export default function ApiKeysPage() {
 
   return (
     <div className="space-y-6">
+      {dialog}
       <motion.div
         initial={{ opacity: 0, y: -20 }}
         animate={{ opacity: 1, y: 0 }}
@@ -458,7 +461,12 @@ export default function ApiKeysPage() {
                             variant="ghost"
                             disabled={deleteMutation.isPending}
                             size="sm"
-                            onClick={() => { if (window.confirm('Revoke '+(k.name || k.prefix)+'? Apps using this key will lose access.')) revokeMutation.mutate(k.prefix) }}
+                            onClick={() => ask({
+                              title: 'Revoke API key?', icon: ShieldOff, actionLabel: 'Revoke key',
+                              subject: k.name || 'API key', detail: 'Prefix: ' + k.prefix,
+                              message: 'Apps using this key will lose access. You can activate the key again later.',
+                              onConfirm: () => revokeMutation.mutate(k.prefix),
+                            })}
                             className="text-error hover:text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)]"
                           >
                             Revoke
@@ -475,9 +483,12 @@ export default function ApiKeysPage() {
                         )}
                         <Button variant="ghost" size="sm" className="text-error"
                           disabled={deleteMutation.isPending || activateMutation.isPending || revokeMutation.isPending}
-                          onClick={()=>{
-                            if(window.confirm('Permanently delete '+(k.name || 'API key')+' ('+k.prefix+') and its usage history? Apps using this key will lose access. This cannot be undone.')) deleteMutation.mutate(k.prefix)
-                          }}>Delete</Button>
+                          onClick={() => ask({
+                            title: 'Delete API key?', actionLabel: 'Delete key',
+                            subject: k.name || 'API key', detail: 'Prefix: ' + k.prefix,
+                            message: 'This permanently deletes the key and its usage history. Apps using it will lose access. This cannot be undone.',
+                            onConfirm: () => deleteMutation.mutate(k.prefix),
+                          })}>Delete</Button>
                       </div>
                     </td>
                   </motion.tr>

@@ -105,6 +105,13 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(deletion, /Uploaded .*2026.*IST/)
     assert.match(deletion, /Addresses shared with other uploads will be kept/)
     assert.match(deletion, /Cancel<\/button>.*Delete upload<\/button>/)
+    const {default:ActionDialog} = await server.ssrLoadModule('/src/components/ui/ActionDialog.jsx')
+    const domainsDialog = render(h(ActionDialog,{title:'Delete 1 domain?', subject:'example.org',
+      detail:'176,841 emails currently listed', actionLabel:'Delete domain'}))
+    assert.match(domainsDialog,/example.org.*176,841 emails currently listed/)
+    assert.match(domainsDialog,/type="button"[^>]*>Cancel.*type="submit".*Delete domain/)
+    const viewDialog = render(h(ActionDialog,{title:'Save domain view',inputLabel:'View name',actionLabel:'Save view'}))
+    assert.match(viewDialog,/View name<input.*Save view/)
     const card=render(h(JobCard,{serial:11,job:{...list[0],job_id:'qa',status:'completed',retry_pending:2,retry_due:1,error_count:1}}))
     assert.match(card,/#11/)
     assert.match(card,/First pass complete/)

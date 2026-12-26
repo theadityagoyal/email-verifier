@@ -4,6 +4,7 @@ import toast from 'react-hot-toast'
 import { useWorkspace } from '@/Workspace'
 import { getProviderMetrics, saveDelivery } from '@/services/api'
 import { formatDateTimeShortIST } from '@/utils/dateUtils'
+import { useActionDialog } from '@/components/ui/ActionDialog'
 
 const labels = {delivered:'Delivered',hard_bounce:'Hard bounce',soft_bounce:'Soft bounce',complaint:'Complaint',trap_report:'Reported spam trap'}
 
@@ -29,6 +30,7 @@ export function ProviderMetrics(){
 }
 
 export function DeliveryHistory({row}){
+  const [ask, dialog] = useActionDialog()
   const admin = useWorkspace()?.user?.role==='admin'
   const client = useQueryClient()
   const [saving,setSaving] = useState(false)
@@ -48,6 +50,7 @@ export function DeliveryHistory({row}){
     }
   }
   return <div className="mt-4 border-t pt-3 flex flex-wrap items-center justify-between gap-3">
+    {dialog}
     <div><p className="font-medium">Delivery history &middot; 30 days</p>
       <Assessment row={row}/>
       {history ? <>
@@ -57,7 +60,11 @@ export function DeliveryHistory({row}){
     </div>
     {admin && row.verified_at && <label className="grid gap-1">Report actual delivery for this check
       <select className="rounded-lg border p-2 bg-[var(--card)]" disabled={saving}
-        value={current?history.latest:''} onChange={e=>record(e.target.value)}>
+        value={current?history.latest:''} onChange={e=>e.target.value==='clear' ? ask({
+          title:'Remove delivery report?', subject:row.email, detail:labels[history.latest],
+          message:'This removes the reported delivery outcome for this check. The verification result stays available.',
+          actionLabel:'Remove report', onConfirm:()=>record('clear'),
+        }) : record(e.target.value)}>
         <option value="" disabled>Select outcome</option>
         {Object.entries(labels).map(([value,label])=><option key={value} value={value}>{label}</option>)}
         {current && <option value="clear">Remove this report</option>}

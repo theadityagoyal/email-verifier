@@ -9,6 +9,12 @@ const tailwind = require('tailwindcss')
 const files = fs.readdirSync('src', { recursive: true }).filter(f => /\.jsx?$/.test(f))
 const read = file => fs.readFileSync('src/' + file, 'utf8')
 
+test('app actions use in-app dialogs instead of browser popups', () => {
+  for (const file of files) {
+    assert.doesNotMatch(read(file), /\b(?:alert|confirm|prompt)\s*\(/, file)
+  }
+})
+
 test('JavaScript and JSX references resolve', () => {
   const browser = new Set(['window', 'location', 'document', 'navigator', 'localStorage',
     'sessionStorage', 'FileReader', 'requestAnimationFrame', 'cancelAnimationFrame',

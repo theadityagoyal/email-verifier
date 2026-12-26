@@ -389,8 +389,6 @@ export default function BulkUploadPage() {
   // "cancelling" locally so the button reflects that immediately, and
   // refresh dashboard stats right away per spec.
   const handleCancel = useCallback(async (jobId) => {
-    if (!window.confirm('Cancel this upload? Emails already processed will be kept — only remaining, not-yet-started emails are skipped.')) return;
-
     setCancellingIds(prev => ({ ...prev, [jobId]: true }));
     try {
       await cancelJob(jobId);

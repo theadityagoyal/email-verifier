@@ -1,5 +1,6 @@
 import { Search, X, SlidersHorizontal } from 'lucide-react'
 import { useState } from 'react'
+import { useActionDialog } from '@/components/ui/ActionDialog'
 import toast from 'react-hot-toast'
 
 const field = 'mt-1 block w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--background)] text-[var(--foreground)] px-2 h-10 text-sm'
@@ -23,6 +24,7 @@ function loadViews(storage){
 
 export default function DomainFilters({ filters, query, change, choose, search, setSearch, minimum, setMinimum, reset, dirty, pending }) {
   const [expanded,setExpanded] = useState(false)
+  const [ask, dialog] = useActionDialog()
   const workspace = useWorkspace()
   const storage = 'domains.saved.v2.' + workspace?.user.organization_id
   const [saved,setSaved] = useState(() => loadViews(storage))
@@ -31,10 +33,12 @@ export default function DomainFilters({ filters, query, change, choose, search, 
     catch { toast.error('Cannot save views on this device') }
   }
   function save(){
-    const name = window.prompt('Name this view. Filters and sorting will be saved in this browser.')?.trim()
-    if (!name) return
-    if (saved.some(v=>v.name===name)) return toast.error('Choose a different name')
-    store([...saved,{name,query}])
+    ask({
+      title:'Save domain view', inputLabel:'View name', actionLabel:'Save view',
+      message:'Save the current filters and sorting in this browser.',
+      validate:name=>saved.some(v=>v.name===name) ? 'Choose a different name' : '',
+      onConfirm:name=>store([...saved,{name,query}]),
+    })
   }
   function select(key){
     const [label,all,values] = definitions[key]
@@ -54,6 +58,7 @@ export default function DomainFilters({ filters, query, change, choose, search, 
     change({[key]:''})
   }
   return <div className="space-y-3 text-xs font-medium">
+    {dialog}
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-[1.5fr_1fr_1fr_1fr_auto] items-end">
       <label className="col-span-2 lg:col-span-1">Search domains
         <div className="relative"><Search size={16} className="absolute top-3 left-3 text-[var(--foreground-muted)]"/>
@@ -81,7 +86,11 @@ export default function DomainFilters({ filters, query, change, choose, search, 
       {saved.length>0 && <span className="text-[var(--foreground-muted)]">Saved views</span>}
       {saved.map((v,i)=><div key={v.name} className="inline-flex gap-2 border rounded-lg px-2 py-1">
         <button className="max-w-40 truncate" onClick={()=>choose(v.query)}>{v.name}</button>
-        <button aria-label={'Remove view '+v.name} onClick={()=>store(saved.filter((_,j)=>j!==i))}><X size={14}/></button>
+        <button aria-label={'Remove view '+v.name} onClick={()=>ask({
+          title:'Remove saved view?', subject:v.name, actionLabel:'Remove view',
+          message:'This removes the saved filters and sorting from this browser. Your domains and emails stay available.',
+          onConfirm:()=>store(saved.filter((_,j)=>j!==i)),
+        })}><X size={14}/></button>
       </div>)}
     </div>}
   </div>

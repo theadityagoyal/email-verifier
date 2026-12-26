@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import toast from 'react-hot-toast'
 import { listDomains, bulkDeleteDomains, downloadDomainsExport } from '@/services/api'
 import DomainHeader from '@/components/pages/DomainHeader'
+import { useActionDialog } from '@/components/ui/ActionDialog'
 import DomainStats from '@/components/pages/DomainStats'
 import DomainAnalytics from '@/components/pages/DomainAnalytics'
 import DomainFilters, { options } from '@/components/pages/DomainFilters'
@@ -28,6 +29,7 @@ const refresh = { staleTime: 60000, refetchInterval: 60000, retry: 1 }
 const defaultSort = {sort_by:'priority',sort_order:'desc'}
 
 export default function DomainsPage() {
+  const [ask, dialog] = useActionDialog()
   const [params, setParams] = useSearchParams()
   const client = useQueryClient()
   const [visible,setVisible] = useState(initialColumns)
@@ -102,9 +104,20 @@ export default function DomainsPage() {
     catch { toast.error('Could not export domains. Please retry.') }
     finally { setExporting(false) }
   }
-  async function remove() {
+  function requestRemoval() {
+    if (isDeleting || updating || !checked.length) return
     const count = rows.reduce((n,row)=>n+(checked.includes(row.domain)?row.total_emails:0),0)
-    if (isDeleting || updating || !checked.length || !confirm('Delete '+checked.length+' domains and all their emails ('+count+' currently listed)? This removes live results and retries across all uploads in this workspace. Original files and saved upload history stay available.')) return
+    const label = checked.length === 1 ? 'domain' : 'domains'
+    ask({
+      title: 'Delete ' + checked.length + ' ' + label + '?',
+      subject: checked.join(', '),
+      detail: count.toLocaleString() + (count === 1 ? ' email currently listed' : ' emails currently listed'),
+      message: 'This permanently removes all email results and retries for the selected ' + label + ' across every upload in this workspace.',
+      kept: 'Original files and saved upload history stay available.',
+      actionLabel: 'Delete ' + label, onConfirm: remove,
+    })
+  }
+  async function remove() {
     setDeleting(true)
     try {
       const result = await bulkDeleteDomains(checked)
@@ -116,7 +129,8 @@ export default function DomainsPage() {
   }
 
   return <div className="space-y-4 min-w-0">
-    <DomainHeader selectedLength={checked.length} onDeleteSelected={remove} onExport={exportRows}
+    {dialog}
+    <DomainHeader selectedLength={checked.length} onDeleteSelected={requestRemoval} onExport={exportRows}
       isDeleting={isDeleting} isExporting={isExporting} disabled={updating || !rows.length || !total || !!list.error || isDeleting} filtered={filtered}/>
     <UploadFilter id={filters.job_id} target="emails" onChange={job_id=>change({job_id})}/>
     <DomainStats overview={list.data?.overview} active={filters} choose={preset=>choose(filters.job_id?{job_id:filters.job_id,...preset}:preset)}/>

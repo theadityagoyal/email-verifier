@@ -7,6 +7,7 @@ import { Download, Trash2 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { getEmailRows, getEmailInsights, downloadEmailsExport, deleteEmail } from '@/services/api'
 import Button from '@/components/ui/Button'
+import { useActionDialog } from '@/components/ui/ActionDialog'
 import Pagination from '@/components/pages/DomainPagination'
 import { ProviderMetrics } from '@/components/pages/DeliveryHistory'
 import EmailResults from '@/components/pages/EmailResults'
@@ -18,6 +19,7 @@ const known = (values,key)=>Object.hasOwn(values,key)?key:''
 const clean = obj=>Object.fromEntries(Object.entries(obj).filter(([,value])=>value!=null && value!==''))
 
 export default function EmailListPage(){
+  const [ask, dialog] = useActionDialog()
   const [params,setParams] = useSearchParams()
   const client = useQueryClient()
   const read = key=>params.get(key)?.trim() || ''
@@ -94,8 +96,18 @@ export default function EmailListPage(){
     catch { toast.error('Export failed. Please retry.') }
     finally { setExporting(false) }
   }
+  function requestRemoval(){
+    if (busy || !checked.length) return
+    const label = checked.length === 1 ? 'address' : 'addresses'
+    ask({
+      title: 'Delete ' + checked.length + ' ' + label + '?',
+      subject: checked.join(', '),
+      message: 'This permanently removes live results and retries for the selected ' + label + ' across this workspace.',
+      kept: 'Original files and saved upload history stay available.',
+      actionLabel: 'Delete ' + label, onConfirm: remove,
+    })
+  }
   async function remove(){
-    if (busy || !checked.length || !confirm('Delete live results and retries for '+checked.length+' selected addresses across this workspace? Original files and saved upload history stay available.')) return
     setDeleting(true)
     const failed=[]
     try {
@@ -112,12 +124,13 @@ export default function EmailListPage(){
   }
 
   return <div className="space-y-4 min-w-0">
+    {dialog}
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div><h1 className="text-3xl font-bold">Email list</h1>
         <p role="status" className="mt-1 text-sm text-[var(--foreground-muted)]">{updating || list.isLoading?'Finding addresses...':total==null?'Verification results':total.toLocaleString()+(total===1?' matching address':' matching addresses')}</p>
       </div>
       <div className="flex flex-wrap gap-2">
-        {!!checked.length && <Button variant="danger" disabled={busy} onClick={remove}><Trash2 size={16}/>Delete selected ({checked.length})</Button>}
+        {!!checked.length && <Button variant="danger" disabled={busy} onClick={requestRemoval}><Trash2 size={16}/>Delete selected ({checked.length})</Button>}
         <Button variant="outline" disabled={busy || !rows.length || exporting} onClick={download}>
           <Download size={16}/>{exporting?'Exporting...':filtered?'Export matches':'Export CSV'}
         </Button>

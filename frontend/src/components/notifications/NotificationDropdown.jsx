@@ -1,4 +1,5 @@
 import { CheckCheck, Trash2, Inbox } from 'lucide-react';
+import { useActionDialog } from '@/components/ui/ActionDialog';
 import NotificationItem from './NotificationItem';
 
 function LoadingSkeleton() {
@@ -29,12 +30,14 @@ export default function NotificationDropdown({
   onClearAll,
   isMutating,
 }) {
+  const [ask, dialog] = useActionDialog();
   return (
     <div
       role="menu"
       aria-label="Notifications"
       className="fixed inset-x-2 top-16 sm:absolute sm:left-auto sm:right-0 sm:top-full z-50 mt-2 sm:w-96 max-h-[min(28rem,calc(100dvh-5rem))] flex flex-col rounded-xl border border-[var(--muted)] bg-[var(--card)] shadow-xl overflow-hidden"
     >
+      {dialog}
       <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-[var(--muted)]">
         <p className="text-sm font-semibold text-[var(--foreground)]">
           Notifications
@@ -56,7 +59,12 @@ export default function NotificationDropdown({
           {notifications.length > 0 && (
             <button
               type="button"
-              onClick={() => { if (window.confirm('Clear all notifications for this workspace?')) onClearAll() }}
+              onClick={() => ask({
+                title: 'Clear all notifications?', actionLabel: 'Clear all',
+                message: 'This removes all notifications across every page in this workspace.',
+                kept: 'Uploads and verification results will be kept.',
+                onConfirm: () => onClearAll(),
+              })}
               disabled={isMutating}
               className="p-1.5 rounded-md text-[var(--foreground-muted)] hover:text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               aria-label="Clear all notifications"
@@ -85,7 +93,12 @@ export default function NotificationDropdown({
         ) : (
           <ul>
             {notifications.map((n) => (
-              <NotificationItem key={n.id} disabled={isMutating} notification={n} onMarkRead={onMarkRead} onDelete={onDelete} />
+              <NotificationItem key={n.id} disabled={isMutating} notification={n} onMarkRead={onMarkRead}
+                onDelete={id => ask({
+                  title: 'Delete notification?', subject: n.title, actionLabel: 'Delete notification',
+                  message: 'This removes the notification from the workspace. Uploads and results stay available.',
+                  onConfirm: () => onDelete(id),
+                })} />
             ))}
           </ul>
         )}

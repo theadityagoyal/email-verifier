@@ -6,6 +6,7 @@ import { ChevronRight, ArrowUpRight, CheckCircle2, Clock3, RotateCcw, CircleStop
 import toast from 'react-hot-toast'
 import BulkStatusBadge from './BulkStatusBadge'
 import JobActionsMenu from './JobActionsMenu'
+import { useActionDialog } from '@/components/ui/ActionDialog'
 import JobDownloadMenu from './JobDownloadMenu'
 import ReuseMetricsPanel from './ReuseMetricsPanel'
 import { calculateJobStats, isJobActive } from '@/utils/jobUtils'
@@ -13,6 +14,7 @@ import { formatDateTimeShortIST, formatDurationShort } from '@/utils/dateUtils'
 
 export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleExpand,onRetry,onDelete,onCancel,isCancelling}){
   const [missing,setMissing]=useState(null)
+  const [ask, dialog] = useActionDialog()
   const [restoring,setRestoring]=useState(false)
   async function restore(event){
     const file=event.target.files?.[0]
@@ -46,6 +48,7 @@ export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleEx
   ]
   const toggle = () => onToggleExpand(job.job_id)
   return <article className="border-t first:border-t-0">
+    {dialog}
     <div className="p-4 sm:p-5 space-y-4">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
         <button type="button" onClick={toggle} aria-expanded={!!expanded}
@@ -65,7 +68,13 @@ export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleEx
           </Link>}
           {job.status==='completed' && <JobDownloadMenu jobId={job.job_id} fileName={job.file_name} onMissing={setMissing}/>}
           {job.status==='failed' && <button className="inline-flex gap-1 items-center text-sm font-medium" onClick={()=>onRetry(job.job_id)}><RotateCcw size={16}/>Retry</button>}
-          {active ? <button disabled={stopping} className="inline-flex items-center gap-1 text-sm disabled:opacity-50" onClick={()=>onCancel(job.job_id)}>
+          {active ? <button disabled={stopping} className="inline-flex items-center gap-1 text-sm disabled:opacity-50" onClick={()=>ask({
+            title:'Cancel upload?', subject:name, detail:formatDateTimeShortIST(job.created_at)+' IST',
+            icon:CircleStop, actionLabel:'Cancel upload', cancelLabel:'Keep running',
+            message:'Checks that have not started will be skipped. Checks already running may still finish.',
+            kept:'Results for processed addresses will be kept.',
+            onConfirm:()=>onCancel(job.job_id),
+          })}>
             <CircleStop size={16}/>{stopping?'Stopping...':'Cancel'}
           </button> : <JobActionsMenu jobId={job.job_id} fileName={job.file_name} createdAt={job.created_at} onCopyId={copy} onDelete={onDelete}/>}
         </div>
