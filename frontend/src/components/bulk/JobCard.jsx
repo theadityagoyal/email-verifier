@@ -11,7 +11,7 @@ import ReuseMetricsPanel from './ReuseMetricsPanel'
 import { calculateJobStats, isJobActive } from '@/utils/jobUtils'
 import { formatDateTimeShortIST, formatDurationShort } from '@/utils/dateUtils'
 
-export default function JobCard({job,tracking,onTrack,expanded,onToggleExpand,onRetry,onDelete,onCancel,isCancelling}){
+export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleExpand,onRetry,onDelete,onCancel,isCancelling}){
   const [missing,setMissing]=useState(null)
   const [restoring,setRestoring]=useState(false)
   async function restore(event){
@@ -51,7 +51,7 @@ export default function JobCard({job,tracking,onTrack,expanded,onToggleExpand,on
         <button type="button" onClick={toggle} aria-expanded={!!expanded}
           className="flex flex-1 basis-64 min-w-0 items-center gap-3 text-left group">
           <span className="grid place-items-center shrink-0 rounded-xl h-10 w-10 bg-violet-500/10 text-[var(--primary)]">
-            <FileSpreadsheet size={21} aria-hidden="true"/>
+            {serial ? <strong className="tabular-nums text-sm"><span className="sr-only">Serial number </span>#{serial}</strong> : <FileSpreadsheet size={21} aria-hidden="true"/>}
           </span>
           <span className="min-w-0">
             <span title={name} className="block truncate font-semibold group-hover:text-[var(--primary)]">{name}</span>

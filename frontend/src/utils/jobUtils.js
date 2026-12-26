@@ -26,10 +26,18 @@ export function calculateJobStats(job){
     rate:tracked?hitRate(reused,processed):null}
 }
 
+const byName = new Intl.Collator('en', {numeric:true, sensitivity:'base'})
+export function compareUploadNames(a,b){
+  const name = job => job.file_name || 'Upload '+job.job_id.slice(0,8)
+  return byName.compare(name(a),name(b))
+}
+
 export function summarizeJobs(jobs){
-  const summary={processed:0,safe:0,classified:0,active:0,failed:0,reused:0,tracked:0}
+  const summary={pending:0,unknown:0,processed:0,safe:0,classified:0,active:0,failed:0,reused:0,tracked:0}
   for(const job of jobs){
     const s=calculateJobStats(job)
+    summary.pending+=count(job.retry_pending)
+    summary.unknown+=s.unknown
     summary.processed+=s.processed
     summary.safe+=s.safe
     summary.classified+=s.classified

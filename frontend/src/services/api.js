@@ -336,6 +336,9 @@ export const createApiKey = (payload) =>
 export const activateApiKey = (prefix) =>
   apiEnhanced.post(`/admin/api-keys/${prefix}/activate`, {}).then((r) => r.data)
 
+export const deleteApiKey = (prefix) =>
+  apiEnhanced.delete(`/admin/api-keys/${encodeURIComponent(prefix)}`)
+
 export const revokeApiKey = (prefix) =>
   apiEnhanced.post(`/admin/api-keys/${prefix}/revoke`, {}).then((r) => r.data)
 

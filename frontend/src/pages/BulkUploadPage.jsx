@@ -10,7 +10,7 @@ import { previewBulk, bulkUpload, getJobStatus, listJobs, deleteJob, cancelJob, 
 import { reportError } from '@/utils/errorReporter';
 
 import { previewUploadFile } from '@/utils/csvPreview';
-import { getStatusOrder, matchesDateFilter } from '@/utils/jobUtils';
+import { compareUploadNames, getStatusOrder, matchesDateFilter } from '@/utils/jobUtils';
 import { useIsTabVisible } from '@/hooks/useIsTabVisible';
 
 import UploadZone from '@/components/bulk/UploadZone';
@@ -442,6 +442,8 @@ export default function BulkUploadPage() {
 
     const order = getStatusOrder();
     return list.sort((a, b) => {
+      if (sortBy === 'az') return compareUploadNames(a,b);
+      if (sortBy === 'za') return compareUploadNames(b,a);
       if (sortBy === 'volume') return b.total-a.total;
       if (sortBy === 'oldest') return (a.created_at || '').localeCompare(b.created_at || '');
       if (sortBy === 'newest') return (b.created_at || '').localeCompare(a.created_at || '');
@@ -542,8 +544,8 @@ export default function BulkUploadPage() {
         ) : (
           <>
             <div className="card !p-0">
-              {paginatedJobs.map((job) => (
-                <JobCard
+              {paginatedJobs.map((job,index) => (
+                <JobCard serial={(page-1)*pageSize+index+1}
                   key={job.job_id}
                   job={job}
                   onTrack={setSearch}

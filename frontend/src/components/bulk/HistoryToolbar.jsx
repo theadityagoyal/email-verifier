@@ -4,7 +4,7 @@ export default function HistoryToolbar({tracking,search,onSearchChange,dateFilte
   const menus=[
     ['Status',ListFilter,statusFilter,onStatusFilterChange,{all:'All statuses',processing:'Processing',pending:'Pending',completed:'Completed',failed:'Failed',cancelled:'Cancelled'}],
     ['Upload date',CalendarDays,dateFilter,onDateFilterChange,{all:'All dates',today:'Today',yesterday:'Yesterday',last7:'Last 7 days',month:'This month'}],
-    ['Sort uploads',ArrowDownWideNarrow,sortBy,onSortChange,{status:'Active first',newest:'Newest first',oldest:'Oldest first',volume:'Largest first'}],
+    ['Sort uploads',ArrowDownWideNarrow,sortBy,onSortChange,{status:'Active first',newest:'Newest first',oldest:'Oldest first',volume:'Largest first',az:'Name A to Z',za:'Name Z to A'}],
   ]
   return <div className="flex flex-wrap items-center gap-2">
     <label className="relative flex-auto basis-full lg:basis-52">

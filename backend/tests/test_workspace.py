@@ -140,6 +140,25 @@ async def test_isolated_workspaces(monkeypatch):
         assert (await client.get(url, headers={"X-API-Key": key["api_key"]})).status_code == 200
         other = (await call("POST", "admin/api-keys", b, 201, json={"name": "other"})).json()
         assert (await client.get(url, headers={"X-API-Key": other["api_key"]})).status_code == 404
+        path = "admin/api-keys/" + key["prefix"]
+        await call("DELETE", path, user, 403)
+        await call("DELETE", path, b, 404)
+        from models.models import ApiKey, ApiKeyUsageLog
+        from utils.usage_logger import log_api_usage
+        with organization_scope(a["organization_id"]):
+            async with ApiSession() as db:
+                key_id = await db.scalar(select(ApiKey.id).where(ApiKey.key_prefix == key["prefix"]))
+            await log_api_usage(key_id, "verify", 200)
+        assert (await call("GET", "admin/api-keys", a)).json()[0]["total_calls"] >= 1
+        await call("DELETE", path, a, 204)
+        await call("DELETE", path, a, 404)
+        assert (await client.get(url, headers={"X-API-Key": key["api_key"]})).status_code == 401
+        assert (await call("GET", "admin/api-keys", a)).json() == []
+        assert (await call("GET", "admin/api-keys", b)).json()[0]["prefix"] == other["prefix"]
+        with organization_scope(a["organization_id"]):
+            await log_api_usage(key_id, "verify", 200)
+            async with ApiSession() as db:
+                assert await db.scalar(select(ApiKeyUsageLog.id).where(ApiKeyUsageLog.api_key_id == key_id)) is None
         await call("POST", "domains/delete", b, json={"domains": ["common.org", "private.org"]})
         assert (await call("GET", "dashboard/summary", a)).json()["total_emails"] == 2
         assert (await call("GET", "dashboard/summary", b)).json()["total_emails"] == 0

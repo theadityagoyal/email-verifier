@@ -14,10 +14,10 @@ code,b{color:#4338ca;overflow-wrap:anywhere}p:last-child{margin-bottom:0}a{color
 <h1>Verification API</h1>Verify an address or submit a spreadsheet and download the results.</div></header>
 <main>
 <section><h2>Connect your application</h2>
-<p>Sign in to your organization's dashboard. As the organization administrator, open <a href="/admin/api-keys">API Keys</a> and select Create Key. Store the full key when it appears. Keep it on your server and send it in <code>X-API-Key</code> over HTTPS.</p>
+<p>Sign in to your organization's dashboard. As the organization administrator, open <a href="/admin/api-keys">API Keys</a> and select Create Key. Store the full key when it appears. Revoke pauses access. Delete permanently removes the key and its usage history. Keep the key on your server and send it in <code>X-API-Key</code> over HTTPS.</p>
 <p>Use your organization's host. Each active key can access jobs across that organization. These shell examples read <code>EV_KEY</code> from your environment.</p>
 <pre>BASE="https://your-host.example/api/external/v1"</pre>
-<p>For local Docker use <code>http://localhost:8080/api/external/v1</code>. Both POST endpoints accept <code>?force_fresh=true</code> to bypass cached DNS and SMTP checks.</p></section>
+<p>Replace <code>your-host.example</code> with your dashboard host. Use <code>?force_fresh=true</code> on POST requests to skip saved results. Provider pauses still apply.</p></section>
 <section><h2><b>POST</b> /verify</h2>
 <pre>curl -sS "$BASE/verify" -H "X-API-Key: $EV_KEY" \
   -H 'Content-Type: application/json' \
@@ -49,15 +49,4 @@ curl -sS "$BASE/jobs/$JOB" -H "X-API-Key: $EV_KEY"</pre>
 <b>413</b> Split the file into smaller batches.<br>
 <b>429</b> Respect the per-key limit and wait for Retry-After when present.<br>
 <b>5xx</b> Check service availability before resubmitting a job.</p></section>
-<section><h2>Organization signup and membership</h2>
-<p><code>POST /api/v1/auth/signup</code> creates a new organization and signs in its first admin (201). Choose an ID with up to 48 lowercase letters, digits or hyphens, starting with a letter. Existing organization IDs return 409.</p>
-<pre>{"name":"Acme Ltd","organization":"acme","email":"owner@example.org",
- "password":"replace-with-a-private-password"}</pre>
-<p>Admins can use <code>GET /api/v1/auth/members</code> to list their team and <code>POST /api/v1/auth/members</code> with email and password to add a member (201). New passwords must be 12 to 256 characters. Members cannot add other users or manage keys (403). The server derives ownership from the session or API key.</p></section>
-<section><h2>Forgot password</h2>
-<p>Send <code>organization</code> and <code>email</code> to <code>POST /api/v1/auth/forgot-password</code>. A 202 response does not confirm whether the account exists. A 503 means recovery mail is unavailable.</p>
-<p>The email link opens a form to submit <code>token</code> and a new <code>password</code> (12–256 characters) to <code>POST /api/v1/auth/reset-password</code>. Only the latest link works, once, for 15 minutes. A 204 revokes that account's active sessions. A 400 means you need a new link.</p></section>
-<section><h2>Dashboard sessions</h2>
-<p>The browser uses a separate API. Send JSON with <code>organization</code>, <code>email</code> and <code>password</code> to <code>POST /api/v1/auth/login</code>. Use the returned token as <code>Authorization: Bearer &lt;token&gt;</code> for <code>GET /api/v1/auth/me</code> and <code>POST /api/v1/auth/logout</code> (204). Sessions expire after 12 hours or a backend restart. Only organization administrators can manage API keys and members.</p>
-<p>On the direct backend host, open <code>/docs</code> for Swagger UI or <code>/openapi.json</code> for the complete endpoint schema.</p></section>
 </main></body></html>

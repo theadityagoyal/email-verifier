@@ -11,7 +11,7 @@ import {
   BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from 'recharts';
 import {
-  listApiKeys, createApiKey, activateApiKey, revokeApiKey, getApiKeyUsage,
+  listApiKeys, createApiKey, activateApiKey, revokeApiKey, deleteApiKey, getApiKeyUsage,
 } from '@/services/api';
 import Button from '@/components/ui/Button';
 import { useTheme } from '@/styles/theme';
@@ -171,6 +171,24 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
 
 // ── Usage chart ───────────────────────────────────────────────────────────────
 
+export function KeyMetrics({keys}){
+  const active = keys.filter(k=>k.is_active).length
+  const calls = keys.reduce((sum,k)=>sum+k.total_calls,0)
+  const unused = keys.filter(k=>k.is_active && !k.last_used_at).length
+  return <dl className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+    {[
+      ['Active keys',active,'Of '+keys.length+' saved keys'],
+      ['Revoked keys',keys.length-active,'Access disabled'],
+      ['Unused active keys',unused,'No last use recorded'],
+      ['Logged calls',calls,'Verify and bulk, including errors'],
+    ].map(([label,value,note])=><div key={label} className="card !p-4">
+      <dt className="text-sm font-medium">{label}</dt>
+      <dd className="text-2xl font-bold tabular-nums mt-1">{value.toLocaleString()}</dd>
+      <dd className="text-xs text-[var(--foreground-muted)]">{note}</dd>
+    </div>)}
+  </dl>
+}
+
 function UsageChart({ prefix, onAuthError }) {
   const theme = useTheme();
 
@@ -186,7 +204,7 @@ function UsageChart({ prefix, onAuthError }) {
 
   if (!prefix) {
     return (
-      <div className="card flex items-center justify-center h-64 text-[var(--foreground-muted)] text-sm">
+      <div className="card flex items-center justify-center py-4 text-[var(--foreground-muted)] text-sm">
         Select a key from the table above to view its usage
       </div>
     );
@@ -200,6 +218,7 @@ function UsageChart({ prefix, onAuthError }) {
     );
   }
 
+  if (error) return <p role="alert">Could not load usage for this key.</p>
   const chartData = (data?.daily || []).map((d) => ({
     date: new Date(d.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
     verify: d.verify,
@@ -271,6 +290,21 @@ export default function ApiKeysPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error]);
 
+  const deleteMutation = useMutation({
+    mutationFn: deleteApiKey,
+    onSuccess: (_,prefix) => {
+      setSelectedPrefix(current=>current === prefix ? null : current)
+      queryClient.removeQueries({queryKey:['admin-api-key-usage',prefix]})
+      queryClient.setQueryData(['admin-api-keys'],rows=>rows?.filter(k=>k.prefix!==prefix))
+      queryClient.invalidateQueries({queryKey:['admin-api-keys']})
+      toast.success('Key and usage history deleted')
+    },
+    onError: err => {
+      if(err.status===401) handleAuthError()
+      else toast.error(err.message || 'Could not delete key')
+    },
+  })
+
   const activateMutation = useMutation({
     mutationFn: activateApiKey,
     onSuccess: () => {
@@ -318,6 +352,7 @@ export default function ApiKeysPage() {
 
         </div>
       </motion.div>
+      {keys && <KeyMetrics keys={keys}/>}
 
       <motion.div
         initial={{ opacity: 0, y: 20 }}
@@ -421,6 +456,7 @@ export default function ApiKeysPage() {
                         {k.is_active ? (
                           <Button
                             variant="ghost"
+                            disabled={deleteMutation.isPending}
                             size="sm"
                             onClick={() => { if (window.confirm('Revoke '+(k.name || k.prefix)+'? Apps using this key will lose access.')) revokeMutation.mutate(k.prefix) }}
                             className="text-error hover:text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)]"
@@ -430,12 +466,18 @@ export default function ApiKeysPage() {
                         ) : (
                           <Button
                             variant="ghost"
+                            disabled={deleteMutation.isPending}
                             size="sm"
                             onClick={() => activateMutation.mutate(k.prefix)}
                           >
                             Activate
                           </Button>
                         )}
+                        <Button variant="ghost" size="sm" className="text-error"
+                          disabled={deleteMutation.isPending || activateMutation.isPending || revokeMutation.isPending}
+                          onClick={()=>{
+                            if(window.confirm('Permanently delete '+(k.name || 'API key')+' ('+k.prefix+') and its usage history? Apps using this key will lose access. This cannot be undone.')) deleteMutation.mutate(k.prefix)
+                          }}>Delete</Button>
                       </div>
                     </td>
                   </motion.tr>

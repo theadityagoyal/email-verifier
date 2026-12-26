@@ -37,6 +37,10 @@ export default function EmailFilters({filters,sort,change,search,setSearch,domai
         <Search size={17} className="absolute left-3 top-3 text-[var(--foreground-muted)]"/>
         <input type="search" className={control+' !pl-10'} placeholder="Search email or domain" value={search} onChange={e=>setSearch(e.target.value)}/>
       </label>
+      <div className="w-full sm:w-44">
+        <Select label={<span className="sr-only">Result</span>} choices={statuses} value={filters.status}
+          placeholder="All results" onChange={status=>change({status})}/>
+      </div>
       <button className={'border rounded-lg h-10 px-4 flex items-center gap-2 text-sm '+(more?'border-[var(--primary)] text-[var(--primary)]':'')} aria-expanded={more} onClick={()=>setMore(!more)}>
         <SlidersHorizontal size={16}/>Filters
       </button>

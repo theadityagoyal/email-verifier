@@ -5,7 +5,7 @@ import time
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, func
+from sqlalchemy import select, func, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import get_db
@@ -100,10 +100,18 @@ async def create_api_key(payload: ApiKeyCreateRequest, db: AsyncSession = Depend
     )
 
 
-async def _get_key_or_404(db: AsyncSession, prefix: str) -> ApiKey:
-    key = (
-        await db.execute(select(ApiKey).where(ApiKey.key_prefix == prefix))
-    ).scalar_one_or_none()
+@router.delete("/api-keys/{prefix}", status_code=204, dependencies=[Depends(require_admin)])
+async def delete_api_key(prefix: str, db: AsyncSession = Depends(get_db)):
+    key = await _get_key_or_404(db, prefix)
+    await db.execute(delete(ApiKeyUsageLog).where(ApiKeyUsageLog.api_key_id == key.id))
+    await db.delete(key)
+    await db.commit()
+    logger.info("admin_api_key_deleted", prefix=prefix)
+
+
+async def _get_key_or_404(db: AsyncSession, prefix: str, *, lock: bool = True) -> ApiKey:
+    stmt = select(ApiKey).where(ApiKey.key_prefix == prefix)
+    key = (await db.execute(stmt.with_for_update() if lock else stmt)).scalar_one_or_none()
     if not key:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
     return key
@@ -158,7 +166,7 @@ async def get_api_key_usage(
     db: AsyncSession = Depends(get_db),
 ):
     """Daily call counts for the last `days` days, split by endpoint (verify/bulk)."""
-    key = await _get_key_or_404(db, prefix)
+    key = await _get_key_or_404(db, prefix, lock=False)
 
     start_date = utc_now_naive() - timedelta(days=days)
     rows = (
