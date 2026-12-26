@@ -5,6 +5,7 @@ import { X, Download } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { getDomainDetails, downloadEmailsExport } from '@/services/api'
 import { formatDateTimeIST } from '@/utils/dateUtils'
+import DomainAge from '@/components/verify/DomainAge'
 
 const signalLabel = value=>value == null ? 'Unknown' : value ? 'Present' : 'Missing'
 export const rate = value=>value == null ? '\u2014' : Number(value.toFixed(1))+'%'
@@ -69,6 +70,7 @@ export default function DomainPanel({jobId,row,close}){
         <Link to={url} className="text-[var(--primary)] font-semibold">View all {row.total_emails.toLocaleString()} emails</Link>
         <button disabled={busy} onClick={download} className="inline-flex items-center gap-1"><Download size={14}/>Export emails</button>
       </div>
+      <DomainAge domain={domain}/>
       <section>
         <h3 className="font-semibold">Email quality</h3>
         {['safe','risky','unsafe','unknown','processing','error'].map(key=>{

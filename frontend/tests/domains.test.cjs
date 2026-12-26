@@ -192,6 +192,10 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(start,/Run a fresh check/)
     assert.match(start,/name@example.test/)
     const report=patch=>render(h(VerificationReport,{row:{...verified,...patch}}))
+    client.setQueryData(['domain-age',verified.domain],{registered_on:null,domain_age_days:null})
+    assert.match(report({}),/Domain age.*Unavailable/)
+    client.setQueryData(['domain-age',verified.domain],{registered_domain:verified.domain,registered_on:'2026-01-01',domain_age_days:0})
+    assert.match(report({}),/0 days.*example.test registered on 1 Jan 2026/)
     const limited = report({status:'uncertain',smtp_valid:null,score:null,reason_code:'SMTP_RATE_LIMITED',
       sub_status:'smtp_rate_limited',assessment:{action:'retry_later',reasons:['rate_limited']},
       smtp_diagnostics:{provider:'Google',reason:'rate_cooldown',stage:'queue',replies:[],retry_after_epoch:Date.now()/1000+600}})

@@ -138,6 +138,8 @@ export function buildGuides(admin) {
       ...Object.entries(reasons).map(([key, label]) => [label, ...reasonExamples[key]]),
     ]},
     { title: 'Domains', path: '/domains', entries: [
+      ['Domain age', 'Select a domain to see the registration date reported by its public registry. Age is rounded to the nearest tenth of a year after 365 days. Unavailable means the date could not be confirmed.',
+        'For mail.example.co.in, the age refers to example.co.in. It does not affect the email score.'],
       ['All domains and High risk', 'A domain is the part after @. Select a card to filter the table. Large numbers count domains. The smaller counts show related addresses. High risk highlights domains with a high combined Risky and Unsafe share.',
         'Three addresses ending in @example.com contribute one domain and three addresses.'],
       ['No MX, Disposable and Catch-all', 'No MX means no mail servers were found. Unknown MX means there is no conclusive saved answer. Disposable highlights temporary providers. Catch-all finds domains with accept-all responses.',

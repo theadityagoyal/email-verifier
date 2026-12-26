@@ -2,6 +2,7 @@ import asyncio
 from validators.syntax_validator import canonical_email
 from services import domain_report as report, bulk_dns
 from services.deletion import prune_domains
+from services.domain_age import domain_age
 from models.models import SmtpRetryQueue
 from datetime import datetime, timedelta
 
@@ -900,6 +901,11 @@ async def domain_report(
              for row in rows[(page-1)*size:page*size]]
     return {"items": items, "total": len(rows),
             "pages": (len(rows)+size-1)//size, "overview": overview}
+
+
+@router.get("/domains/age")
+def get_domain_age(domain: str = Query(min_length=1, max_length=255)):
+    return domain_age(domain)
 
 
 @router.get("/domains/details")

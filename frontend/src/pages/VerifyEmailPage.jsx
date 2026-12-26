@@ -3,6 +3,7 @@ import { useState, useRef } from 'react'
 import RetryTiming from '@/components/verify/RetryTiming'
 import ScoreExplanation from '@/components/verify/ScoreExplanation'
 import DomainSuggestion from '@/components/verify/DomainSuggestion'
+import DomainAge from '@/components/verify/DomainAge'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Mail, X, Loader2, ArrowUpRight, ShieldCheck, ShieldAlert, ShieldX, AlertTriangle, History, ArrowRight } from 'lucide-react'
@@ -114,6 +115,7 @@ export function VerificationReport({row,saved,onReset}){
           </div>
         })}
       </dl>
+      {row.domain && row.syntax_valid && <div className="mt-3"><DomainAge domain={row.domain}/></div>}
       <p className={'text-xs leading-5 mt-3 '+muted}>SPF and DMARC describe the domain's sending policies. They do not confirm that a mailbox exists.</p>
     </div>
     <div className="no-print border-t p-4"><QuickActions email={row.email} result={row} onVerifyAnother={onReset}/></div>

@@ -317,6 +317,9 @@ export const getDomainDetails = (domain, signal, job_id) =>
 
 // FIX (audit #3): real bulk-delete wiring — previously this button called an
 // empty function. Deletes the domain(s) and every email under them.
+export const getDomainAge = (domain, signal) =>
+  apiEnhanced.get('/domains/age', { params: { domain }, signal }).then(r => r.data)
+
 export const bulkDeleteDomains = (domains) =>
   apiEnhanced.post('/domains/delete', { domains }).then((r) => r.data)
 
