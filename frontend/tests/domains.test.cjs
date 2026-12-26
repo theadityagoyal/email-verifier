@@ -68,6 +68,30 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(filterHtml,/value="safe" selected=""/)
     const {default:Help} = await server.ssrLoadModule('/src/components/layout/HelpMenu.jsx')
     assert.match(render(h(Help)),/emails[?]status=safe/)
+    const {default:Guide} = await server.ssrLoadModule('/src/components/layout/HelpGuide.jsx')
+    const {buildGuides,searchGuides} = await server.ssrLoadModule('/src/components/layout/helpContent.js')
+    const memberGuides = buildGuides(false)
+    const {reasons} = await server.ssrLoadModule('/src/components/pages/EmailInsights.jsx')
+    const primary = memberGuides.find(g=>g.title==='Primary reason')
+    assert.deepEqual(primary.entries.map(([title])=>title),['All reasons',...Object.values(reasons)])
+    for (const [title, explanation, example] of primary.entries) {
+      assert.ok(explanation && example, title)
+      assert.equal(searchGuides(memberGuides,title)[0].entries[0][0], title)
+    }
+    assert.match(render(h(Guide)),/Risk level/)
+    assert.doesNotMatch(render(h(Guide)),/API Keys/)
+    assert.match(render(h(Guide,{admin:true})),/API Keys/)
+    for (const guide of buildGuides(true).filter(g=>g.path)) {
+      const html = renderToStaticMarkup(h(StaticRouter,{location:guide.path},h(Guide,{admin:true})))
+      assert.match(html,/Example/)
+      assert.ok(html.includes(guide.entries[0][0]))
+    }
+    for (const result of ['Safe','Risky','Unknown','Unsafe','Processing']) {
+      assert.equal(searchGuides(memberGuides,result)[0].entries[0][0],result)
+    }
+    assert.equal(searchGuides(memberGuides,'SMTP_RECIPIENT_LIMIT')[0].entries[0][0],'Recipient limit reached')
+    assert.equal(searchGuides(memberGuides,'team members').length,0)
+    assert.equal(searchGuides(memberGuides,'zzzzzz').length,0)
     const {KeyMetrics} = await server.ssrLoadModule('/src/pages/ApiKeysPage.jsx')
     assert.match(render(h(KeyMetrics,{keys:[{is_active:true,total_calls:9},{total_calls:4}]})),/>13</)
     const {WorkspaceSettings} = await server.ssrLoadModule('/src/pages/SettingsPage.jsx')

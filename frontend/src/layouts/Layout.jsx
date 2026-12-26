@@ -255,7 +255,7 @@ export default function Layout() {
               </button>
 
               <div className="ml-auto flex items-center gap-1.5">
-                <HelpMenu />
+                <HelpMenu key={location.pathname} admin={isAdmin} />
 
                 {/* Live notification bell — see components/notifications/.
                     Replaces the old inline "coming soon" placeholder. */}

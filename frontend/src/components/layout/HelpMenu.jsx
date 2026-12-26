@@ -1,36 +1,41 @@
-import { BookOpen, ExternalLink } from 'lucide-react'
+import { lazy, Suspense, useRef, useState } from 'react'
+import { BookOpen, ExternalLink, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
-export default function HelpMenu() {
-  return <div className="relative" onKeyDown={e=>{
-    if(e.key==='Escape'){
-      e.currentTarget.querySelector('details').open=false
-      e.currentTarget.querySelector('summary').focus()
-    }
-  }} onBlur={e=>{
-    if(!e.currentTarget.contains(e.relatedTarget)) e.currentTarget.querySelector('details').open=false
-  }}>
-    <details className="group">
-      <summary aria-label="Help & documentation" title="Help & documentation"
-        className="list-none rounded-lg p-2 cursor-pointer hover:bg-[var(--muted)] text-[var(--foreground-muted)]">
-        <BookOpen size={20}/>
-      </summary>
-      <div className="absolute -right-24 sm:right-0 z-50 top-full mt-2 w-80 max-w-[90vw] rounded-xl border bg-[var(--card)] shadow-xl text-sm p-4 space-y-3"
-        onClick={e=>{if(e.target.closest('a')) e.currentTarget.closest('details').open=false}}>
-        <h2 className="font-semibold">Quick guide</h2>
-        <Link to="/emails?status=safe" className="block hover:underline">
-          <strong>Export Safe emails</strong>
-          <span className="block text-xs text-[var(--foreground-muted)]">Choose Safe under Result, then Export matches.</span>
-        </Link>
-        <Link to="/bulk" className="block hover:underline">
-          <strong>Verify a list</strong>
-          <span className="block text-xs text-[var(--foreground-muted)]">Upload a spreadsheet with an email column. Open Latest results after retries.</span>
-        </Link>
-        <p className="text-xs text-[var(--foreground-muted)]">Unknown means the mailbox could not be confirmed. Check the reason before retrying.</p>
-        <a className="border-t pt-3 flex items-center justify-between font-medium text-[var(--primary)]" href="/api-guide.html" target="_blank" rel="noreferrer">
-          API documentation <ExternalLink size={15}/>
-        </a>
+const HelpGuide = lazy(() => import('./HelpGuide'))
+
+export default function HelpMenu({ admin }) {
+  const dialog = useRef(null)
+  const [open, setOpen] = useState(false)
+
+  return <>
+    <button aria-label="Help & documentation" aria-haspopup="dialog" title="Help & documentation"
+      className="flex items-center gap-2 rounded-lg p-2 text-sm font-medium hover:bg-[var(--muted)]"
+      onClick={() => { setOpen(true); dialog.current.showModal() }}>
+      <BookOpen size={20}/><span className="hidden sm:inline">Help</span>
+    </button>
+    <dialog ref={dialog} aria-labelledby="help-title" onClose={() => setOpen(false)}
+      onClick={event => {
+        if (event.target === dialog.current || event.target.closest('a')) dialog.current.close()
+      }}
+      className="m-auto w-full max-w-4xl max-h-none bg-transparent p-0 text-[var(--foreground)] backdrop:bg-slate-950/50 sm:w-[94vw] sm:rounded-2xl">
+      <div className="flex flex-col h-[100dvh] sm:h-[min(85dvh,46rem)] bg-[var(--card)]">
+        <header className="flex items-center gap-3 px-5 py-3 border-b">
+          <BookOpen size={21} className="text-[var(--primary)]"/>
+          <h2 id="help-title" className="font-semibold text-lg">Help & documentation</h2>
+          <button aria-label="Close help" className="ml-auto rounded-lg hover:bg-[var(--muted)] p-2" onClick={() => dialog.current.close()}><X size={19}/></button>
+        </header>
+        {open && <Suspense fallback={<p role="status" className="p-5 flex-1">Loading guides…</p>}>
+          <HelpGuide admin={admin}/>
+        </Suspense>}
+        <footer className="flex flex-wrap items-center gap-x-5 gap-y-2 px-5 py-3 text-sm font-medium text-[var(--primary)] border-t">
+          <Link to="/emails?status=safe" className="hover:underline">View Safe emails</Link>
+          <Link to="/bulk" className="hover:underline">Verify a list</Link>
+          <a className="flex items-center gap-1 hover:underline sm:ml-auto" href="/api-guide.html" target="_blank" rel="noreferrer">
+            API documentation <ExternalLink size={14}/>
+          </a>
+        </footer>
       </div>
-    </details>
-  </div>
+    </dialog>
+  </>
 }
