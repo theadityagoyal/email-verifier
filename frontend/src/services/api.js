@@ -217,8 +217,14 @@ export const restoreJobOriginal = (jobId,file) => {
   return apiEnhanced.post('/jobs/'+jobId+'/original',body)
 }
 
-export const deleteJob = (jobId) =>
-  apiEnhanced.delete(`/jobs/${jobId}`).then((r) => r.data)
+export async function deleteJob(jobId) {
+  const url = '/jobs/' + encodeURIComponent(jobId)
+  let response = await apiEnhanced.delete(url, {params:{allow_pending:true}})
+  while (response.status === 202) {
+    response = await apiEnhanced.get(url + '/deletion')
+  }
+  return response.data
+}
 
 // Requests graceful cancellation of an in-progress/pending job. Backend only
 // flips a `cancel_requested` flag — the job's status becomes 'cancelled'

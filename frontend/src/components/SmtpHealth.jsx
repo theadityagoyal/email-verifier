@@ -29,8 +29,8 @@ export default function SmtpHealth(){
           <p className="mt-2 text-xs text-[var(--foreground-muted)]">DNS checks refresh every five minutes. SPF presence alone cannot confirm that this server is authorized.</p>
         </div>}
         {data.providers && <>
-        <p className="text-[var(--foreground-muted)]">Policy signals from this server since startup. These are reports from mail servers, not a live blocklist lookup.</p>
-        {!data.providers.length && <p>No policy blocks recorded since startup.</p>}
+        <p className="text-[var(--foreground-muted)]">Policy signals include pauses carried over from the previous release. These are reports from mail servers, not a live blocklist lookup.</p>
+        {!data.providers.length && <p>No recent policy blocks recorded.</p>}
         {data.providers.map((p,i)=><div className="border-t pt-2 flex flex-wrap justify-between gap-2" key={i}>
           <div><strong>{p.provider}</strong><p>{reasons[p.reason] || 'Mail policy'}</p></div>
           {p.rate_limits>0 && <span>{p.rate_limits} rate limits {p.slowdown>1 && ' / reduced check rate'}</span>}

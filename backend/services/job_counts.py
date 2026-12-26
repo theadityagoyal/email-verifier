@@ -12,6 +12,10 @@ _checkpoints = OrderedDict()
 _MAX_JOBS = 2048
 
 
+def forget_upload(job_id):
+    _checkpoints.pop((current_org.get(), job_id), None)
+
+
 async def job_bucket_counts(db, jobs):
     org = current_org.get()
     totals = {job.job_id: job.processed for job in jobs}

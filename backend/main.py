@@ -62,6 +62,9 @@ _background = set()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from utils.file_utils import UPLOAD_BASE_DIR
+    from validators.smtp_policy import restore_cooldowns, save_cooldowns
+    restore_cooldowns(UPLOAD_BASE_DIR)
     bind_api_loop(asyncio.get_running_loop())
     # Initialize executor
     init_executor()
@@ -115,10 +118,13 @@ async def lifespan(app: FastAPI):
     from api.v1.endpoints.verify import _active_checks
     if _active_checks:
         await asyncio.gather(*tuple(_active_checks), return_exceptions=True)
+    from services.deletion import finish_deletions
+    await finish_deletions()
     bind_api_loop(None)
     await api_engine.dispose()
     logger.info("application_shutdown")
     await asyncio.to_thread(shutdown_executor, wait=True)
+    save_cooldowns(UPLOAD_BASE_DIR)
 
 
 app = FastAPI(

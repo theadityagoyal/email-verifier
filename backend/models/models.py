@@ -110,6 +110,8 @@ class Email(Owned, Base):
  ELSE 'unsafe' END""", persisted=False)))
 
     __table_args__ = (
+        Index('ix_email_org_domain_summary', 'organization_id', 'domain', 'verdict', 'created_at',
+              'verified_at', 'disposable', 'role_based', 'catch_all'),
         Index('ix_email_org_recent', 'organization_id', 'verified_at', 'id'),
         Index('ix_email_org_flags', 'organization_id', 'status', 'disposable', 'role_based', 'catch_all'),
         Index('ix_email_org_job_verdict', 'organization_id', 'job_id', 'verdict'),

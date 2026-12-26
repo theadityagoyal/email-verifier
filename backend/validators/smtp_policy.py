@@ -1,7 +1,11 @@
 """Process-wide SMTP budgets shared by async requests, bulk threads and retries."""
 from collections import deque
 from threading import Condition
-from time import monotonic
+from time import monotonic, time
+import json
+from tempfile import NamedTemporaryFile
+from pathlib import Path
+import logging
 
 from utils.config import settings
 from validators.smtp_providers import detect_provider
@@ -149,3 +153,66 @@ def provider_health():
                                    reason="rate_limited" if budget.rate_paused() or not budget.last_block else budget.last_block,
                                    remaining_seconds=budget.pause_seconds()))
     return result
+
+
+def save_cooldowns(directory):
+    """Keep named provider throttles across a graceful single-worker release."""
+    with _lock:
+        budgets = list(_budgets.items())
+    states = {}
+    for name, budget in budgets:
+        if not isinstance(name, str):
+            continue  # Hash lanes for unknown hosts are process-specific.
+        with budget.condition:
+            if budget.pause_seconds() or budget.penalty:
+                offset = time() - monotonic()
+                states[name] = dict(policy_until=budget.pause_until + offset,
+                                    rate_until=budget.rate_until + offset,
+                                    reason=budget.last_block, penalty=budget.penalty,
+                                    successes=budget.successes)
+    path = directory / ".provider-pauses.json"
+    if not states and not path.exists():
+        return
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", dir=directory, delete=False) as temp:
+            json.dump(states, temp)
+        Path(temp.name).replace(path)
+    except OSError:
+        logging.getLogger(__name__).exception("Could not save provider pauses")
+
+
+def restore_cooldowns(directory):
+    path = directory / ".provider-pauses.json"
+    if not path.is_file():
+        return
+    try:
+        states = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(states, dict) or len(states) > 64:
+            raise ValueError("Invalid provider state")
+        for state in states.values():
+            if not isinstance(state, dict) or not all(isinstance(state.get(field), (float, int))
+                    for field in ("policy_until", "rate_until", "penalty", "successes")):
+                raise ValueError("Invalid pause")
+    except (OSError, ValueError):
+        logging.getLogger(__name__).exception("Could not read provider pauses")
+        return
+    now, clock = time(), monotonic()
+    for name, state in states.items():
+        pause = max(0, min(86400, state["policy_until"] - now))
+        rate = max(0, min(3600, state["rate_until"] - now))
+        penalty = min(5, max(0, int(state["penalty"])))
+        if not (pause or rate or penalty):
+            continue
+        with _lock:
+            budget = _budgets.setdefault(name, ProviderBudget())
+        with budget.condition:
+            if pause:
+                budget.pause_until = max(budget.pause_until, clock + pause)
+                budget.last_block = state.get("reason") or "policy"
+                budget.block_count = max(budget.block_count, 1)
+            if penalty or rate:
+                budget.rate_until = max(budget.rate_until, clock + rate)
+                budget.rate_hits = max(budget.rate_hits, 1)
+                budget.penalty = max(budget.penalty, penalty)
+                budget.successes = min(19, max(0, int(state.get("successes", 0))))

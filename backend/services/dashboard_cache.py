@@ -70,6 +70,14 @@ def _discard_changes(session):
     session.info.pop("changed_domains", None)
 
 
+def drop_workspace_reads():
+    """On the API loop, release cached rows immediately after deletion."""
+    org = current_org.get()
+    for key in list(_entries):
+        if key[0] == org:
+            _entries.pop(key, None)
+
+
 def cached_read(seconds=30, *, scope="dashboard"):
     def decorate(fn):
         @wraps(fn)
@@ -92,6 +100,8 @@ def cached_read(seconds=30, *, scope="dashboard"):
                     await kwargs["db"].rollback()
                     await asyncio.sleep(0.2)
                     value = await fn(**kwargs)
+                if revision != _revision((key[0], scope)):
+                    return value
                 _entries[key] = (monotonic() + seconds, revision, value)
                 _entries.move_to_end(key)
                 if len(_entries) > 64:

@@ -25,6 +25,16 @@ _MAX_DOMAINS = 2048
 _TTL_SECONDS = 60
 
 
+def invalidate(*, job_id=None, domains=()):
+    org = current_org.get()
+    with _guard:
+        for cache in (_answers, _pending):
+            keys = [key for key in cache if key[0] == org and
+                    (key[1] == job_id if job_id is not None else key[2] in domains)]
+            for key in keys:
+                cache.pop(key)
+
+
 async def lookup(job_id, domain, fetch):
     key = (current_org.get(), job_id, domain)
     with _guard:
@@ -49,7 +59,8 @@ async def lookup(job_id, domain, fetch):
         complete = answer.exists is False or (answer.spf is not None and answer.dmarc is not None)
         if answer.mx is not None and complete:
             with _guard:
-                _answers[key] = (monotonic() + _TTL_SECONDS, answer)
+                if _pending.get(key) is pending:
+                    _answers[key] = (monotonic() + _TTL_SECONDS, answer)
                 _answers.move_to_end(key)
                 if len(_answers) > _MAX_DOMAINS:
                     _answers.popitem(last=False)
@@ -63,4 +74,5 @@ async def lookup(job_id, domain, fetch):
         raise
     finally:
         with _guard:
-            _pending.pop(key, None)
+            if _pending.get(key) is pending:
+                _pending.pop(key, None)

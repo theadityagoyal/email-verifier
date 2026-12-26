@@ -2,11 +2,10 @@ import asyncio
 from validators.syntax_validator import canonical_email
 from pathlib import Path
 import uuid
-import os
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, delete, func, case
+from sqlalchemy import select, desc, func, case
 import io
 import csv
 from urllib.parse import quote
@@ -482,7 +481,7 @@ async def retry_job(
     Resets the job to 'processing' status and re-queues it with the same
     file/parameters. Only jobs with status 'failed' or 'pending' can be retried.
     """
-    job = (await db.execute(select(Job).where(Job.job_id == job_id))).scalar_one_or_none()
+    job = (await db.execute(select(Job).where(Job.job_id == job_id).with_for_update())).scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
 
@@ -540,45 +539,20 @@ async def retry_job(
 @router.delete("/jobs/{job_id}")
 async def delete_job(
     job_id: str,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    allow_pending: bool = False,
 ):
-    """Delete a job and all associated data."""
-    try:
-        # Get the job
-        job = (await db.execute(select(Job).where(Job.job_id == job_id))).scalar_one_or_none()
+    from services.deletion import deletion_status, remove_upload
+    from api.v1.endpoints.dashboard import _upload_addresses
+    if allow_pending:
+        return await deletion_status(job_id, _upload_addresses)
+    return await remove_upload(db, job_id, _upload_addresses)
 
-        if not job:
-            raise HTTPException(status_code=404, detail="Job not found")
 
-        # Delete associated email records
-        await db.execute(delete(Email).where(Email.job_id == job_id))
-
-        # Delete the job itself
-        await db.delete(job)
-        await db.commit()
-
-        # Delete uploaded file if it exists locally
-        try:
-            if job.s3_key.startswith("local:"):
-                path_part = job.s3_key.replace("local:", "")
-                job_id_part, filename = path_part.split("/", 1)
-                filepath = local_upload_path(job_id_part, filename)
-                try:
-                    os.remove(filepath)
-                except OSError as e:
-                    if e.errno != 2:  # ENOENT - file not found
-                        raise  # Re-raise if it's not a "file not found" error
-                    # File doesn't exist, which is fine
-        except Exception as e:
-            logger.warning("could_not_delete_file", job_id=job_id, error=str(e))
-
-        return {"message": "deleted", "job_id": job_id}
-    except HTTPException:
-        raise
-    except Exception as e:
-        await db.rollback()
-        logger.error(f"Error deleting job {job_id}: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to delete job: {str(e)}")
+@router.get("/jobs/{job_id}/deletion")
+async def get_deletion_status(job_id: str):
+    from services.deletion import deletion_status
+    return await deletion_status(job_id)
 
 
 def _original_sheet(s3_key, filename):

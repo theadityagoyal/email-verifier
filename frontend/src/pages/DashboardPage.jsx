@@ -1,11 +1,11 @@
-﻿import { useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, HelpCircle, Mail, ShieldCheck, AlertTriangle, ShieldX, Upload, Search } from 'lucide-react'
 import SmtpHealth from '@/components/SmtpHealth'
 import { useWorkspace } from '@/Workspace'
 import { ProviderMetrics } from '@/components/pages/DeliveryHistory'
-import { getOverview, getActivity, getProviderMetrics } from '@/services/api'
+import { getOverview, getActivity, getProviderMetrics, listDomains } from '@/services/api'
 import StackedBarChart from '@/components/charts/StackedBarChart'
 import { shares, totalOf } from '@/components/pages/EmailInsights'
 
@@ -45,6 +45,22 @@ export default function DashboardPage() {
   })
   const quality = useQuery({queryKey:['emails','provider-metrics'],
     queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000,refetchInterval:60000})
+  const client = useQueryClient()
+  const canWarmDomains = !!summary.data?.total && !summary.data?.active_job
+  useEffect(() => {
+    if (!canWarmDomains || navigator.connection?.saveData) return
+    // Reuse the exact Domains page request, including any in-flight fetch.
+    const timer = setTimeout(() => {
+      if (document.hidden) return
+      const sort = {sort_by:'priority',sort_order:'desc'}
+      client.prefetchQuery({
+        queryKey:['domains','report',sort,1,20],
+        queryFn:({signal})=>listDomains({...sort,page:1,size:20},signal),
+        staleTime:60000, retry:false,
+      })
+    }, 1500)
+    return () => clearTimeout(timer)
+  }, [client, canWarmDomains])
   const data = summary.data
   const job = data?.active_job
   const buckets = data?.buckets

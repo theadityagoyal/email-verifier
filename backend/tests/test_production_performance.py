@@ -107,3 +107,24 @@ def test_read_indexes_match_models_and_resume(monkeypatch):
             assert name in {i["name"] for i in sa.inspect(conn).get_indexes(table)}
         migration.downgrade()
         assert all(not sa.inspect(conn).get_indexes(table) for table in metadata.tables)
+
+
+def test_release_keeps_remaining_provider_pauses(tmp_path, monkeypatch):
+    from validators import smtp_policy as policy
+    monkeypatch.setattr(policy, "_budgets", {})
+    monkeypatch.setattr(policy, "time", lambda: 5000)
+    monkeypatch.setattr(policy, "monotonic", lambda: 100)
+    google = policy.budget_for("smtp.google.com")
+    google.rate_until, google.penalty, google.successes = 400, 2, 3
+    microsoft = policy.budget_for("mail.protection.outlook.com")
+    microsoft.observe_block("spamhaus")
+    policy.save_cooldowns(tmp_path)
+    monkeypatch.setattr(policy, "_budgets", {})
+    monkeypatch.setattr(policy, "time", lambda: 5100)
+    monkeypatch.setattr(policy, "monotonic", lambda: 10)
+    policy.restore_cooldowns(tmp_path)
+    google = policy.budget_for("smtp.google.com")
+    assert google.pause_seconds() == 200
+    assert (google.penalty, google.successes) == (2, 3)
+    microsoft = policy.budget_for("mail.protection.outlook.com")
+    assert microsoft.pause_seconds() == max(0, policy.settings.SMTP_POLICY_COOLDOWN - 100)

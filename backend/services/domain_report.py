@@ -86,7 +86,7 @@ async def snapshot(fetch):
                 entry.data = updated
                 entry.view = None
                 if full:
-                    entry.expires = monotonic() + 60
+                    entry.expires = monotonic() + 300
             return updated
         except BaseException:
             entry.expires = 0

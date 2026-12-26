@@ -56,7 +56,7 @@ export default function NotificationDropdown({
           {notifications.length > 0 && (
             <button
               type="button"
-              onClick={() => onClearAll()}
+              onClick={() => { if (window.confirm('Clear all notifications for this workspace?')) onClearAll() }}
               disabled={isMutating}
               className="p-1.5 rounded-md text-[var(--foreground-muted)] hover:text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)] disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               aria-label="Clear all notifications"

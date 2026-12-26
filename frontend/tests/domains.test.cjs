@@ -55,7 +55,7 @@ test('domain and email reports render scoped counts, reasons and exact address l
     const row = {domain:'example.test', total_emails:10, safe_count:6, risky_count:1, unsafe_count:3,
       error_count:0, processing_count:0, risk_percent:40, mx_status:'Unknown', classified:10, verdict:'High Risk'}
     client.setQueryData(['domains','report',{sort_by:'priority',sort_order:'desc'},1,20],
-      {items:[row],total:1,pages:1,overview:{high:[1,4]}})
+      {items:[row],total:1,pages:1,overview:{high:[1,4],old:[1,2]}})
     const render = child=>renderToStaticMarkup(h(StaticRouter,{location:'/domains'},
       h(QueryClientProvider,{client},child)))
     const multi = await previewUploadFile({name:'test.csv',size:60,text:async()=>'Email\na@example.org;b@example.org'})
@@ -198,7 +198,7 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(results,/demo.csv/)
     assert.match(results,/domains\?job_id=demo/)
     client.setQueryData(['domains','report',{job_id:'demo',sort_by:'priority',sort_order:'desc'},1,20],
-      {items:[row],total:1,pages:1,overview:{high:[1,4]}})
+      {items:[row],total:1,pages:1,overview:{high:[1,4],old:[1,2]}})
     const scoped=renderToStaticMarkup(h(StaticRouter,{location:'/domains?job_id=demo'},
       h(QueryClientProvider,{client},h(Page))))
     assert.match(scoped,/demo.csv/)
@@ -206,6 +206,15 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.doesNotMatch(scoped,/Select this page/)
     const table = render(h(Page))
     assert.match(table,/4 risky or unsafe/)
+    assert.match(table,/Checks over 90 days old/)
+    assert.match(table,/2 emails to recheck/)
+    const {refreshAfterDelete}=await server.ssrLoadModule('/src/utils/refreshAfterDelete.js')
+    const staleClient=new QueryClient()
+    for (const key of ['jobs','job-activity','emails','domains','recent-verifications','notifications-list','dashboard-stats','domain-details','members'])
+      staleClient.setQueryData([key,'example'],[1])
+    await refreshAfterDelete(staleClient,'job')
+    assert.deepEqual(staleClient.getQueryCache().getAll().map(q=>q.queryKey[0]),['members'])
+    staleClient.clear()
     assert.match(table,/domain=example.test&amp;domain_exact=1&amp;status=unsafe/)
     assert.match(table,/High 40%/)
     client.setQueryData(['domain-details',row.domain],{dns:null,mx:null,reasons:[],

@@ -1,3 +1,4 @@
+import { refreshAfterDelete } from '@/utils/refreshAfterDelete'
 import { useSearchParams } from 'react-router-dom';
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 
@@ -64,7 +65,7 @@ export default function BulkUploadPage() {
   // History toolbar state — additive, doesn't change any existing behaviour.
   const [dateFilter, setDateFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
-  const [params] = useSearchParams()
+  const [params, setParams] = useSearchParams()
   const [search, setSearch] = useState(()=>params.get('job_id') || '')
   const queryId = search.trim().toLowerCase();
   const trackedId = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(queryId) ? queryId : null;
@@ -350,10 +351,20 @@ export default function BulkUploadPage() {
     }
   }, []);
 
+  const deletingJobs = useRef(new Set())
   const handleDelete = useCallback(async (jobId) => {
-    if (!window.confirm('Delete this upload permanently? This removes the job, its email records, and the uploaded file.')) return;
+    if (deletingJobs.current.has(jobId)) return
+    const name = jobsRef.current.find(job=>job.job_id===jobId)?.file_name || jobId
+    if (!window.confirm('Permanently delete '+name+'? This removes the original file, saved results, retries, upload notifications and addresses unique to this upload. Addresses shared with other uploads are kept.')) return
+    deletingJobs.current.add(jobId)
+    const progress = toast.loading('Checking shared addresses and deleting upload...')
     try {
-      await deleteJob(jobId);
+      const result = await deleteJob(jobId)
+      if (params.get('job_id')===jobId) {
+        const next = new URLSearchParams(params)
+        next.delete('job_id')
+        setParams(next, {replace:true})
+      }
       setSearch(old=>old.trim().toLowerCase()===jobId?"":old);
       queryClient.removeQueries({queryKey:["job-activity",jobId]});
       setJobs(prev => prev.filter(job => job.job_id !== jobId));
@@ -362,13 +373,17 @@ export default function BulkUploadPage() {
         delete next[jobId];
         return next;
       });
-      for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
-      toast.success('Upload deleted successfully');
+      await refreshAfterDelete(queryClient, jobId)
+      if (result.cleanup_pending) toast.error('Upload removed. Original file cleanup still needs administrator attention.')
+      else toast.success('Upload deleted. '+result.emails_deleted+' addresses removed, '+result.shared_kept+' shared addresses kept.')
     } catch (err) {
       reportError('BulkUploadPage.deleteJob', err, { jobId });
-      toast.error('Failed to delete upload');
+      toast.error(err.status===409 ? err.message : 'Could not confirm deletion. Refresh upload history before trying again.')
+    } finally {
+      deletingJobs.current.delete(jobId)
+      toast.dismiss(progress)
     }
-  }, [queryClient]);
+  }, [queryClient,params,setParams]);
 
   // Graceful cancellation — asks the backend to stop submitting new work.
   // The job's status flips to 'cancelled' asynchronously once the worker

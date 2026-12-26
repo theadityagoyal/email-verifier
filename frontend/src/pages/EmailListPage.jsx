@@ -1,3 +1,4 @@
+import { refreshAfterDelete } from '@/utils/refreshAfterDelete'
 import UploadFilter from '@/components/pages/UploadFilter'
 import { useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -94,7 +95,7 @@ export default function EmailListPage(){
     finally { setExporting(false) }
   }
   async function remove(){
-    if (busy || !checked.length || !confirm('Permanently delete '+checked.length+' selected addresses? This cannot be undone.')) return
+    if (busy || !checked.length || !confirm('Delete live results and retries for '+checked.length+' selected addresses across this workspace? Original files and saved upload history stay available.')) return
     setDeleting(true)
     const failed=[]
     try {
@@ -106,8 +107,7 @@ export default function EmailListPage(){
       setSelected(failed)
       if(failed.length) toast.error(failed.length+' addresses could not be deleted.')
       else toast.success('Selected addresses deleted')
-      await Promise.all(['emails','dashboard-stats','domains','domain-details','domains-overview','recent-verifications'].map(key=>
-        client.invalidateQueries({queryKey:[key]})))
+      await refreshAfterDelete(client)
     } finally { setDeleting(false) }
   }
 

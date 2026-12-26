@@ -1,6 +1,8 @@
 import asyncio
 from validators.syntax_validator import canonical_email
-from services import domain_report as report
+from services import domain_report as report, bulk_dns
+from services.deletion import prune_domains
+from models.models import SmtpRetryQueue
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -9,7 +11,7 @@ from sqlalchemy import and_, case, cast, delete, func, Integer, or_, select, tex
 from sqlalchemy.ext.asyncio import AsyncSession
 import csv
 from tempfile import SpooledTemporaryFile
-from services.dashboard_cache import cached_read
+from services.dashboard_cache import cached_read, drop_workspace_reads
 from services.delivery_history import enrich_rows, provider_for
 from models.tenant import current_org
 from models.database import get_db
@@ -762,7 +764,8 @@ async def export_emails(
 # ── Domains ───────────────────────────────────────────────────────────────
 
 def _domain_aggregate_subquery(trend_at: datetime | None = None, *, domains=None, extra=(), scope=None):
-    bucket_expr = bucket_case()
+    # The generated verdict is indexed with the domain and date fields.
+    bucket_expr = Email.verdict
 
     stmt = (
         select(
@@ -825,7 +828,7 @@ async def _report_rows(domains, scope=None, session=None):
     from models.database import ApiSession
     from sqlalchemy.exc import DBAPIError
     now = utc_now_naive()
-    valid = Email.status.notin_([EmailStatus.processing, EmailStatus.error])
+    valid = Email.verdict.notin_(["processing", "error"])
     def count_dates(condition):
         return func.count(case((and_(valid, condition), 1)))
 
@@ -837,7 +840,8 @@ async def _report_rows(domains, scope=None, session=None):
     ])
     mx = case((or_(Domain.mx_records.is_(None), func.json_type(Domain.mx_records) == "NULL"), "Unknown"),
               (func.json_length(Domain.mx_records) == 0, "No MX"), else_="Valid")
-    stmt = select(grouped, mx.label("mx_status"), Domain.mx_records).outerjoin(Domain, grouped.c.domain == Domain.domain)
+    stmt = select(grouped, mx.label("mx_status"), Domain.mx_records).outerjoin(
+        Domain, and_(grouped.c.domain == Domain.domain, Domain.organization_id == current_org.get()))
     if session is not None:
         records = (await session.execute(stmt)).mappings().all()
     else:
@@ -1065,13 +1069,16 @@ async def bulk_delete_domains(
     if not isinstance(domains, list) or not domains:
         raise HTTPException(status_code=400, detail="Provide a non-empty 'domains' list")
 
-    domains = [d for d in domains if isinstance(d, str) and d.strip()]
+    domains = sorted({d.strip().lower() for d in domains if isinstance(d, str) and d.strip()})
     if not domains:
         raise HTTPException(status_code=400, detail="No valid domain names provided")
 
     email_result = await db.execute(delete(Email).where(Email.domain.in_(domains)))
-    await db.execute(delete(Domain).where(Domain.domain.in_(domains)))
+    await db.execute(delete(SmtpRetryQueue).where(SmtpRetryQueue.domain.in_(domains)))
+    await prune_domains(db, domains)
     await db.commit()
+    drop_workspace_reads()
+    bulk_dns.invalidate(domains=set(domains))
 
     return {
         "message": "deleted",
@@ -1086,11 +1093,19 @@ async def delete_email(
     email: str,
     db: AsyncSession = Depends(get_db),
 ):
-    existing = (await db.execute(select(Email).where(Email.email == email))).scalar_one_or_none()
+    existing = (await db.execute(select(Email).where(Email.email == email).with_for_update())).scalar_one_or_none()
 
     if not existing:
         raise HTTPException(status_code=404, detail="Email not found")
 
+    domain = getattr(existing, "domain", None)
     await db.delete(existing)
+    await db.flush()
+    await db.execute(delete(SmtpRetryQueue).where(SmtpRetryQueue.email == email))
+    if domain:
+        await prune_domains(db, [domain])
     await db.commit()
+    drop_workspace_reads()
+    if domain:
+        bulk_dns.invalidate(domains={domain})
     return {"message": "deleted", "email": email}

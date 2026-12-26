@@ -1,3 +1,4 @@
+import { refreshAfterDelete } from '@/utils/refreshAfterDelete'
 import UploadFilter from '@/components/pages/UploadFilter'
 import { useState, useEffect } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -23,7 +24,7 @@ function initialColumns(){
   } catch { return defaultColumns }
   return defaultColumns
 }
-const refresh = { staleTime: 30000, refetchInterval: 60000, retry: 1 }
+const refresh = { staleTime: 60000, refetchInterval: 60000, retry: 1 }
 const defaultSort = {sort_by:'priority',sort_order:'desc'}
 
 export default function DomainsPage() {
@@ -90,10 +91,10 @@ export default function DomainsPage() {
   const checked = filters.job_id ? [] : selected.filter(name=>rows.some(row=>row.domain===name))
   useEffect(()=>{ if (!list.isPlaceholderData && list.data && page>pages) change({page:pages},true) },[page,pages,list.data,list.isPlaceholderData])
   useEffect(()=>{
-    if (updating || list.error || page>=pages) return
+    if (isDeleting || updating || list.error || page>=pages) return
     const timer = setTimeout(()=>client.prefetchQuery(request(page+1)),400)
     return ()=>clearTimeout(timer)
-  },[params,updating,pages,list.error,client])
+  },[params,updating,pages,list.error,client,isDeleting])
   useEffect(()=>{ setSelected([]) },[params])
   async function exportRows() {
     setExporting(true)
@@ -103,13 +104,13 @@ export default function DomainsPage() {
   }
   async function remove() {
     const count = rows.reduce((n,row)=>n+(checked.includes(row.domain)?row.total_emails:0),0)
-    if (!checked.length || !confirm('Delete '+checked.length+' domains and all their emails ('+count+' currently listed)? This cannot be undone.')) return
+    if (isDeleting || updating || !checked.length || !confirm('Delete '+checked.length+' domains and all their emails ('+count+' currently listed)? This removes live results and retries across all uploads in this workspace. Original files and saved upload history stay available.')) return
     setDeleting(true)
     try {
       const result = await bulkDeleteDomains(checked)
       toast.success(result.emails_deleted+' emails removed')
       setSelected([])
-      for (const key of ['domains','domain-details','domains-overview','dashboard-stats','emails']) client.invalidateQueries({queryKey:[key]})
+      await refreshAfterDelete(client)
     } catch { toast.error('Could not delete domains.') }
     finally { setDeleting(false) }
   }
@@ -120,6 +121,9 @@ export default function DomainsPage() {
     <UploadFilter id={filters.job_id} target="emails" onChange={job_id=>change({job_id})}/>
     <DomainStats overview={list.data?.overview} active={filters} choose={preset=>choose(filters.job_id?{job_id:filters.job_id,...preset}:preset)}/>
 
+    {filters.age==='stale' && <p className="text-sm text-[var(--foreground-muted)]">
+      These domains have at least one email last checked more than 90 days ago. Counts include all emails in each domain. This filter does not start a new check.
+    </p>}
     <section className="card !p-0 overflow-hidden" aria-label="Domain results">
       <div className="p-4 space-y-4">
         <DomainFilters query={query} choose={choose} pending={pending} filters={filters} change={change} search={search} setSearch={setSearch}

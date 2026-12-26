@@ -9,7 +9,7 @@ export default function DomainAnalytics() {
       <p>Risk is the share of classified addresses marked risky or unsafe. Pending checks and errors are excluded.</p>
       <p>Below {riskHealthyMax}% is low risk. From {riskHealthyMax}% to under {riskWatchMax}% needs review. At {riskWatchMax}% or more, risk is high.
         With fewer than {lowSampleThreshold} classified addresses, review the individual results before judging the domain.</p>
-      <p>Recheck due counts individual results older than 90 days. Public providers use a known provider list. Custom domains can be personal or business.</p>
+      <p>Checks over 90 days old counts domains with older saved results. The smaller number counts the affected email addresses. Public providers use a known provider list. Custom domains can be personal or business.</p>
       <p>MX records identify mail servers. Missing records are a reason to check DNS. Unknown means we have no saved result.</p>
     </div>
   </details>

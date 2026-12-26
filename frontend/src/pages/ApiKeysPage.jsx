@@ -287,6 +287,7 @@ export default function ApiKeysPage() {
     mutationFn: revokeApiKey,
     onSuccess: () => {
       toast.success('Key revoked');
+      queryClient.invalidateQueries({ queryKey: ['notifications-list'] });
       queryClient.invalidateQueries({ queryKey: ['admin-api-keys'] });
     },
     onError: (err) => {
@@ -421,7 +422,7 @@ export default function ApiKeysPage() {
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => revokeMutation.mutate(k.prefix)}
+                            onClick={() => { if (window.confirm('Revoke '+(k.name || k.prefix)+'? Apps using this key will lose access.')) revokeMutation.mutate(k.prefix) }}
                             className="text-error hover:text-error hover:bg-[color:color-mix(in_srgb,var(--error)_10%,transparent)]"
                           >
                             Revoke

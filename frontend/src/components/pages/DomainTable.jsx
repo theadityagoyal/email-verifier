@@ -25,7 +25,7 @@ function Row({ jobId, row, checked, toggle, open, visible }) {
   const reasons = flags.filter(([key])=>row[key+'_count'] > 0)
   const details = [...reasons.map(([,label])=>label)]
   if (row.processing_count) details.push(row.processing_count + ' pending')
-  if (row.stale) details.push(row.stale+' due')
+  if (row.stale) details.push(row.stale+' checked over 90 days ago')
 
   return <tr className="domain-row border-t hover:bg-[var(--card-hover)]">
       <td className="pl-4">{!jobId && <input type="checkbox" aria-label={'Select '+row.domain} checked={checked} onChange={toggle}/>}</td>
