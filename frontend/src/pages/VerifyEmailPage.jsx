@@ -1,5 +1,5 @@
 import { Assessment } from '@/components/pages/DeliveryHistory'
-import { useState, useRef } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Mail, X, Loader2, ArrowUpRight, ShieldCheck, ShieldAlert, ShieldX, AlertTriangle, History, ArrowRight } from 'lucide-react'
@@ -11,10 +11,28 @@ import { getFlagInfo } from '@/components/verify/usernameFlags'
 import QuickActions from '@/components/verify/QuickActions'
 import RecentVerificationsList from '@/components/verify/RecentVerificationsList'
 import StatusBadge from '@/components/ui/StatusBadge'
-import { formatDateTimeShortIST } from '@/utils/dateUtils'
+import { formatDateTimeShortIST, parseUTC } from '@/utils/dateUtils'
 
 const muted = 'text-[var(--foreground-muted)]'
 const link = 'inline-flex items-center gap-1 text-sm font-semibold text-[var(--primary)] hover:underline'
+function Cooldown({row}) {
+  const seconds = row.smtp_diagnostics?.remaining_seconds
+  const until = row.smtp_diagnostics?.retry_after_epoch * 1000 || parseUTC(row.verified_at)?.getTime() + seconds * 1000
+  const [now, setNow] = useState(Date.now)
+  const waiting = Number.isFinite(until) && until > now
+  useEffect(() => {
+    if (!waiting) return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [waiting, until])
+  if (!seconds || !Number.isFinite(until)) return null
+  const left = Math.ceil((until - now) / 1000)
+  return <p className="text-sm font-medium mt-2 tabular-nums">
+    {waiting ? `Estimated retry in ${Math.floor(left/60)}:${String(left%60).padStart(2,'0')} (around ${formatDateTimeShortIST(new Date(until).toISOString())} IST)`
+      : 'The recorded pause has elapsed. A fresh check can confirm current availability.'}
+  </p>
+}
+
 const outcomes = [
   [ShieldCheck,'Safe','Low delivery risk. You can use this address if the recipient opted in.','text-emerald-700 dark:text-emerald-400'],
   [ShieldAlert,'Risky','Confirm the mailbox before sending. Catch-all addresses may need review.','text-amber-700 dark:text-amber-400'],
@@ -41,7 +59,7 @@ export function VerificationReport({row,saved,onReset}){
     <AlertTriangle className="text-warning shrink-0" size={20}/>
     <div><h2 className="font-semibold">Verification incomplete</h2>
       <p className="text-sm mt-1 break-all">{row.email}</p>
-      <p className={'text-sm mt-2 '+muted}>{row.request_failed?'The request failed. Check your connection and try again.':'No reliable result is available. Try a fresh check.'}</p>
+      <p className={'text-sm mt-2 '+muted}>{row.pending_check?'This check may still be running. Review recent results before trying again.':row.request_failed?'The request failed. Check your connection and try again.':'No reliable result is available. Try a fresh check.'}</p>
     </div>
   </div>
   return <section id="verify-report" className="card !p-0 overflow-hidden">
@@ -58,10 +76,11 @@ export function VerificationReport({row,saved,onReset}){
           <h2 className="text-lg font-semibold break-all">{row.email}</h2>
           <h3 className="mt-3 text-sm font-semibold">{reasonLabel(row)}</h3>
           <p className={'mt-1 text-sm leading-6 '+muted}>{guidance(row)}</p>
+          <Cooldown key={row.verified_at} row={row}/>
         </div>
         <div className="rounded-xl bg-[var(--background)] py-3 px-4 text-center shrink-0">
           <span className={'block text-xs mb-1 '+muted}>Score</span>
-          {row.score==null?'N/A':<><strong className="text-2xl tabular-nums">{row.score}</strong><span className={'text-xs '+muted}>/100</span></>}
+          {row.score==null?'Unscored':<><strong className="text-2xl tabular-nums">{row.score}</strong><span className={'text-xs '+muted}>/100</span></>}
         </div>
       </div>
       <Assessment row={row}/>
@@ -132,10 +151,11 @@ export default function VerifyEmailPage(){
   const recent=useQuery({
     queryKey:['recent-verifications'],
     queryFn:({signal})=>getEmailRows({page:1,size:5,sort_by:'verified_at',sort_order:'desc'},signal),
-    refetchInterval:visible?30000:false,
+    staleTime:30000,
+    refetchInterval:visible?60000:false,
   })
   const busy=verification.isPending
-  const result=saved || (verification.isError ? {email:verification.variables.address,status:'error',request_failed:true} : verification.data)
+  const result=saved || (verification.isError ? {email:verification.variables.address,status:'error',request_failed:true,pending_check:verification.error?.status===504} : verification.data)
   function edit(value,row=null){
     if(busy) return
     verification.reset()

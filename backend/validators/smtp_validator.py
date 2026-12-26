@@ -8,6 +8,7 @@ import asyncio
 import secrets
 import string
 from typing import List, Optional
+import time
 from time import monotonic
 from dataclasses import dataclass, field, replace
 from validators.smtp_providers import (
@@ -395,6 +396,8 @@ def verify_smtp(email: str, mx_records: List[str], timeout: Optional[int] = None
                     "replies": [], "reason": "internal_error", "outcome": "unknown",
                 })
             trace = result.diagnostics
+            if trace.get("remaining_seconds"):
+                trace["retry_after_epoch"] = int(time.time()) + trace["remaining_seconds"]
             attempts.append({
                 "mx_index": index, "attempt": attempt + 1, "code": result.smtp_code,
                 **{key: trace[key] for key in ("provider", "stage", "elapsed_ms", "reason", "outcome", "timeout_seconds")

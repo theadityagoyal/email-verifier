@@ -34,12 +34,14 @@ export default function DashboardPage() {
   const summary = useQuery({
     queryKey: ['dashboard-stats', 'overview'],
     queryFn: ({signal})=>getOverview(signal),
+    staleTime: 10000,
     refetchInterval: query => query.state.data?.active_job ? 15000 : 60000,
   })
   const chart = useQuery({
     queryKey: ['dashboard-stats', 'activity', days],
     queryFn: ({signal})=>getActivity(days,signal),
-    refetchInterval: 60000,
+    staleTime: 60000,
+    refetchInterval: 120000,
   })
   const quality = useQuery({queryKey:['emails','provider-metrics'],
     queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000,refetchInterval:60000})

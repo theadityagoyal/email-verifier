@@ -42,7 +42,7 @@ async def _unread_count(db: AsyncSession) -> int:
 
 
 @router.get("", response_model=PaginatedNotificationsResponse)
-@cached_read(10)
+@cached_read(10, scope="notifications")
 async def list_notifications(
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=100),
@@ -86,7 +86,7 @@ async def list_notifications(
 
 
 @router.get("/unread-count", response_model=UnreadCountResponse)
-@cached_read(10)
+@cached_read(10, scope="notifications")
 async def get_unread_count(db: AsyncSession = Depends(get_db)):
     return UnreadCountResponse(unread_count=await _unread_count(db))
 

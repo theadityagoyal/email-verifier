@@ -117,6 +117,10 @@ test('domain and email reports render scoped counts, reasons and exact address l
       smtp_diagnostics:{provider:'Microsoft 365',replies:[{stage:'target',code:250},{stage:'control_a',code:550,enhanced:'5.7.1'}]}})
     assert.match(unknown,/Unknown/)
     assert.match(unknown,/Microsoft 365/)
+    assert.match(unknown,/Unscored/)
+    const pause = {reason:'provider_paused', remaining_seconds:600, provider:'Microsoft 365'}
+    assert.match(report({verified_at:new Date().toISOString(),smtp_diagnostics:pause}), /Estimated retry in/)
+    assert.match(report({verified_at:'2020-01-01T00:00:00',smtp_diagnostics:pause}), /recorded pause has elapsed/)
     const failed=report({status:'uncertain',score:null,sub_status:'smtp_inconclusive',smtp_valid:null,
       smtp_diagnostics:{provider:'Proton Mail',reason:'disconnected',replies:[],
         attempts:[{mx_index:0,attempt:1,stage:'connect',reason:'disconnected',elapsed_ms:2010}]}})

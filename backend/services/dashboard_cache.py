@@ -35,9 +35,14 @@ def _revision(org):
 
 @event.listens_for(Session, "before_flush")
 def _track_writes(session, *_):
-    if any(isinstance(row, _TRACKED)
-           for row in session.new | session.dirty | session.deleted):
-        session.info["dashboard_changed"] = True
+    for row in session.new | session.dirty | session.deleted:
+        if isinstance(row, _TRACKED):
+            _mark_change(session, row.__tablename__)
+
+
+def _mark_change(session, table):
+    key = "notifications_changed" if table == "notifications" else "dashboard_changed"
+    session.info[key] = True
 
 
 @event.listens_for(Session, "do_orm_execute")
@@ -45,24 +50,27 @@ def _track_bulk(state):
     if state.is_delete or state.is_update or state.is_insert:
         table = getattr(state.statement, "table", None)
         if getattr(table, "name", None) in _TABLES:
-            state.session.info["dashboard_changed"] = True
+            _mark_change(state.session, table.name)
 
 
 @event.listens_for(Session, "after_commit")
 def _invalidate(session):
-    if session.info.pop("dashboard_changed", False):
+    for scope in ("dashboard", "notifications"):
+        if not session.info.pop(scope + "_changed", False):
+            continue
         # Worker threads only change the revision. Cache access stays on the API loop.
         with _revision_lock:
-            _revisions.pop(session.info.get("organization_id", current_org.get()), None)
+            _revisions.pop((session.info.get("organization_id", current_org.get()), scope), None)
 
 
 @event.listens_for(Session, "after_rollback")
 def _discard_changes(session):
     session.info.pop("dashboard_changed", None)
+    session.info.pop("notifications_changed", None)
     session.info.pop("changed_domains", None)
 
 
-def cached_read(seconds=30):
+def cached_read(seconds=30, *, scope="dashboard"):
     def decorate(fn):
         @wraps(fn)
         async def read(*args, **kwargs):
@@ -72,7 +80,7 @@ def cached_read(seconds=30):
             key = (current_org.get(), fn, tuple(sorted((k, v) for k, v in kwargs.items() if k != "db")))
             lock = _locks.setdefault(key, asyncio.Lock())
             async with lock:
-                revision = _revision(key[0])
+                revision = _revision((key[0], scope))
                 hit = _entries.get(key)
                 if hit and hit[0] > monotonic() and hit[1] == revision:
                     return hit[2]

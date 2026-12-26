@@ -77,7 +77,8 @@ logger = get_logger(__name__)
 BATCH_SIZE = 50
 
 # Polling interval in seconds.
-POLL_INTERVAL = 30
+POLL_INTERVAL = 10
+RECOVERY_INTERVAL = 30
 
 # Max concurrent retry verifications (subset of executor workers).
 # Conservative while draining a large backlog concentrated on a few MX hosts.
@@ -106,6 +107,10 @@ _inflight_lock = threading.Lock()
 
 
 _last_lane = {}
+# The scheduler is single-threaded and rotates organizations. A recovering
+# provider shares one slot across all workspaces, not one slot per tenant.
+_recovery_after = {}
+
 
 
 def _provider_order(routes, previous):
@@ -138,12 +143,19 @@ async def _fetch_due_retries(db: AsyncSession, limit: int = BATCH_SIZE) -> List[
             break
         quota = max(1, remaining // (len(lanes) - i))
         # After throttling, allow just one retry per cycle until recovery.
-        if any(budget_for(host).reduced() for host in hosts):
+        recovering = any(budget_for(host).reduced() for host in hosts)
+        if recovering:
+            if time.monotonic() < _recovery_after.get(name, 0):
+                continue
             quota = 1
+        else:
+            quota = min(quota, MAX_CONCURRENT_RETRIES)
         records = (await db.scalars(select(q).where(*due, q.mx_host.in_(hosts))
             .order_by(q.next_retry_at, q.id).limit(quota)
             .with_for_update(skip_locked=True))).all()
         if records:
+            if recovering:
+                _recovery_after[name] = time.monotonic() + RECOVERY_INTERVAL
             selected.extend(records)
             _last_lane[org] = name
     return selected
@@ -678,7 +690,8 @@ async def _poll_loop() -> None:
 
     start_at = 0
     while not _retry_scheduler_stop.is_set():
-        cycle_start = time.time()
+        cycle_start = time.monotonic()
+        picked = False
 
         try:
             orgs = sorted(organization_ids())
@@ -697,6 +710,7 @@ async def _poll_loop() -> None:
                         claimed = await _claim_due_retries(limit=min(BATCH_SIZE, capacity))
 
                         if claimed:
+                            picked = True
                             logger.info("greylist_retry_batch_picked", count=len(claimed), inflight=inflight)
                             executor = get_executor()
                             for entry in claimed:
@@ -708,12 +722,12 @@ async def _poll_loop() -> None:
             logger.error("greylist_retry_poll_error", error=str(exc), exc_info=True)
 
         # Sleep until next poll, but respect stop signal
-        elapsed = time.time() - cycle_start
-        sleep_time = max(0, POLL_INTERVAL - elapsed)
-        for _ in range(int(sleep_time * 10)):  # check stop every 0.1s
-            if _retry_scheduler_stop.is_set():
-                break
-            time.sleep(0.1)
+        elapsed = time.monotonic() - cycle_start
+        interval = POLL_INTERVAL if picked or _recovery_after else 30
+        _retry_scheduler_stop.wait(max(0.1, interval - elapsed))
+        for lane, until in list(_recovery_after.items()):
+            if until <= time.monotonic():
+                _recovery_after.pop(lane, None)
 
     logger.info("greylist_retry_scheduler_stopped")
 

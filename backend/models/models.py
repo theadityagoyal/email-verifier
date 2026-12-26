@@ -110,6 +110,9 @@ class Email(Owned, Base):
  ELSE 'unsafe' END""", persisted=False)))
 
     __table_args__ = (
+        Index('ix_email_org_recent', 'organization_id', 'verified_at', 'id'),
+        Index('ix_email_org_flags', 'organization_id', 'status', 'disposable', 'role_based', 'catch_all'),
+        Index('ix_email_org_job_verdict', 'organization_id', 'job_id', 'verdict'),
         Index('uq_emails_org_email', 'organization_id', 'email', unique=True),
         CheckConstraint('score >= 0 AND score <= 100', name='check_score_range'),
         Index('ix_emails_created_at', 'created_at'),
@@ -135,7 +138,10 @@ class JobResult(Owned, Base):
     email = Column(String(255), nullable=False)
     bucket = Column(String(16), nullable=False)
     payload = Column(JSON, nullable=False)
-    __table_args__ = (Index("uq_job_address", "job_id", "email", unique=True),)
+    __table_args__ = (
+        Index('ix_result_org_job_bucket', 'organization_id', 'job_id', 'bucket', 'id'),
+        Index("uq_job_address", "job_id", "email", unique=True),
+    )
 
 
 class DeliveryFeedback(Owned, Base):
@@ -356,5 +362,7 @@ class SmtpRetryQueue(Owned, Base):
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
     __table_args__ = (
+        Index('ix_retry_org_job_state', 'organization_id', 'job_id', 'status', 'next_retry_at'),
+        Index('ix_retry_org_due', 'organization_id', 'status', 'next_retry_at', 'id'),
         Index('idx_retry_pending', 'status', 'next_retry_at'),
     )

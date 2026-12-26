@@ -8,7 +8,7 @@ const isDevelopment = () => {
 // Single axios instance with interceptors, retry queue, and method overrides
 const apiEnhanced = axios.create({
   baseURL: (import.meta.env.VITE_API_URL || '').replace(/\/$/, '').replace(/\/api\/v1$/, '') + '/api/v1',
-  timeout: 90000,  // 90 seconds - backend SMTP verification can take 36+ seconds worst case
+  timeout: 65000,  // allow the 55s inner and 60s outer proxies to report errors first
 })
 
 // Request interceptor

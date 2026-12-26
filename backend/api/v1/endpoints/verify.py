@@ -1,3 +1,5 @@
+import asyncio
+
 from fastapi import APIRouter, HTTPException, status
 
 from schemas.schemas import EmailVerifyRequest, EmailVerifyResponse
@@ -6,6 +8,13 @@ from utils.logging import get_logger
 
 router = APIRouter(prefix="/verify-email", tags=["Verification"])
 logger = get_logger(__name__)
+_active_checks = set()
+
+
+def _finish_check(task):
+    _active_checks.discard(task)
+    if not task.cancelled() and task.exception():
+        logger.warning("verification_task_failed", error_type=type(task.exception()).__name__)
 
 
 @router.post("", response_model=EmailVerifyResponse, status_code=status.HTTP_200_OK)
@@ -39,7 +48,15 @@ async def verify_email_endpoint(payload: EmailVerifyRequest, force_fresh: bool =
     # Show progress in the client. Only the shared check commits a result,
     # so duplicate callers cannot overwrite a completed verification.
     try:
-        result = await verify_email(email, force_fresh=force_fresh or payload.force_fresh)
+        # Keep the address lock until the worker finishes even on a slow SMTP
+        # connection. Do not start a second check or cancel an in-flight commit.
+        task = asyncio.create_task(verify_email(email, force_fresh=force_fresh or payload.force_fresh))
+        _active_checks.add(task)
+        task.add_done_callback(_finish_check)
+        async with asyncio.timeout(50):
+            result = await asyncio.shield(task)
+    except TimeoutError as exc:
+        raise HTTPException(504, "Check still pending. Check recent results before retrying.") from exc
     except PersistenceError as exc:
         raise HTTPException(503, "Could not save verification. Please retry.") from exc
     except Exception as e:

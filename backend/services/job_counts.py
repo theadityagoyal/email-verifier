@@ -5,7 +5,6 @@ from sqlalchemy import and_, func, or_, select
 
 from models.models import Email, JobResult
 from models.tenant import current_org
-from utils.status_buckets import email_bucket_case
 
 # Accessed on the API loop only. JobResult inserts are serialized by the Job
 # row lock and committed with processed, so ids increase within each job.
@@ -49,7 +48,8 @@ async def job_bucket_counts(db, jobs):
     # Pre-checkpoint uploads use mutable Email rows. Never cache their counts.
     legacy = [key for key in cold if not counts[key]]
     if legacy:
-        bucket = email_bucket_case()
+        # The generated verdict already includes disposable and catch-all overrides.
+        bucket = Email.verdict
         stmt = (select(Email.job_id, bucket, func.count(Email.id))
                 .where(Email.job_id.in_(legacy)).group_by(Email.job_id, bucket))
         for key, name, amount in (await db.execute(stmt)).all():

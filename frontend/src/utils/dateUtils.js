@@ -15,7 +15,7 @@ const IST_TIMEZONE = 'Asia/Kolkata';
  * Backend returns naive UTC datetimes like "2026-07-15T11:47:21" without timezone.
  * We must explicitly parse as UTC to avoid browser interpreting as local time.
  */
-function parseUTC(dateString) {
+export function parseUTC(dateString) {
   if (!dateString) return null;
   // Append 'Z' to force UTC parsing, since backend stores naive UTC
   return new Date(/[zZ]$|[+-]\d\d:\d\d$/.test(dateString) ? dateString : dateString + 'Z');

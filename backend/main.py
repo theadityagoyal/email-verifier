@@ -109,12 +109,16 @@ async def lifespan(app: FastAPI):
 
     yield
     await asyncio.to_thread(ses_feedback.shutdown)
+    stop_retry_scheduler(wait=True)
+    stop_job_watchdog(wait=True)
+    # A slow single check can finish after its HTTP response deadline.
+    from api.v1.endpoints.verify import _active_checks
+    if _active_checks:
+        await asyncio.gather(*tuple(_active_checks), return_exceptions=True)
     bind_api_loop(None)
     await api_engine.dispose()
     logger.info("application_shutdown")
     await asyncio.to_thread(shutdown_executor, wait=True)
-    stop_retry_scheduler(wait=True)
-    stop_job_watchdog(wait=True)
 
 
 app = FastAPI(

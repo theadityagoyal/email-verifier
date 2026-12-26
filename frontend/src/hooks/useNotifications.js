@@ -9,7 +9,7 @@ import {
   clearAllNotifications,
 } from '@/services/api';
 
-const POLL_INTERVAL_MS = 15000;
+const POLL_INTERVAL_MS = 30000;
 const NOTIFICATIONS_QUERY_KEY = ['notifications-list'];
 
 const TOAST_ICON = {
@@ -29,8 +29,8 @@ export function useNotifications() {
     queryKey: [...NOTIFICATIONS_QUERY_KEY, 1],
     queryFn: () => listNotifications({ page: 1, size: 20 }),
     refetchInterval: POLL_INTERVAL_MS,
-    refetchOnWindowFocus: 'always',
-    staleTime: 5000,
+    refetchOnWindowFocus: true,
+    staleTime: 15000,
   });
 
   const pages = Math.max(1, query.data?.pages || 1);
@@ -39,7 +39,7 @@ export function useNotifications() {
     queryKey: [...NOTIFICATIONS_QUERY_KEY, current],
     queryFn: () => listNotifications({ page: current, size: 20 }),
     enabled: current > 1,
-    staleTime: 5000,
+    staleTime: 15000,
   });
   const displayed = current === 1 ? query : history;
 

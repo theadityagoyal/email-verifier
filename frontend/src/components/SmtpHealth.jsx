@@ -8,7 +8,7 @@ const reasons = {
 
 export default function SmtpHealth(){
   const query = useQuery({queryKey:['smtp-health'],queryFn:({signal})=>getSmtpHealth(signal),
-    refetchInterval:30000, retry:1})
+    staleTime:15000, refetchInterval:q=>q.state.data?.providers?.some(p=>p.remaining_seconds>0)?30000:60000, retry:1})
   const data = query.data
   return <section className="card space-y-3 text-sm">
     <h2 className="font-semibold">SMTP health</h2>

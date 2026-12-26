@@ -26,6 +26,7 @@ const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 // 'failed' on the client, even though the job was still healthy
 // server-side. We tolerate a few consecutive poll failures before giving up.
 const MAX_CONSECUTIVE_POLL_FAILURES = 3;
+const HISTORY_BATCH = 50;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 const isValidUploadFile = (file) =>
@@ -81,8 +82,8 @@ export default function BulkUploadPage() {
   const loadOlder = async () => {
     setLoadingOlder(true);
     try {
-      const older = normalizeJobsList(await listJobs({ offset: jobs.length, size: 500 }));
-      setHasOlder(older.length === 500);
+      const older = normalizeJobsList(await listJobs({ offset: jobs.length, size: HISTORY_BATCH }));
+      setHasOlder(older.length === HISTORY_BATCH);
       setJobs(prev => {
         const ids = new Set(prev.map(job => job.job_id));
         return [...prev, ...older.filter(job => !ids.has(job.job_id))];
@@ -112,12 +113,12 @@ export default function BulkUploadPage() {
       try {
         const data = await queryClient.fetchQuery({
           queryKey: ['jobs', 'initial'],
-          queryFn: ({signal}) => listJobs(undefined, signal),
+          queryFn: ({signal}) => listJobs({size:HISTORY_BATCH}, signal),
           staleTime: reload ? 0 : 1000,
         });
         if (cancelled) return;
         const jobsArray = normalizeJobsList(data);
-        setHasOlder(jobsArray.length === 500);
+        setHasOlder(jobsArray.length === HISTORY_BATCH);
         setJobs(prev=>[...prev.filter(row=>!jobsArray.some(j=>j.job_id===row.job_id)),...jobsArray]);
         const pollingMap = {};
         jobsArray.forEach((job) => {
@@ -272,16 +273,23 @@ export default function BulkUploadPage() {
 
   useEffect(() => {
     if (!isTabVisible) return
+    let stopped = false, running = false
     const timer = setInterval(async () => {
+      if (running) return
       const pending = jobsRef.current.filter(job=>job.status==='completed' && job.retry_pending>0 && job.job_id!==trackedId)
       if (!pending.length) return
       try {
-        const latest = normalizeJobsList(await listJobs({offset:0,size:500}))
+        running = true
+        const latest = pending.length === 1
+          ? [await getJobStatus(pending[0].job_id)]
+          : normalizeJobsList(await listJobs({offset:0,size:Math.min(500,jobsRef.current.length)}))
+        if (stopped) return
         const updates = new Map(latest.filter(j=>j.status==='completed').map(j=>[j.job_id,j]))
         setJobs(prev=>prev.map(j=>j.retry_pending && updates.has(j.job_id)?updates.get(j.job_id):j))
       } catch(err){ reportError('BulkUploadPage.retryProgress',err) }
-    },30000)
-    return ()=>clearInterval(timer)
+      finally { running = false }
+    },60000)
+    return ()=>{ stopped = true; clearInterval(timer) }
   },[isTabVisible,trackedId])
 
   const validateAndSetFile = useCallback((file) => {

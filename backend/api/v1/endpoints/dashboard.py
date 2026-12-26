@@ -248,7 +248,7 @@ def _compute_domain_summary(domain_map):
     )
 
 
-@cached_read(15)
+@cached_read(60)
 async def _counts(db):
     # Collapse repeated status/flag combinations before evaluating the verdict.
     fields = (Email.status, Email.disposable, Email.role_based, Email.catch_all)
@@ -542,6 +542,10 @@ def _email_order(sort_by, direction):
     if field == "score":
         column = case((Email.verdict.in_(["unknown", "error", "processing"]), None), else_=Email.score)
     order = (column.asc(), Email.id.asc()) if direction == "asc" else (column.desc(), Email.id.desc())
+    # MySQL and SQLite already put NULL last on descending reads.
+    # A leading IS NULL expression prevents an index-ordered LIMIT.
+    if field == "verified_at" and direction == "desc":
+        return order
     if field in {"score", "verified_at", "domain", "reason_code"}:
         return (column.is_(None).asc(), *order)
     return order
