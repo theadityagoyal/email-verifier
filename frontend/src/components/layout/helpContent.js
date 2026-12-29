@@ -73,9 +73,6 @@ export function buildGuides(admin) {
       ['Addresses added', 'Choose 7, 30, 90 or 365 days. Select a bar to see current results for addresses added in that period. The period applies to the chart.',
         'An address added Monday and rechecked Friday still belongs to Monday’s group.'],
       ['Review flags', 'Select Disposable, Role accounts or Catch-all to investigate a specific flag. View flagged addresses combines them and counts each address once.', 'One shared inbox on a catch-all domain appears under two flags.'],
-      ['Delivery by provider · Agreement', 'Expand to compare workspace reports from the last 30 days. Agreement counts Safe delivered and Unsafe hard bounces among comparable reports. Risky, Unknown and temporary failures are excluded. N/A means no comparable data.',
-        'If 9 of 10 comparable reports agree, the table shows 90%. Review Safe bounced, Unsafe delivered, complaints and trap reports separately.'],
-      ...(admin ? [health] : []),
     ]},
     { title: 'Verify Email', path: '/verify', entries: [
       ['Possible domain typo', 'Check suggestions against the source. Use suggestion fills in the address for review. Verify it separately. The original result and uploaded file stay unchanged.',
@@ -168,12 +165,15 @@ export function buildGuides(admin) {
     { title: 'Workspace tools', path: '/tools', entries: [
       ['Provider health', 'Compare saved results across providers. Cooldown means the service deferred the check. Local capacity means workers were busy. Neither confirms an invalid mailbox.',
         'If Google has many cooldowns, check the recorded retry time before submitting again.'],
+      ['Delivery by provider · Agreement', 'In Provider Health, expand Delivery by provider to compare workspace reports from the last 30 days. Agreement counts Safe delivered and Unsafe hard bounces among comparable reports. Risky, Unknown and temporary failures are excluded. N/A means no comparable data.',
+        'If 9 of 10 comparable reports agree, the table shows 90%. Review Safe bounced, Unsafe delivered, complaints and trap reports separately.'],
+      ...(admin ? [health] : []),
       ['Suppression list and Smart export', 'Admins can block an address or exact domain. Complaints, trap reports and hard bounces also block Safe exports. In Email List select a preset to narrow the current filters. Public versus custom domains are estimates, not proof of business ownership.',
         'An unsubscribed contact can still be Safe. The contact is excluded from Safe exports, but remains in full analysis CSVs.'],
       ['Quality report and Compare lists', 'Choose completed uploads with saved snapshots. Download the quality report as PDF or CSV. The score is the percentage of first-pass addresses that were Safe and have no current block. Comparison CSVs show changes by address.',
         'Changed means a contact appears in both files with a different result. Common includes changed and unchanged contacts.'],
       ...(admin ? [
-        ['Scheduled Checks and Activity Logs', 'Set a recheck age and review the next scan time. Each scheduled request uses one credit. Webhooks are opt-in and require a destination configured on the server.',
+        ['Scheduled Checks and Activity Logs', 'Set a recheck age and review the next scan time. Each scheduled request uses one credit. If a server destination is configured, admins can enable webhook notifications in Integrations.',
           'Choose 90 days to recheck eligible older contacts. Safe to Unsafe transitions create notifications.'],
         ['Integrations and credits', 'Connect Google Sheets with a private script, import CRM pages for review or use the signup helper. Check your 30-day usage and remaining credits under Plan & credits.',
           'One upload with 120 rows and 20 duplicates uses 100 credits. Automatic SMTP retries use no additional credits.'],
@@ -186,13 +186,12 @@ export function buildGuides(admin) {
       ['Notifications', 'Open the bell for workspace updates. Use Newer and Older to browse. Mark all read clears the unread count. Clear all removes notifications for the workspace.',
         'To keep the upload notices but clear the badge, choose Mark all read.'],
       ...(admin ? [
-        ['Team members and Developer access', 'Use Add member to set up a teammate with their work email and password. Share sign-in details privately. Members can manage shared verification data. Admins manage team access and API keys.',
-          'Give a teammate who reviews uploads a member login. For a software integration, open Manage API keys.'],
-        health,
+        ['Team members and Developer access', 'In Team Members, use Add member to set up a teammate with their work email and password. Share sign-in details privately. Members can manage shared verification data. Admins manage team access and API keys.',
+          'Give a teammate who reviews uploads a member login. For a software integration, open API Keys.'],
       ] : []),
     ]},
     ...(admin ? [{ title: 'API Keys', path: '/admin/api-keys', entries: [
-      ['Create API Key', 'Enter the client, set the request limit per minute and bulk upload limit per hour, then create the key. Copy it immediately and store it securely. The full key appears only once. Open API documentation below for request examples.',
+      ['Create API Key', 'Enter the client, set the request limit per minute and bulk upload limit per hour, then create the key. Copy it immediately and store it securely. The full key appears only once. Open API documentation from Integrations for request examples.',
         'Use separate client keys for two integrations so you can revoke one independently.'],
       ['Active keys, Revoked keys and Unused active keys', 'Active keys allow access. Revoked keys have access disabled. Unused active keys have no last use recorded. Match the visible prefix and client before changing access.'],
       ['Logged calls and Usage', 'Logged calls counts verify and bulk calls including errors. Select a key to view its last 30 days of activity. Check Last Used and Rate Limits when investigating a client.',

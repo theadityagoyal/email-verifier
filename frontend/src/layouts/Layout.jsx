@@ -1,14 +1,13 @@
 import { ensureConfigLoaded } from '@/utils/statusBucket';
 import RouteFallback from '@/components/ui/RouteFallback';
-import { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { lazy, Suspense, useState, useEffect } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
 import {
   Mail,
   Upload,
   List,
-  BarChart,
   LayoutGrid,
-  Activity, Ban, CalendarClock, FileBarChart, GitCompare, Users, Webhook, Plug, BookOpen, CreditCard, Globe, HeartPulse,
+  Activity, Ban, CalendarClock, FileBarChart, GitCompare, Users, Plug, BookOpen, CreditCard, Globe, HeartPulse,
   Menu,
   X,
   Settings,
@@ -18,7 +17,6 @@ import {
 } from 'lucide-react';
 import ThemeToggle from '@/components/layout/ThemeToggle';
 import NotificationBell from '@/components/notifications/NotificationBell';
-import HelpMenu from '@/components/layout/HelpMenu';
 import { useWorkspace } from '@/Workspace';
 import { APP_INFO } from '@/utils/appConfig';
 
@@ -35,14 +33,10 @@ const navigation = [
     ['/tools?tab=suppressions', 'Suppression List', Ban],
     ['/tools?tab=compare', 'List Comparison', GitCompare],
     ['/tools?tab=automation', 'Scheduled Checks', CalendarClock, true],
-  ]],
-  ['Analytics', [
     ['/tools?tab=quality', 'Quality Reports', FileBarChart],
-    ['/tools?tab=delivery', 'Delivery Analytics', BarChart],
   ]],
   ['Developer', [
     ['/admin/api-keys', 'API Keys', KeyRound, true],
-    ['/tools?tab=webhooks', 'Webhooks', Webhook, true],
     ['/tools?tab=integrations', 'Integrations', Plug, true],
   ]],
   ['System', [
@@ -78,16 +72,8 @@ export default function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // FIX (audit #6): sidebar-footer and header profile buttons previously
-  // shared one `profileMenuOpen` boolean, so clicking either could pop open
-  // BOTH dropdowns in two different corners of the screen. Split into two
-  // independent states.
   const [sidebarProfileOpen, setSidebarProfileOpen] = useState(false);
-  const [headerProfileOpen, setHeaderProfileOpen] = useState(false);
-
   useEscapeToClose(sidebarProfileOpen, () => setSidebarProfileOpen(false));
-  useEscapeToClose(headerProfileOpen, () => setHeaderProfileOpen(false));
-
   const location = useLocation();
 
 
@@ -129,7 +115,7 @@ export default function Layout() {
         )}
 
         <aside
-          className={`fixed top-0 left-0 z-50 h-screen border-r border-[var(--border)] bg-[var(--surface)] shadow-xl transition-all duration-300
+          className={`fixed top-0 left-0 z-50 h-dvh border-r border-[var(--border)] bg-[var(--surface)] shadow-xl transition-all duration-300
           ${sidebarOpen ? 'w-72' : 'w-24'}
           ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'}`}
         >
@@ -148,7 +134,6 @@ export default function Layout() {
                 {sidebarOpen && (
                   <div>
                     <h2 className="font-bold text-lg">{APP_INFO.name}</h2>
-                    <p className="text-xs text-[var(--foreground-muted)]">Enterprise</p>
                   </div>
                 )}
               </Link>
@@ -164,7 +149,7 @@ export default function Layout() {
 
               {!sidebarOpen && (
                 <button
-                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Expand sidebar" onClick={() => setSidebarOpen(true)}
                   className="rounded-lg p-2 transition-all duration-200 cursor-pointer hover:bg-[var(--card-hover)] hover:scale-105 active:scale-95 hidden md:block"
                 >
                   <Menu size={18} />
@@ -191,12 +176,11 @@ export default function Layout() {
               })}
             </nav>
 
-            {/* Sidebar-footer profile — now uses its own independent state */}
             <div className="border-t border-[var(--border)] p-4 relative">
               <button
                 onClick={() => setSidebarProfileOpen((v) => !v)}
                 className={`w-full flex items-center gap-3 rounded-xl p-2 transition-colors cursor-pointer hover:bg-[var(--card-hover)] ${!sidebarOpen ? 'justify-center' : ''}`}
-                aria-haspopup="true"
+                aria-label="Account menu"
                 aria-expanded={sidebarProfileOpen}
               >
                 <div className="h-9 w-9 rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-white flex items-center justify-center text-xs font-semibold flex-shrink-0 shadow-md shadow-indigo-500/20">
@@ -220,11 +204,11 @@ export default function Layout() {
                   <>
                     <div className="fixed inset-0 z-40" onClick={() => setSidebarProfileOpen(false)} />
                     <div
-                      className="menu-enter absolute left-4 right-4 bottom-full z-50 mb-2 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
+                      className="menu-enter absolute left-4 w-56 bottom-full z-50 mb-2 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
                     >
                       <Link
                         to="/settings"
-                        onClick={() => setSidebarProfileOpen(false)}
+                        onClick={() => { setSidebarProfileOpen(false); setMobileMenuOpen(false) }}
                         className="flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] cursor-pointer transition-colors"
                       >
                         <Settings size={15} /> Settings
@@ -259,7 +243,7 @@ export default function Layout() {
           */}
           <header className="isolate sticky top-0 z-30 border-b border-[var(--border)] bg-[color:color-mix(in_srgb,var(--surface)_85%,transparent)] backdrop-blur-xl">
 
-            <div className="flex h-16 items-center justify-between px-4 sm:px-8">
+            <div className="flex h-12 items-center justify-between px-4 sm:px-8">
 
               <button
                 className="rounded-lg p-2 cursor-pointer hover:bg-[var(--card-hover)] transition-all duration-200 hover:scale-105 active:scale-95 md:hidden"
@@ -270,54 +254,8 @@ export default function Layout() {
               </button>
 
               <div className="ml-auto flex items-center gap-1.5">
-                <HelpMenu key={location.pathname} admin={isAdmin} />
-
-                {/* Live notification bell — see components/notifications/.
-                    Replaces the old inline "coming soon" placeholder. */}
                 <NotificationBell />
-
                 <ThemeToggle />
-
-                <div className="relative">
-                  <button
-                    onClick={() => setHeaderProfileOpen((v) => !v)}
-                    className="flex items-center gap-1.5 rounded-full pl-1 pr-2 py-1 transition-all duration-200 cursor-pointer hover:bg-[var(--card-hover)]"
-                    aria-haspopup="true"
-                    aria-expanded={headerProfileOpen}
-                  >
-                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500 to-violet-600 text-white text-xs font-semibold shadow-sm">
-                      {user.initials}
-                    </div>
-                    <ChevronDown
-                      size={16}
-                      className={`text-[var(--foreground-muted)] transition-transform duration-200 ${headerProfileOpen ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-
-                    {headerProfileOpen && (
-                      <>
-                        <div className="fixed inset-0 z-40" onClick={() => setHeaderProfileOpen(false)} />
-                        <div
-                          className="menu-enter absolute right-0 top-full z-50 mt-2 w-64 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl py-1.5"
-                        >
-                          <div className="px-3.5 py-2 border-b border-[var(--border)]">
-                            <p className="text-sm font-medium text-[var(--foreground)]">{user.name}</p>
-                            <p className="truncate text-xs text-[var(--foreground-muted)]">{user.email}</p>
-                          </div>
-                          <Link
-                            to="/settings"
-                            onClick={() => setHeaderProfileOpen(false)}
-                            className="flex items-center gap-2 px-3.5 py-2 text-sm text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] cursor-pointer transition-colors"
-                          >
-                            <Settings size={15} /> Settings
-                          </Link>
-                          <button onClick={signOut} className="flex w-full items-center gap-2 px-3.5 py-2 text-sm text-error hover:bg-[var(--card-hover)]">
-                            <LogOut size={15} /> Sign out
-                          </button>
-                        </div>
-                      </>
-                    )}
-                </div>
               </div>
 
             </div>

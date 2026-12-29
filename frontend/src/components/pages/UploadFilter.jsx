@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom'
 import { listJobs, getJobStatus } from '@/services/api'
 import { formatDateTimeShortIST } from '@/utils/dateUtils'
 
-export default function UploadFilter({id, onChange, target}){
+export default function UploadFilter({id, onChange, target, completedOnly=false}){
   const [open,setOpen] = useState(false)
   const [input,setInput] = useState('')
   const [search,setSearch] = useState('')
@@ -37,7 +37,8 @@ export default function UploadFilter({id, onChange, target}){
           matches.error ? <button className="p-3" onClick={()=>matches.refetch()}>Could not load uploads. Retry</button> :
           !matches.data?.length ? <p className="p-3">No matching uploads</p> : <>
             {matches.data.slice(0,20).map(item=><button key={item.job_id} type="button"
-              className="block w-full text-left rounded-lg p-2 hover:bg-[var(--card-hover)] focus:bg-[var(--card-hover)]"
+              disabled={completedOnly && item.status!=='completed'}
+              className="disabled:opacity-50 disabled:cursor-not-allowed block w-full text-left rounded-lg p-2 hover:bg-[var(--card-hover)] focus:bg-[var(--card-hover)]"
               onClick={()=>select(item.job_id)}>
               <span className="block font-medium break-all">{item.file_name || item.job_id}</span>
               <span className="text-xs text-[var(--foreground-muted)]">{formatDateTimeShortIST(item.created_at)} IST &middot; {item.total.toLocaleString()} emails &middot; {item.status} &middot; {item.job_id.slice(0,8)}</span>

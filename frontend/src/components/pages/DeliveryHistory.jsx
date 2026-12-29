@@ -8,8 +8,8 @@ import { useActionDialog } from '@/components/ui/ActionDialog'
 
 const labels = {delivered:'Delivered',hard_bounce:'Hard bounce',soft_bounce:'Soft bounce',complaint:'Complaint',trap_report:'Reported spam trap'}
 
-export function ProviderMetrics({expanded=false}){
-  const [open,setOpen] = useState(expanded)
+export function ProviderMetrics(){
+  const [open,setOpen] = useState(false)
   const query = useQuery({queryKey:['emails','provider-metrics'],enabled:open,
     queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000,refetchInterval:open?60000:false})
   return <details open={open} className="card !py-3 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
@@ -17,7 +17,7 @@ export function ProviderMetrics({expanded=false}){
     <p className="my-3 text-[var(--foreground-muted)]">Agreement compares Safe with delivery and Unsafe with hard bounces. It excludes temporary failures, Risky and Unknown. Reported samples may not represent the entire list.</p>
     {query.isError ? <button onClick={()=>query.refetch()}>Reports unavailable. Retry</button> :
       query.isLoading ? 'Loading reports...' : !query.data?.length ?
-      'No reported outcomes yet. Expand an address to record its delivery result.' :
+      'No reported outcomes yet. Admins can record delivery results by expanding an address in Email List.' :
       <div className="overflow-x-auto"><table className="w-full text-left tabular-nums whitespace-nowrap">
         <thead><tr>{['Provider','Reports','Delivered','Hard bounces','Soft bounces','Complaints','Trap reports','Safe bounced','Unsafe delivered','Agreement'].map(t=><th className="py-2 pr-5" key={t}>{t}</th>)}</tr></thead>
         <tbody>{query.data.map(r=><tr className="border-t" key={r.provider}>

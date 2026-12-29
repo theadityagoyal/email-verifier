@@ -32,6 +32,7 @@ export function useChange() {
   })
 }
 export function State({query}) {
+  if(query.isError && query.error.status===409) return <p role="alert" className="text-error">{query.error.message}</p>
   if(query.isError) return <p role="alert" className="text-error">{query.error.message} <button className="underline" onClick={()=>query.refetch()}>Retry</button></p>
   return query.isLoading ? <p role="status">Loading…</p> : null
 }
@@ -149,15 +150,16 @@ export function Reports({compare=false,initial=''}){
   const [before,setBefore]=useState(initial)
   const [after,setAfter]=useState('')
   const params={before,after}
-  const query=useTool(compare?'compare?'+new URLSearchParams(params):'quality?job_id='+encodeURIComponent(before),!!before && (!compare || !!after))
+  const query=useTool(compare?'compare?'+new URLSearchParams(params):'quality?job_id='+encodeURIComponent(before),!!before && (!compare || (!!after && before!==after)))
   const data=query.data
   const c=data?.counts || {}
   return <section className="card space-y-4 print-report">
     <h2 className="text-lg font-semibold">{compare?'Compare lists':'List quality report'}</h2>
     <p>Choose {compare?'two completed uploads':'a completed upload'} with saved first-pass results. Retries do not change the original snapshot.</p>
     {compare && <h3 className="font-semibold">Previous list</h3>}
-    <UploadFilter id={before} onChange={setBefore}/>
-    {compare && <><h3 className="font-semibold">New list</h3><UploadFilter id={after} onChange={setAfter}/></>}
+    <UploadFilter completedOnly id={before} onChange={setBefore}/>
+    {compare && <><h3 className="font-semibold">New list</h3><UploadFilter completedOnly id={after} onChange={setAfter}/></>}
+    {compare && before && before===after && <p role="alert">Choose two different uploads.</p>}
     <State query={query}/>
     {data && (compare ? <>
       <Metrics values={{Common:data.common,Added:c.added||0,Removed:c.removed||0,'Changed result':c.changed||0,Unchanged:c.unchanged||0,
