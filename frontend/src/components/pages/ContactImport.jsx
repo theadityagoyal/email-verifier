@@ -28,7 +28,11 @@ export default function ContactImport(){
   }
   if (!sync.data) return <State query={sync}/>
   const available=Object.keys(sync.data).filter(key=>Object.hasOwn(providers,key))
-  if (!available.length) return <p>No CRM connected. Your server administrator can enable HubSpot, Zoho CRM, Salesforce or Mailchimp.</p>
+  if (!available.length) return <details>
+    <summary className="cursor-pointer font-medium">No CRM connected. How to connect</summary>
+    <p>Ask your server administrator to configure CONTACT_IMPORTS for your numeric workspace ID with read access to HubSpot, Zoho CRM, Salesforce or Mailchimp. Keep credentials on the server. After the service reloads, refresh this page and preview the first page of contacts.</p>
+    <p>You can also export a CSV from your CRM and use Bulk Upload.</p>
+  </details>
   return <div className="space-y-3">
     <State query={sync}/>
     <div className="flex flex-wrap gap-2">

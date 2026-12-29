@@ -94,6 +94,8 @@ async def test_scheduler_skips_a_large_blocked_provider(monkeypatch):
         assert await scheduler._fetch_due_retries(db, 4) == ["available"]
     sql = str(db.scalars.await_args.args[0].compile(compile_kwargs={"literal_binds": True}))
     assert "mx.zoho.eu" in sql and google not in sql
+    delay = str(db.execute.await_args.args[0].compile(compile_kwargs={"literal_binds": True}))
+    assert "UPDATE" in delay and google in delay and "next_retry_at" in delay and "attempt" not in delay
 
 
 def test_progress_respects_cooldowns_and_no_false_finish_time(monkeypatch):

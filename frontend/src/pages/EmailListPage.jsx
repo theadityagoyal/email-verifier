@@ -45,6 +45,7 @@ export default function EmailListPage(){
   function change(patch,replace=false){
     const next = clean({...filters,...sort,size,page:1,...patch})
     if (!compatibleResult(next.preset,next.status)) {
+      toast('preset' in patch ? 'Cleared the incompatible result filter.' : 'Cleared the incompatible preset.')
       if ('preset' in patch) delete next.status
       else delete next.preset
     }
@@ -166,7 +167,7 @@ export default function EmailListPage(){
           {pages && total>0 && page<=pages && <Pagination noun="addresses" page={page} pages={pages} size={size} filteredDomainsLength={total}
             onPageChange={page=>change({page})} onSizeChange={size=>change({size})}/>}
         </div> : !list.error && !updating && <div className="text-center py-12">
-          {filtered ? <>No matching addresses. <button className="underline" onClick={reset}>Clear filters</button></>:
+          {filtered ? <>No matching addresses. {preset && <>{presets[preset]} has no matches with these filters. <button className="underline mr-3" onClick={()=>change({preset:''})}>Clear preset</button></>}<button className="underline" onClick={reset}>Clear filters</button></>:
             <Link className="underline" to="/bulk">Upload an email list</Link>}
         </div>}
       </>}

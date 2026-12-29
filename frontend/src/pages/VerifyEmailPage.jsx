@@ -133,6 +133,7 @@ export default function VerifyEmailPage(){
     mutationFn:({address,force})=>verifyEmail(address,force),
     retry:false,
     onSuccess:()=>{
+      client.invalidateQueries({queryKey:['tools','management']})
       for(const key of ['recent-verifications','dashboard-stats','emails','domains','domain-details','job-activity'])
         client.invalidateQueries({queryKey:[key]})
     },

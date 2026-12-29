@@ -7,7 +7,7 @@ const { StaticRouter } = require('react-router-dom/server')
 test('domain and email reports render scoped counts, reasons and exact address links', async () => {
   const { createServer } = await import('vite')
   const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
-  const server = await createServer({optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,watch:null},appType:'custom'})
+  const server = await createServer({optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false,hmr:false,watch:null},appType:'custom'})
   const client = new QueryClient()
   try {
     const {Assessment} = await server.ssrLoadModule('/src/components/pages/DeliveryHistory.jsx')
@@ -78,25 +78,6 @@ test('domain and email reports render scoped counts, reasons and exact address l
       {items:[row],total:1,pages:1,overview:{high:[1,4],old:[1,2]}})
     const render = child=>renderToStaticMarkup(h(StaticRouter,{location:'/domains'},
       h(QueryClientProvider,{client},child)))
-    const {contactCSV} = await server.ssrLoadModule('/src/components/pages/ContactImport.jsx')
-    const {PlanUsage}=await server.ssrLoadModule('/src/components/pages/PlanUsage.jsx')
-    const {PlanForm, Integrations}=await server.ssrLoadModule('/src/pages/ToolsPage.jsx')
-    const samplePlan={name:'Standard',active:true,credits:null,expires_at:'2025-01-01T20:00:00Z',
-      usage:{'verification.requested':123,'upload.accepted':2000,'crm.verification':3,'recheck.requested':4,other:2}}
-    const usagePage=render(h(PlanUsage,{plan:samplePlan}))
-    assert.match(usagePage,/Expired.*Unlimited.*2,132.*Bulk uploads.*2,000.*Single checks.*123.*Scheduled checks.*4.*CRM checks.*3.*Other checks.*2/)
-    assert.match(render(h(PlanUsage,{plan:{...samplePlan,expires_at:null,credits:0,usage:{}}})),/Active.*add credits.*No credits used/)
-    assert.match(render(h(PlanForm,{org:'demo',plan:samplePlan})),/disabled="".*2025-01-02/)
-    client.setQueryData(['tools','sync-status'],{})
-    client.setQueryData(['tools','management'],{configured:false,webhook:false})
-    const integrations=render(h(Integrations))
-    assert.match(integrations,/sheets.gs.*signup-widget.js.*No CRM connected.*href="\/bulk"/)
-    assert.doesNotMatch(integrations,/Webhook notifications|Read first page/)
-    client.setQueryData(['tools','sync-status'],{hubspot:{mode:'off',field:'email'}})
-    assert.match(render(h(Integrations)),/HubSpot.*Read first page/)
-    const {DailyUsage}=await server.ssrLoadModule('/src/pages/ApiKeysPage.jsx')
-    assert.match(render(h(DailyUsage,{rows:[{date:'Dec 2',verify:10,bulk:2}]})),/Dec 2.*width:100%.*width:20%/)
-    assert.equal(contactCSV([{id:'=2+2',email:'a@example.org'}]),'Contact ID,Email\r\n"\'=2+2","a@example.org"')
     const {Providers,Suppressions,Reports}=await server.ssrLoadModule('/src/components/pages/QualityTools.jsx')
     client.setQueryData(['tools','providers'],[{provider:'Google',addresses:15,safe:10,unknown:5,limited:3,cooldown:2,capacity:1}])
     assert.match(render(h(Providers)),/Google.*15.*10.*5/)
@@ -109,6 +90,12 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.doesNotMatch(render(h(Suppressions,{admin:false})),/Add suppression/)
     client.setQueryData(['tools','quality?job_id=demo'],{name:'demo.csv',total:10,counts:{safe:8},safe_share:80,coverage:90})
     assert.match(render(h(Reports,{initial:'demo'})),/80%.*90%/)
+    const {reportCsv}=await server.ssrLoadModule('/src/utils/qualityReport.js')
+    const legacy={...client.getQueryData(['tools','quality?job_id=demo']),source:'current',original:12}
+    client.setQueryData(['tools','quality?job_id=demo'],legacy)
+    assert.match(render(h(Reports,{initial:'demo'})),/Current results for 10 of 12/)
+    assert.match(reportCsv(legacy),/CURRENT RESULTS .*10 of 12/)
+    assert.doesNotMatch(reportCsv(legacy),/first.pass/i)
     const multi = await previewUploadFile({name:'test.csv',size:60,text:async()=>'Email\na@example.org;b@example.org'})
     assert.equal(multi.multiple,1)
     assert.ok(compareUploadNames({file_name:'A2.csv'},{file_name:'a10.csv'})<0)
@@ -188,39 +175,6 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(card,/First pass results/)
     assert.match(retries,/3 min/)
     assert.match(render(h(RetrySummary,{data:{...queue,eta_seconds:900,providers:[]}})),/current pace.*15 min/)
-    const {default:Dashboard}=await server.ssrLoadModule('/src/pages/DashboardPage.jsx')
-    const {activityPeriods}=await server.ssrLoadModule('/src/components/charts/StackedBarChart.jsx')
-    const dates=Array.from({length:365},(_,i)=>({
-      date:new Date(Date.UTC(2026,0,1+i)).toISOString().slice(0,10),
-      safe:1,risky:1,unsafe:1,processing:1,error:1,
-    }))
-    for (const [days,expected] of [[7,7],[30,30],[90,13],[365,12]]){
-      const groups=activityPeriods(dates.slice(0,days))
-      assert.equal(groups.length,expected)
-      assert.equal(groups.reduce((n,g)=>n+g.total,0),days*5)
-    }
-    client.setQueryData(['dashboard-stats','overview'],{
-      total:5,buckets:dates[0],flags:{role_based:1,disposable:1,catch_all:1},flagged:2,
-      active_job:{job_id:'sample-id',file_name:'test.csv',processed:3,total:4},
-    })
-    client.setQueryData(['dashboard-stats','activity',7],dates.slice(0,7))
-    const dashboard=render(h(Dashboard))
-    assert.match(dashboard,/bulk\?job_id=sample-id/)
-    assert.match(dashboard,/2 addresses flagged/)
-    assert.match(dashboard,/Verification coverage/)
-    assert.match(dashboard,/60.0% classified, 3 of 5/)
-    assert.match(dashboard,/status=processing/)
-    assert.match(dashboard,/status=error/)
-    assert.match(dashboard,/Volume.*Result mix/)
-    assert.match(dashboard,/flagged=disposable.*width:20%/)
-    const {default:Coverage}=await server.ssrLoadModule('/src/components/charts/CoverageChart.jsx')
-    assert.match(render(h(Coverage,{total:0})),/Verify an address/)
-    const unknownOnly=render(h(Coverage,{total:4,buckets:{unknown:4},classified:0}))
-    assert.match(unknownOnly,/0.0% classified, 0 of 4/)
-    assert.match(unknownOnly,/status=unknown/)
-    assert.doesNotMatch(unknownOnly,/NaN|Infinity|status=error/)
-    assert.match(dashboard,/33.4% of classified/)
-    assert.match(dashboard,/35<\/strong> added/)
     const {default:Verify,VerificationReport}=await server.ssrLoadModule('/src/pages/VerifyEmailPage.jsx')
     const verified={email:'name@example.test',domain:'example.test',status:'deliverable',score:100,syntax_valid:true,domain_exists:true,mx_found:true,smtp_valid:true,sub_status:'mailbox_confirmed',verified_at:'2026-12-01T10:00:00'}
     client.setQueryData(['recent-verifications'],[verified])

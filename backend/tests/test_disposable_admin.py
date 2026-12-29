@@ -37,8 +37,8 @@ def app(monkeypatch):
     engine = MagicMock()
     db = engine.connect.return_value.__aenter__.return_value
     def lookup(statement, params):
-        assert set(statement.compile().params) == set(params) == {"org_id", "address"}
-        email = params["address"]
+        assert set(statement.compile().params) == set(params) == {"digest", "now"}
+        email = next(row[0]["email"] for key, row in sessions.items() if auth.token_digest(key) == params["digest"])
         role = "member" if email == "member@example.org" else "admin"
         return SimpleNamespace(first=lambda: SimpleNamespace(role=role, salt="salt"))
     db.execute = AsyncMock(side_effect=lookup)

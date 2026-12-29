@@ -44,6 +44,19 @@ async def test_password_reset(monkeypatch):
             return {"Authorization": "Bearer " + (await login(slug, original)).json()["token"]}
 
         north, south = await session("north"), await session("south")
+        auth.sessions.clear()
+        assert (await client.get("me", headers=north)).json()["organization"] == "north"
+        temporary = await session("north")
+        assert (await client.post("logout", headers=temporary)).status_code == 204
+        auth.sessions.clear()
+        assert (await client.get("me", headers=temporary)).status_code == 401
+        expired = await session("north")
+        async with engine.begin() as db:
+            digest = auth.token_digest(expired["Authorization"].split()[1])
+            await db.execute(auth.tickets.update().where(auth.tickets.c.digest == digest)
+                             .values(expires_at=auth.utc_now_naive()))
+        auth.sessions.clear()
+        assert (await client.get("me", headers=expired)).status_code == 401
         missing = await client.post("forgot-password", json=dict(account, organization="missing"))
         send.assert_not_called()
         sent = await client.post("forgot-password", json=account)

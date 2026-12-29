@@ -51,6 +51,14 @@ export function PlanUsage({plan, refresh, refreshing}) {
         </div>)}
       </dl>
     </section>
+    {plan.recent?.length>0 && <details className="card lg:col-span-2">
+      <summary className="cursor-pointer font-medium">Recent credit usage (IST)</summary>
+      <ol>{plan.recent.map(({action,units,created_at},i)=><li key={i} className="flex flex-wrap gap-3 justify-between border-t py-2">
+        <time>{formatDateTimeShortIST(created_at)}</time>
+        <span>{categories.find(([key])=>key===action)?.[1] || 'Other checks'}</span>
+        <strong>{number(units)} {units===1?'credit':'credits'}</strong>
+      </li>)}</ol>
+    </details>}
     <p className="lg:col-span-2 text-[var(--foreground-muted)]">Each accepted check costs one credit, including cached and inconclusive results. Uploads count unique addresses per file. Automatic SMTP retries are free.</p>
   </div>
 }

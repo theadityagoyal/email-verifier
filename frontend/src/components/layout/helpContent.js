@@ -170,7 +170,7 @@ export function buildGuides(admin) {
       ...(admin ? [health] : []),
       ['Suppression list and email presets', 'Admins can block an address or exact domain. Complaints, trap reports and hard bounces also block Safe exports. In Email List select a preset to filter the counts, table and CSV. Choosing an incompatible result clears the preset. Public versus custom domains are estimates, not proof of business ownership.',
         'An unsubscribed contact can still be Safe. The contact is excluded from Safe exports, but remains in full analysis CSVs.'],
-      ['Quality report and Compare lists', 'Choose completed uploads with saved snapshots. Download the quality report as PDF or CSV. The score is the percentage of first-pass addresses that were Safe and have no current block. Comparison CSVs show changes by address.',
+      ['Quality report and Compare lists', 'Choose completed uploads. Older files without snapshots use available current results. Download the quality report as PDF or CSV. The score is the percentage of reported addresses that were Safe and have no current block. Comparison CSVs show changes by address.',
         'Changed means a contact appears in both files with a different result. Common includes changed and unchanged contacts.'],
       ...(admin ? [
         ['Scheduled Checks and Activity Logs', 'Set a recheck age and review the next scan time. Each scheduled request uses one credit. If a server destination is configured, admins can enable webhook notifications in Integrations.',

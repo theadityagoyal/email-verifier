@@ -21,12 +21,12 @@ def automatic_block(address, reason):
 
 
 def blocked():
-    def listed(column):
-        return exists(select(Suppression.id).where(
-            Suppression.organization_id == Email.organization_id, Suppression.target == column))
-    return or_(listed(Email.email), listed(Email.domain), exists(select(DeliveryFeedback.id).where(
-        DeliveryFeedback.organization_id == Email.organization_id,
-        DeliveryFeedback.email_id == Email.id, DeliveryFeedback.outcome.in_(BLOCKING))))
+    org = organization_id()
+    targets = select(Suppression.target).where(Suppression.organization_id == org)
+    feedback = select(DeliveryFeedback.email_id).where(
+        DeliveryFeedback.organization_id == org, DeliveryFeedback.outcome.in_(BLOCKING))
+    return or_(Email.email.in_(targets), Email.domain.is_not(None) & Email.domain.in_(targets),
+               Email.id.in_(feedback))
 
 
 def export_policy(query, status, preset):

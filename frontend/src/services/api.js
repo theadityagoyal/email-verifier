@@ -16,9 +16,7 @@ apiEnhanced.interceptors.request.use(
   (config) => {
     Object.assign(config.headers, sessionHeaders())
     if (isDevelopment()) {
-      console.debug(`[API Request] ${config.method.toUpperCase()} ${config.url}`, {
-        params: config.params,
-      })
+      console.debug(`[API Request] ${config.method.toUpperCase()}`)
     }
     return config
   },
@@ -31,7 +29,7 @@ apiEnhanced.interceptors.request.use(
 apiEnhanced.interceptors.response.use(
   (response) => {
     if (isDevelopment()) {
-      console.debug(`[API Response] ${response.config.method.toUpperCase()} ${response.config.url}`, {
+      console.debug(`[API Response] ${response.config.method.toUpperCase()}`, {
         status: response.status,
       })
     }
@@ -39,9 +37,8 @@ apiEnhanced.interceptors.response.use(
   },
   (error) => {
     if (isDevelopment()) {
-      console.error(`[API Error] ${error.config?.method?.toUpperCase() || 'UNKNOWN'} ${error.config?.url || 'unknown'}`, {
+      console.error(`[API Error] ${error.config?.method?.toUpperCase() || 'UNKNOWN'}`, {
         status: error.response?.status,
-        message: error.message,
         code: error.code,
       })
     }

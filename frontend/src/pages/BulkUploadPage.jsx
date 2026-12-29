@@ -200,6 +200,7 @@ export default function BulkUploadPage() {
       setSearch(''); setDateFilter('all'); setStatusFilter('all'); setSortBy('status'); setPage(1)
       setJobs(prev => [newJob, ...prev.filter(job=>job.job_id!==newJob.job_id)]);
       setPolling(prev => ({ ...prev, [newJob.job_id]: true }));
+      queryClient.invalidateQueries({queryKey:['tools','management']})
       for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
       toast.success('File uploaded successfully!');
     },
@@ -282,12 +283,15 @@ export default function BulkUploadPage() {
       if (!pending.length) return
       try {
         running = true
-        const latest = pending.length === 1
-          ? [await getJobStatus(pending[0].job_id)]
-          : normalizeJobsList(await listJobs({offset:0,size:Math.min(500,jobsRef.current.length)}))
+        const latest = []
+        for (let i=0; i<pending.length && !stopped; i+=40) {
+          const batch=pending.slice(i,i+40)
+          const ids=batch.map(job=>job.job_id).join(',')
+          latest.push(...normalizeJobsList(await listJobs({ids,size:batch.length})))
+        }
         if (stopped) return
         const updates = new Map(latest.filter(j=>j.status==='completed').map(j=>[j.job_id,j]))
-        setJobs(prev=>prev.map(j=>j.retry_pending && updates.has(j.job_id)?updates.get(j.job_id):j))
+        setJobs(prev=>prev.map(j=>j.status==='completed' && j.retry_pending && updates.has(j.job_id)?updates.get(j.job_id):j))
       } catch(err){ reportError('BulkUploadPage.retryProgress',err) }
       finally { running = false }
     },60000)

@@ -77,7 +77,7 @@ logger = get_logger(__name__)
 BATCH_SIZE = 50
 
 # Polling interval in seconds.
-POLL_INTERVAL = 10
+POLL_INTERVAL = 5
 RECOVERY_INTERVAL = 30
 
 # Max concurrent retry verifications (subset of executor workers).
@@ -135,6 +135,15 @@ async def _fetch_due_retries(db: AsyncSession, limit: int = BATCH_SIZE) -> List[
     routes = (await db.execute(select(q.mx_host, func.min(q.next_retry_at))
         .where(*due).group_by(q.mx_host).order_by(func.min(q.next_retry_at), q.mx_host))).all()
     org = organization_id()
+    # Defer paused hosts without charging attempts or leasing their rows.
+    paused = {}
+    for host, _ in routes:
+        delay = budget_for(host).pause_seconds()
+        if delay:
+            paused.setdefault(int(delay) + 1, []).append(host)
+    for seconds, hosts in paused.items():
+        await db.execute(update(q).where(*due, q.mx_host.in_(hosts))
+                         .values(next_retry_at=now + timedelta(seconds=seconds)))
     lanes = _provider_order(routes, _last_lane.get(org))
     selected = []
     for i, (name, hosts) in enumerate(lanes):
@@ -175,7 +184,7 @@ async def _claim_due_retries(limit: int) -> List[SimpleNamespace]:
             return []
         rows = await _fetch_due_retries(db, limit=limit)
         if not rows:
-            await db.rollback()
+            await db.commit()
             return []
 
         # Move cooling routes out of the due window without spending attempts.
@@ -692,6 +701,7 @@ async def _poll_loop() -> None:
     while not _retry_scheduler_stop.is_set():
         cycle_start = time.monotonic()
         picked = False
+        full = False
 
         try:
             orgs = sorted(organization_ids())
@@ -717,13 +727,14 @@ async def _poll_loop() -> None:
                                 _submit_entry(executor, entry)
                             # Don't wait — results are handled by _retry_one + done-callbacks.
                     else:
+                        full = True
                         logger.debug("greylist_retry_poll_skipped_inflight_full", inflight=inflight)
         except Exception as exc:
             logger.error("greylist_retry_poll_error", error=str(exc), exc_info=True)
 
         # Sleep until next poll, but respect stop signal
         elapsed = time.monotonic() - cycle_start
-        interval = POLL_INTERVAL if picked or _recovery_after else 30
+        interval = 2 if full else POLL_INTERVAL if picked or _recovery_after else 30
         _retry_scheduler_stop.wait(max(0.1, interval - elapsed))
         for lane, until in list(_recovery_after.items()):
             if until <= time.monotonic():

@@ -1,6 +1,8 @@
-"""Self-service organization creation and single-worker bearer sessions."""
+"""Self-service organization creation and durable bearer sessions."""
 import asyncio
 import hashlib
+from datetime import timedelta
+from utils.timezone import utc_now_naive
 import ipaddress
 import socket
 import logging
@@ -16,7 +18,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from accounts import password_hash
 from models.database import api_engine
-from models.identity import organizations, users
+from models.identity import organizations, users, workspace_sessions as tickets
 from models.tenant import current_org
 from services import reset_mail
 from utils.config import settings
@@ -28,7 +30,7 @@ limiter = RateLimiter()
 sessions = {}
 lifetime = 12 * 60 * 60
 reset_lifetime = 15 * 60
-# One active link per account in the same worker that owns login sessions.
+# One active link per account per worker.
 pending_resets = {}
 _account_locks = WeakValueDictionary()
 _delivery_locks = WeakValueDictionary()
@@ -101,12 +103,27 @@ def issue(response, org_id, slug, name, email, role, salt):
     return {**profile, "token": token, "expires_in": lifetime}
 
 
-_session_account = select(users.c.role, users.c.salt).where(
-    users.c.organization_id == bindparam("org_id"), users.c.email == bindparam("address"))
+def token_digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+async def persist(db, user_id, result, salt):
+    now = utc_now_naive()
+    await db.execute(tickets.delete().where(tickets.c.expires_at <= now))
+    await db.execute(tickets.insert().values(
+        digest=token_digest(result["token"]), user_id=user_id, role=result["role"],
+        salt=salt, expires_at=now + timedelta(seconds=lifetime)))
+
+
+_session_account = (select(users.c.role, users.c.salt, users.c.email, users.c.organization_id,
+                           organizations.c.slug, organizations.c.name, tickets.c.expires_at)
+    .select_from(tickets.join(users).join(organizations))
+    .where(tickets.c.digest == bindparam("digest"), tickets.c.expires_at > bindparam("now"),
+           tickets.c.salt == users.c.salt, tickets.c.role == users.c.role))
 _pending_checks = {}
 
 
-async def _lookup_session(batch, profile):
+async def _lookup_session(batch):
     # Concurrent requests for the same session can wait for one connection.
     # Stop accepting joiners BEFORE the SELECT, so a later request never
     # reuses an earlier snapshot of the user's role or password salt.
@@ -117,7 +134,7 @@ async def _lookup_session(batch, profile):
                     if _pending_checks.get(batch) is asyncio.current_task():
                         _pending_checks.pop(batch)
                     return (await db.execute(_session_account, {
-                        "org_id": profile["organization_id"], "address": profile["email"],
+                        "digest": token_digest(batch[1]), "now": utc_now_naive(),
                     })).first()
             except DBAPIError as exc:
                 # Retry only this read on a fresh connection. A later request
@@ -135,16 +152,23 @@ async def require_session(token: HTTPAuthorizationCredentials | None = Depends(b
     key = token.credentials if token else ""
     session = sessions.get(key)
     invalid = HTTPException(401, "Sign in to your workspace", headers={"WWW-Authenticate": "Bearer"})
-    if not session or session[1] <= time.monotonic():
+    if not key or (session and session[1] <= time.monotonic()):
         sessions.pop(key, None)
         raise invalid
-    profile, expiry, salt = session
     batch = (asyncio.get_running_loop(), key)
     lookup = _pending_checks.get(batch)
     if lookup is None:
-        lookup = asyncio.create_task(_lookup_session(batch, profile))
+        lookup = asyncio.create_task(_lookup_session(batch))
         _pending_checks[batch] = lookup
     account = await asyncio.shield(lookup)
+    if not session:
+        if not account:
+            raise invalid
+        remaining = (account.expires_at - utc_now_naive()).total_seconds()
+        restored = dict(organization_id=account.organization_id, organization=account.slug,
+                        name=account.name, email=account.email, role=account.role)
+        session = sessions.setdefault(key, (restored, time.monotonic()+remaining, account.salt))
+    profile, expiry, salt = session
     if (not account or account.role != profile["role"] or account.salt != salt
             or sessions.get(key) is not session or expiry <= time.monotonic()):
         sessions.pop(key, None)
@@ -241,6 +265,7 @@ async def change_password(owner, salt, hashed, invalid):
         )
         if changed.rowcount != 1:
             raise invalid
+        await db.execute(tickets.delete().where(tickets.c.user_id == owner.id))
     for key, (profile, _, _) in list(sessions.items()):
         if profile["organization_id"] == owner.organization_id and profile["email"] == owner.email:
             sessions.pop(key, None)
@@ -257,10 +282,12 @@ async def signup(payload: Signup, request: Request, response: Response):
         async with api_engine.begin() as db:
             result = await db.execute(organizations.insert().values(name=name, slug=payload.organization))
             org_id = result.inserted_primary_key[0]
-            await db.execute(users.insert().values(organization_id=org_id, role="admin", **account))
+            user = await db.execute(users.insert().values(organization_id=org_id, role="admin", **account))
+            issued = issue(response, org_id, payload.organization, name, account["email"], "admin", account["salt"])
+            await persist(db, user.inserted_primary_key[0], issued, account["salt"])
     except IntegrityError:
         raise HTTPException(409, "Organization ID already registered. Sign in or contact its administrator.") from None
-    return issue(response, org_id, payload.organization, name, account["email"], "admin", account["salt"])
+    return issued
 
 
 @router.post("/login")
@@ -281,7 +308,10 @@ async def login(payload: Login, request: Request, response: Response):
                 users.c.id == row.id, users.c.organization_id == row.organization_id))
         if current_salt != row.salt:
             raise HTTPException(401, "Password changed. Sign in again.")
-        return issue(response, row.organization_id, row.slug, row.name, row.email, row.role, row.salt)
+        issued = issue(response, row.organization_id, row.slug, row.name, row.email, row.role, row.salt)
+        async with api_engine.begin() as db:
+            await persist(db, row.id, issued, row.salt)
+        return issued
 
 
 @router.get("/me")
@@ -292,6 +322,8 @@ async def me(response: Response, key: str = Depends(require_session)):
 
 @router.post("/logout", status_code=204)
 async def logout(key: str = Depends(require_session)):
+    async with api_engine.begin() as db:
+        await db.execute(tickets.delete().where(tickets.c.digest == token_digest(key)))
     sessions.pop(key, None)
 
 

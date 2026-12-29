@@ -36,6 +36,24 @@ function Activity(){
 }
 
 export function PlanForm({org,plan}) {
+  const [draft,setDraft]=useState(org)
+  const [target,setTarget]=useState(org)
+  const selected=draft.trim().toLowerCase()
+  const external=target!==org
+  const query=useTool('plan?organization='+encodeURIComponent(target),external && target===selected)
+  const terms=external ? query.data : plan
+  return <div className="space-y-3 pt-4">
+    <form className="flex flex-wrap items-end gap-2" onSubmit={e=>{e.preventDefault();setTarget(selected)}}>
+      <label className="grid gap-1">Organization ID<input className={field} value={draft} onChange={e=>setDraft(e.target.value)} maxLength={48} required/></label>
+      <button className={primary} disabled={!selected || selected===target}>Load plan</button>
+    </form>
+    {selected===target && (external && (query.isFetching || query.isError)
+      ? <State query={query}/>
+      : terms && <PlanEditor key={[target,terms.name,terms.active,terms.expires_at,terms.credits==null].join('|')} org={target} plan={terms}/>)}
+  </div>
+}
+
+function PlanEditor({org,plan}) {
   const [unlimited,setUnlimited]=useState(plan.credits==null)
   const expiry=plan.expires_at ? parseUTC(plan.expires_at).toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'}) : ''
   const [ask,dialog]=useActionDialog()
@@ -55,9 +73,9 @@ export function PlanForm({org,plan}) {
   return <section className="card space-y-4">
     {dialog}
     <h2 className="font-semibold">Platform administrator · Manual plan assignment</h2>
-    <p>Enter the target workspace and all terms. Switching from unlimited starts a zero balance before the top-up. Blank expiry removes the previous expiry.</p>
+    <p>Current balance for <strong>{org}</strong> is {plan.credits?.toLocaleString() ?? "unlimited"}. Switching from unlimited starts a zero balance before the top-up. Blank expiry removes the previous expiry.</p>
     <form className="grid sm:grid-cols-2 gap-4" onSubmit={submit}>
-      <label className="grid gap-1">Organization ID<input className={field} defaultValue={org} name="organization" required/></label>
+      <input type="hidden" value={org} name="organization"/>
       <label className="grid gap-1">Plan name<input className={field} name="name" required maxLength={64} defaultValue={plan.name}/></label>
       <label className="grid gap-1">Add credits<input className={field} type="number" min="0" max="1000000000" name="add_credits" disabled={unlimited} defaultValue="0" required/></label>
       <label className="grid gap-1">Valid through (IST)<input className={field} type="date" name="expires_at" defaultValue={expiry}/></label>
@@ -80,7 +98,7 @@ function Management({tab,org}){
     {p.platform && <>
       <details className="card">
         <summary className="font-medium cursor-pointer">Manage workspace plans</summary>
-        <PlanForm key={[p.name,p.active,p.expires_at,p.credits==null].join('|')} org={org} plan={p}/>
+        <PlanForm org={org} plan={p}/>
       </details>
       <Operations/>
     </>}

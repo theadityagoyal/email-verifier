@@ -99,21 +99,25 @@ async def snapshot(db, job_id):
         raise HTTPException(404, "Upload not found")
     if job.status.value != "completed":
         raise HTTPException(409, "Choose a completed upload.")
-    if not await db.scalar(select(JobResult.id).where(JobResult.job_id == job_id).limit(1)):
-        raise HTTPException(409, "This upload has no saved first-pass results.")
-    return job
+    from .email_reports import _upload_scope
+    saved = await db.scalar(select(func.count(JobResult.id)).where(JobResult.job_id == job_id))
+    scope = None if saved and saved == job.total else await _upload_scope(job_id=job_id, db=db)
+    return job, scope
 
 
 @router.get("/quality")
 async def quality(job_id: str, db=Depends(get_db)):
-    job = await snapshot(db, job_id)
+    job, scope = await snapshot(db, job_id)
     from services.list_quality import quality_summary
-    return await quality_summary(db, job)
+    return await quality_summary(db, job, scope)
 
 
-def comparison(a, b):
+def comparison(a, b, scopes=(None, None)):
     def side(job, first):
         from sqlalchemy import literal
+        scope = scopes[first - 1]
+        if scope is not None:
+            return select(Email.email, literal(first).label("side"), Email.verdict.label("bucket")).where(scope)
         return select(JobResult.email, literal(first).label("side"), JobResult.bucket).where(JobResult.job_id == job)
     items = union_all(side(a, 1), side(b, 2)).subquery()
     old = func.max(case((items.c.side == 1, items.c.bucket)))
@@ -128,17 +132,19 @@ def comparison(a, b):
 async def compare(before: str, after: str, download: bool = False, db=Depends(get_db)):
     if before == after:
         raise HTTPException(422, "Choose two different uploads.")
-    jobs = [await snapshot(db, key) for key in (before, after)]
-    stmt = comparison(before, after)
+    jobs, scopes = zip(*[await snapshot(db, key) for key in (before, after)])
+    sources = ["current" if scope is not None else "first_pass" for scope in scopes]
+    stmt = comparison(before, after, scopes)
     if download:
         def serialize(row):
             data = dict(row._mapping)
             if data["email"].lstrip().startswith(("=", "+", "-", "@")):
                 data["email"] = "'" + data["email"]
+            data["previous_source"], data["current_source"] = sources
             return data
-        return await _csv_export(db, stmt, ["email", "previous", "current", "change"],
+        return await _csv_export(db, stmt, ["email", "previous", "current", "change", "previous_source", "current_source"],
                                  serialize, "comparison.csv", False)
     result = stmt.subquery()
     counts = dict((await db.execute(select(result.c.change, func.count()).group_by(result.c.change))).all())
-    return dict(counts=counts, common=counts.get("changed", 0)+counts.get("unchanged", 0),
+    return dict(sources=sources, originals=[j.total for j in jobs], counts=counts, common=counts.get("changed", 0)+counts.get("unchanged", 0),
                 duplicates=[j.duplicate_emails_removed for j in jobs])

@@ -81,7 +81,10 @@ async def management(admin=Depends(require_admin), db=Depends(get_db)):
     usage = (await db.execute(select(Activity.action, func.sum(Activity.units))
         .where(Activity.created_at >= now - timedelta(days=30), Activity.units > 0)
         .group_by(Activity.action))).all()
-    return dict(name=plan.name if plan else "Standard", credits=plan.credits if plan else None,
+    recent = (await db.execute(select(Activity.action, Activity.units, Activity.created_at)
+        .where(Activity.created_at >= now - timedelta(days=30), Activity.units > 0)
+        .order_by(Activity.id.desc()).limit(10))).mappings().all()
+    return dict(recent=[dict(r) for r in recent], name=plan.name if plan else "Standard", credits=plan.credits if plan else None,
                 active=not plan or plan.active, expires_at=plan.expires_at if plan else None,
                 platform=is_platform_admin(admin), configured=bool(destination()),
                 webhook=bool(plan and plan.webhook), days=plan.recheck_days if plan else None,
@@ -112,6 +115,18 @@ async def automation(data: Automation, admin=Depends(require_admin), db=Depends(
               f"Recheck age: {plan.recheck_days or 'off'}, webhook: {plan.webhook}")
     await db.commit()
     return {"saved": True}
+
+
+@router.get("/plan", dependencies=[Depends(require_platform_admin)])
+async def target_plan(organization: str, db=Depends(get_db)):
+    org = await db.scalar(select(organizations.c.id).where(organizations.c.slug == organization))
+    if not org:
+        raise HTTPException(404, "Organization not found")
+    with organization_scope(org):
+        async with ApiSession() as target:
+            plan = await target.scalar(select(Subscription))
+            return dict(name=plan.name if plan else "Standard", credits=plan.credits if plan else None,
+                        active=not plan or plan.active, expires_at=plan.expires_at if plan else None)
 
 
 @router.post("/plan")

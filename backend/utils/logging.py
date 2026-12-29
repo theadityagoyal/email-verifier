@@ -1,9 +1,20 @@
 import logging
 import sys
+import re
 
 import structlog
 from structlog import dev, processors, stdlib
 from utils.config import settings
+
+
+class PrivateFormatter(logging.Formatter):
+    # Redact the rendered line including exception text and URL-encoded input.
+    address = re.compile(r"""[^\s"'<>/?,:;=&]{1,320}(?:@|%40)[^\s"'<>/?,:;=&]+""", re.I)
+    query = re.compile(r"""(/[^\s?"']*)\?[^\s"']+""")
+
+    def format(self, record):
+        line = self.query.sub(r"\1?[hidden]", super().format(record))
+        return self.address.sub("[email]", line)
 
 
 def configure_logging() -> None:
@@ -22,6 +33,10 @@ def configure_logging() -> None:
         level=log_level,
         stream=sys.stdout,
     )
+
+    for name in ("", "uvicorn", "uvicorn.error", "uvicorn.access"):
+        for handler in logging.getLogger(name).handlers:
+            handler.setFormatter(PrivateFormatter())
 
     # Choose renderer based on environment
     if settings.DEBUG:

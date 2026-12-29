@@ -20,12 +20,13 @@ export function recommendations(data) {
   ].filter(([,count])=>count>0)
 }
 
-export const explanation = 'Quality score = first-pass Safe addresses without current blocks / all results x 100.'
+export const explanation = data => 'Quality score = '+(data.source==='current'?'current':'first-pass')+' Safe addresses without current blocks / all results x 100.'
+const source = data => data.source==='current' ? 'CURRENT RESULTS ('+data.total+' of '+data.original+')' : 'FIRST PASS'
 const note = 'Counts can overlap. Check current results and consent before sending.'
 
 export function reportCsv(data) {
-  const rows = [['Metric','Count or value'], ...Object.entries(reportMetrics(data)),
-    ...recommendations(data).map(([label,count])=>[label,count]), [explanation,''],[note,'']]
+  const rows = [['Metric','Count or value'], ['Source',source(data)], ...Object.entries(reportMetrics(data)),
+    ...recommendations(data).map(([label,count])=>[label,count]), [explanation(data),''],[note,'']]
   return rows.map(row=>row.join(',')).join('\r\n')+'\r\n'
 }
 
@@ -39,7 +40,7 @@ export async function reportPdf(data) {
   const draw = (text,x,y,size=11,heading=false)=>page.drawText(String(text),{
     x,y,size,color:heading?violet:ink,...(heading?{font:bold}:{}),
   })
-  draw('EMAIL VERIFIER    /    FIRST PASS',42,786,10,true)
+  draw('EMAIL VERIFIER    /    '+source(data),42,786,10,true)
   draw('List quality report',42,746,26,true)
   draw(data.name.replace(/[^ -~]/g,'?').slice(0,72),42,720,9)
   let y=680
@@ -56,7 +57,7 @@ export async function reportPdf(data) {
   const actions=recommendations(data)
   if (!actions.length) draw('No flagged actions for this upload.',42,y)
   actions.forEach(([label,count])=>line(label,count))
-  draw(explanation,42,84,10)
+  draw(explanation(data),42,84,10)
   draw(note,42,64,10)
   return doc.save()
 }

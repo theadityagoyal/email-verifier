@@ -120,6 +120,33 @@ def test_quality_snapshot_after_address_deletion(engine):
         assert not db.execute(quality_query("q")).all()
 
 
+def test_legacy_quality_and_mixed_comparison(engine):
+    from services.list_quality import quality_query
+    scope = Email.job_id == "old"
+    with organization_scope(1), WorkspaceSession(engine) as db:
+        db.add(Email(id=7, job_id="old", email="a@example.org", domain="example.org",
+                     status="verified", reason_code="SMTP_RATE_LIMITED"))
+        db.add(JobResult(job_id="new", email="a@example.org", bucket="unsafe", payload={}))
+        db.add(Suppression(target="example.org", reason="manual"))
+        db.commit()
+        row = db.execute(quality_query("old", scope)).one()
+        assert row.bucket == "safe" and row.limited == row.suppressed == 1
+        assert db.execute(comparison("old", "new", (scope, None))).one().change == "changed"
+    with organization_scope(2), WorkspaceSession(engine) as db:
+        assert not db.execute(quality_query("old", scope)).all()
+        assert not db.execute(comparison("old", "new", (scope, None))).all()
+
+
+def test_log_privacy():
+    import logging
+    from utils.logging import PrivateFormatter
+    message = "GET /emails?address=hidden%%40demo.test&search=secret HTTP/1.1 %s other%%40demo.org"
+    record = logging.LogRecord("example", 20, "", 1, message, ("test@example.org",), None)
+    line = PrivateFormatter().format(record)
+    assert "secret" not in line and "@" not in line and "%40" not in line
+    assert "GET /emails" in line
+
+
 def test_snapshot_differences(engine):
     with organization_scope(1), WorkspaceSession(engine) as db:
         for job, entries in [("a",["same","changed","old"]), ("b",["same","changed","new"])]:

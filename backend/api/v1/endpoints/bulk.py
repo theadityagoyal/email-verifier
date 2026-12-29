@@ -315,14 +315,19 @@ async def bulk_upload(
 
 @router.get("/jobs", response_model=list[JobStatusResponse])
 @cached_read(5)
-async def list_jobs(offset: int = Query(0, ge=0), size: int = Query(500, ge=1, le=500), search: str = "", db: AsyncSession = Depends(get_db)):
+async def list_jobs(offset: int = Query(0, ge=0), size: int = Query(500, ge=1, le=500), search: str = "", db: AsyncSession = Depends(get_db), ids: str = ""):
     """
     Return all bulk upload jobs ordered by newest first.
     Used by the frontend to restore upload history after refresh/navigation.
     Limited to 500 jobs per page to prevent unbounded query growth.
     """
+    keys = ids.split(",") if ids else []
+    if len(keys) > 40 or any(not key or len(key) > 64 for key in keys):
+        raise HTTPException(422, "Choose up to 40 upload IDs.")
     try:
         stmt = select(Job)
+        if keys:
+            stmt = stmt.where(Job.job_id.in_(keys))
         if search.strip():
             term = search.strip()
             stmt = stmt.where(Job.file_name.contains(term, autoescape=True) |

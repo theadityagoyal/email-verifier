@@ -15,7 +15,7 @@ export const field = 'rounded-lg border bg-[var(--card)] p-2.5 text-sm max-w-ful
 export const primary = 'rounded-lg bg-violet-700 hover:bg-violet-800 text-white px-4 py-2.5 font-medium disabled:opacity-50'
 
 export function useTool(path, enabled=true) {
-  return useQuery({queryKey:['tools',path],queryFn:()=>toolRequest(path),enabled,retry:false,staleTime:10000})
+  return useQuery({queryKey:['tools',path],queryFn:()=>toolRequest(path),enabled,retry:false,staleTime:10000,refetchInterval:path==="management"?30000:false})
 }
 export function useChange() {
   const client = useQueryClient()
@@ -155,20 +155,25 @@ export function Reports({compare=false,initial=''}){
   const c=data?.counts || {}
   return <section className="card space-y-4 print-report">
     <h2 className="text-lg font-semibold">{compare?'Compare lists':'List quality report'}</h2>
-    <p>Choose {compare?'two completed uploads':'a completed upload'} with saved first-pass results. Retries do not change the original snapshot.</p>
+    <p>Choose {compare?'two completed uploads':'a completed upload'}. Older uploads without a complete snapshot use current results.</p>
     {compare && <h3 className="font-semibold">Previous list</h3>}
     <UploadFilter completedOnly id={before} onChange={setBefore}/>
     {compare && <><h3 className="font-semibold">New list</h3><UploadFilter completedOnly id={after} onChange={setAfter}/></>}
     {compare && before && before===after && <p role="alert">Choose two different uploads.</p>}
     <State query={query}/>
+    {data && compare && data.sources?.includes('current') && <aside role="status">
+      {data.sources.map((source,i)=><p key={i}>{i?'New':'Previous'} list uses {source==='current'?'current results':'first-pass results'} ({data.common+(i?c.added||0:c.removed||0)} of {data.originals[i]} addresses).</p>)}
+      Missing records can affect added and removed counts. Changes do not show historical trends.
+    </aside>}
     {data && (compare ? <>
       <Metrics values={{Common:data.common,Added:c.added||0,Removed:c.removed||0,'Changed result':c.changed||0,Unchanged:c.unchanged||0,
         'Previous duplicates':data.duplicates[0],'New duplicates':data.duplicates[1]}}/>
       <button className={primary} onClick={()=>downloadComparison(params).catch(()=>toast.error('Comparison export failed'))}>Download comparison CSV</button>
     </> : <>
       <h3 className="font-medium break-all">{data.name}</h3>
+      {data.source==='current' && <p role="status">Current results for {data.total} of {data.original} addresses. Original results unavailable.</p>}
       <Metrics values={reportMetrics(data)}/>
-      <p>{explanation} Coverage includes Safe, Risky and Unsafe. Counts may overlap.</p>
+      <p>{explanation(data)} Coverage includes Safe, Risky and Unsafe. Counts may overlap.</p>
       <h3 className="font-semibold">Recommended actions</h3>
       {!recommendations(data).length && <p>No flagged actions for this upload.</p>}
       {recommendations(data).map(([label,count,filter])=>{
@@ -179,7 +184,7 @@ export function Reports({compare=false,initial=''}){
           {label}<strong>{count.toLocaleString()}</strong>
         </Link>
       })}
-      <p>Links open current records. Retry results may have changed since the first pass.</p>
+      <p>Links open current records, including any later retries.</p>
       <div className="flex flex-wrap gap-4 items-center no-print">
         {['pdf','csv'].map(format=><button key={format} className={primary}
           onClick={()=>downloadReport(data,format).catch(()=>toast.error('Report download failed'))}>

@@ -5,7 +5,8 @@ import time
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func, delete, text
+from .dashboard_common import IST_OFFSET, _day_start
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.database import get_db
@@ -168,15 +169,16 @@ async def get_api_key_usage(
     """Daily call counts for the last `days` days, split by endpoint (verify/bulk)."""
     key = await _get_key_or_404(db, prefix, lock=False)
 
-    start_date = utc_now_naive() - timedelta(days=days)
+    start_date = _day_start(days, utc_now_naive()) - IST_OFFSET
     rows = (
         await db.execute(
             select(
-                func.date(ApiKeyUsageLog.created_at).label("day"),
+                func.date(func.timestampadd(text("MINUTE"), 330, ApiKeyUsageLog.created_at)).label("day"),
                 ApiKeyUsageLog.endpoint,
                 func.count(ApiKeyUsageLog.id),
             )
-            .where(ApiKeyUsageLog.api_key_id == key.id, ApiKeyUsageLog.created_at >= start_date)
+            .where(ApiKeyUsageLog.api_key_id == key.id, ApiKeyUsageLog.created_at >= start_date,
+                   ApiKeyUsageLog.created_at < start_date + timedelta(days=days))
             .group_by("day", ApiKeyUsageLog.endpoint)
             .order_by("day")
         )

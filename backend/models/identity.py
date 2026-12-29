@@ -18,3 +18,12 @@ users = sa.Table(
     sa.Column("role", sa.String(12), nullable=False),
     sa.UniqueConstraint("organization_id", "email", name="uq_workspace_email"),
 )
+
+workspace_sessions = sa.Table(
+    "workspace_sessions", directory,
+    sa.Column("digest", sa.String(64), primary_key=True),
+    sa.Column("user_id", sa.BigInteger, sa.ForeignKey("workspace_users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("salt", sa.String(32), nullable=False),
+    sa.Column("role", sa.String(12), nullable=False),
+    sa.Column("expires_at", sa.DateTime, nullable=False, index=True),
+)
