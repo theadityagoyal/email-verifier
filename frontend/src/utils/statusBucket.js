@@ -5,7 +5,7 @@
  * (which mirrors dashboard.py's bucket_case() and _verdict() logic exactly)
  *
  * This module:
- * - Exposes sync functions getStatusBucket(), getBucketLabel(), getBucketIcon()
+ * - Exposes sync functions getStatusBucket(), getBucketLabel()
  *   (call-site API unchanged — no Promise returned)
  * - Loads config asynchronously at bootstrap via ensureConfigLoaded()
  * - Falls back to embedded defaults (identical to backend at build time) if fetch fails
@@ -51,15 +51,6 @@ const EMBEDDED_DEFAULTS = {
     error: "Verification Error",
     cancelled: "Cancelled",
     unknown: "Unknown",
-  },
-  bucketIcons: {
-    safe: "CheckCircle2",
-    risky: "AlertTriangle",
-    unsafe: "XCircle",
-    processing: "Loader2",
-    error: "AlertOctagon",
-    cancelled: "Ban",
-    unknown: "HelpCircle",
   },
   domainVerdicts: {
     lowSample: "Low Sample",
@@ -135,16 +126,6 @@ export function getStatusBucket({ status, disposable, role_based, catch_all }) {
 export function getBucketLabel(bucket) {
   return moduleConfig.bucketLabels[bucket] || moduleConfig.bucketLabels.unknown || "Unknown";
 }
-
-/**
- * Get Lucide icon name for a bucket.
- * @param {string} bucket - 'safe'|'risky'|'unsafe'|'unknown'|'processing'|'error'|...
- * @returns {string} - Lucide icon component name
- */
-export function getBucketIcon(bucket) {
-  return moduleConfig.bucketIcons[bucket] || moduleConfig.bucketIcons.unknown || "HelpCircle";
-}
-
 
 /**
  * Export config getters for advanced use (not needed by most components).

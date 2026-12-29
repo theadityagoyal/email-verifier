@@ -1,6 +1,5 @@
-import { lazy, Suspense, useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import {
@@ -57,9 +56,7 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <motion.div
-        initial={{ opacity: 0, scale: 0.96 }}
-        animate={{ opacity: 1, scale: 1 }}
+      <div
         className="card w-full max-w-md"
       >
         <div className="flex items-center justify-between mb-4">
@@ -161,7 +158,7 @@ function CreateKeyModal({ onClose, onCreated, onAuthError }) {
             </div>
           </form>
         )}
-      </motion.div>
+      </div>
     </div>
   );
 }
@@ -186,7 +183,27 @@ export function KeyMetrics({keys}){
   </dl>
 }
 
-const ApiUsageChart = lazy(() => import('@/components/charts/ApiUsageChart'));
+export function DailyUsage({rows}) {
+  const peak=Math.max(1,...rows.flatMap(row=>[row.verify,row.bulk]))
+  return <div className="max-h-80 overflow-auto">
+    <table className="w-full text-sm tabular-nums text-right">
+      <thead className="sticky top-0 bg-[var(--card)]">
+        <tr><th className="py-2 text-left">Date</th><th>Verify</th><th>Bulk</th></tr>
+      </thead>
+      <tbody>{rows.map(row=><tr key={row.date} className="border-t">
+        <th scope="row" className="text-left font-medium py-2 whitespace-nowrap">{row.date}</th>
+        {['verify','bulk'].map(key=><td className="w-2/5 pl-3" key={key}>
+          <div className="flex gap-2 items-center">
+            <div aria-hidden="true" className="flex-1 h-2 rounded bg-[var(--muted)]">
+              <div className={'h-full rounded '+(key==='verify'?'bg-violet-600':'bg-sky-500')} style={{width:100*row[key]/peak+'%'}}/>
+            </div>
+            <span className="min-w-10">{row[key].toLocaleString()}</span>
+          </div>
+        </td>)}
+      </tr>)}</tbody>
+    </table>
+  </div>
+}
 
 function UsageChart({ prefix, onAuthError }) {
 
@@ -218,7 +235,7 @@ function UsageChart({ prefix, onAuthError }) {
 
   if (error) return <p role="alert">Could not load usage for this key.</p>
   const chartData = (data?.daily || []).map((d) => ({
-    date: new Date(d.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+    date: new Date(d.date).toLocaleDateString('en-IN', { timeZone:'Asia/Kolkata', month: 'short', day: 'numeric' }),
     verify: d.verify,
     bulk: d.bulk,
   }));
@@ -237,9 +254,7 @@ function UsageChart({ prefix, onAuthError }) {
           No usage recorded yet
         </div>
       ) : (
-        <Suspense fallback={<div className="h-[280px] grid place-items-center" role="status">Loading chart...</div>}>
-          <ApiUsageChart chartData={chartData}/>
-        </Suspense>
+        <DailyUsage rows={chartData}/>
       )}
     </div>
   );
@@ -312,10 +327,7 @@ export default function ApiKeysPage() {
   return (
     <div className="space-y-6">
       {dialog}
-      <motion.div
-        initial={{ opacity: 0, y: -20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5 }}
+      <div
         className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4"
       >
         <div>
@@ -331,13 +343,10 @@ export default function ApiKeysPage() {
           </Button>
 
         </div>
-      </motion.div>
+      </div>
       {keys && <KeyMetrics keys={keys}/>}
 
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.5, delay: 0.1 }}
+      <div
         className="card overflow-hidden p-0"
       >
         {isLoading ? (
@@ -389,12 +398,9 @@ export default function ApiKeysPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--muted)]">
-                {keys.map((k, rowIndex) => (
-                  <motion.tr
+                {keys.map((k) => (
+                  <tr
                     key={k.prefix}
-                    initial={{ opacity: 0, x: -20 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ duration: 0.3, delay: rowIndex * 0.02 }}
                     className={`transition-colors hover:bg-[color:color-mix(in_srgb,var(--accent)_5%,transparent)] cursor-pointer ${
                       selectedPrefix === k.prefix ? 'bg-[color:color-mix(in_srgb,var(--accent)_5%,transparent)]' : ''
                     }`}
@@ -468,17 +474,16 @@ export default function ApiKeysPage() {
                           })}>Delete</Button>
                       </div>
                     </td>
-                  </motion.tr>
+                  </tr>
                 ))}
               </tbody>
             </table>
           </div>
         )}
-      </motion.div>
+      </div>
 
       <UsageChart prefix={selectedPrefix} onAuthError={handleAuthError} />
 
-      <AnimatePresence>
         {showCreateModal && (
           <CreateKeyModal
             onClose={() => setShowCreateModal(false)}
@@ -486,7 +491,6 @@ export default function ApiKeysPage() {
             onAuthError={handleAuthError}
           />
         )}
-      </AnimatePresence>
     </div>
   );
 }

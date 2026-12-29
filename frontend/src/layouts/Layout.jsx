@@ -42,7 +42,7 @@ const navigation = [
   ['System', [
     ['/tools?tab=team', 'Team Members', Users, true],
     ['/tools?tab=activity', 'Activity Logs', Activity, true],
-    ['/tools?tab=plan', 'Plan & Credits', CreditCard, true],
+    ['/tools?tab=plan', 'Plan & Usage', CreditCard, true],
     ['/settings', 'Settings', Settings],
     ['/tools?tab=help', 'Help & Documentation', BookOpen],
   ]],

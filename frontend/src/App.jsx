@@ -4,9 +4,6 @@ import { useEffect, lazy, Suspense } from 'react';
 import Layout from './layouts/Layout';
 import AdminRoute from './components/AdminRoute';
 
-// FIX (audit #35): route-level code splitting. Previously all 5 pages
-// (including recharts + framer-motion heavy ones) were eagerly imported
-// into one bundle. Each page now loads on-demand.
 const loadDashboard = () => import('./pages/DashboardPage');
 const loadBulk = () => import('./pages/BulkUploadPage');
 const DashboardPage = lazy(loadDashboard);

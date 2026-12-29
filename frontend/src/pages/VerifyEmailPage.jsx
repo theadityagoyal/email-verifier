@@ -41,7 +41,7 @@ function ResultGuide(){
 }
 
 export function VerificationReport({row,saved,onReset}){
-  if(row.planError) return <p role="alert" className="card text-error">{row.planError} Ask your workspace admin to review Plan & credits.</p>
+  if(row.planError) return <p role="alert" className="card text-error">{row.planError} Ask your workspace admin to review Plan & Usage.</p>
   if(row.status==='processing') return <p role="status" className="card">Verification is still in progress. Check the Email List for updates.</p>
   if(row.status==='error' || row.verification_error || !row.status) return <div role="alert" className="card flex gap-3">
     <AlertTriangle className="text-warning shrink-0" size={20}/>

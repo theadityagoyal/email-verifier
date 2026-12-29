@@ -14,7 +14,6 @@ export function contactCSV(rows) {
 }
 
 export default function ContactImport(){
-  const connectors = useTool('connectors')
   const sync = useTool('sync-status')
   const [provider,setProvider]=useState('')
   const load=useMutation({mutationFn:cursor=>toolRequest('contacts','post',{provider,cursor})})
@@ -27,20 +26,20 @@ export default function ContactImport(){
     a.click()
     setTimeout(()=>URL.revokeObjectURL(url),1000)
   }
+  if (!sync.data) return <State query={sync}/>
+  const available=Object.keys(sync.data).filter(key=>Object.hasOwn(providers,key))
+  if (!available.length) return <p>No CRM connected. Your server administrator can enable HubSpot, Zoho CRM, Salesforce or Mailchimp.</p>
   return <div className="space-y-3">
-    <State query={connectors}/>
+    <State query={sync}/>
     <div className="flex flex-wrap gap-2">
       <select className={field} aria-label="Contact provider" value={provider} disabled={load.isPending}
         onChange={e=>{load.reset();setProvider(e.target.value)}}>
         <option value="">Choose a CRM</option>
-        {Object.entries(providers).map(([key,name])=><option key={key} value={key} disabled={!connectors.data?.includes(key)}>
-          {name}{connectors.data?.includes(key)?'':' · setup required'}
-        </option>)}
+        {available.map(key=><option key={key} value={key}>{providers[key]}</option>)}
       </select>
-      <button className={primary} disabled={!provider || load.isPending} onClick={()=>load.mutate('')}>Read first page</button>
+      <button className={primary} disabled={!available.includes(provider) || load.isPending} onClick={()=>load.mutate('')}>Read first page</button>
     </div>
-    <p>Ask the operator to configure provider access. Each request reads one page. Save each CSV before moving on, then review it in Bulk Upload. Manual downloads never update the CRM.</p>
-    <State query={sync}/>
+    <p>Each request reads one page. Save each CSV before moving on, then review it in Bulk Upload. Manual downloads never update the CRM.</p>
     {Object.entries(sync.data||{}).map(([key,item])=><div key={key} className="rounded-lg border p-3">
       <strong>{providers[key]} &middot; {item.refresh?'OAuth refresh':'Server token'}</strong>
       <p>Automatic sync &middot; {item.mode.replaceAll('_',' ')} &middot; Target field {item.field}</p>

@@ -1,17 +1,37 @@
 import os
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from fastapi.testclient import TestClient
 
 from main import app
 from models.database import ApiSession, api_engine, SyncSessionLocal
 from models.models import Email, Job, JobStatus
-from models.tenant import organization_scope
+from models.tenant import organization_ids, organization_scope
 from services.domain_service import async_upsert_email_processing, async_upsert_domain
 from utils.timezone import utc_now_naive
+
+
+@pytest.mark.parametrize("case", ["disconnect", "persistent", "unrelated"])
+def test_directory_read_reconnects_once(monkeypatch, case):
+    from models import database
+    first, second = MagicMock(), MagicMock()
+    connect = MagicMock(side_effect=[first, second])
+    monkeypatch.setattr(database.sync_engine, "connect", connect)
+    error = OperationalError(None, None, OSError(), connection_invalidated=case != "unrelated")
+    first.__exit__.side_effect = error
+    second.__enter__.return_value.scalars.return_value = [1, 2]
+    if case == "disconnect":
+        assert organization_ids() == [1, 2]
+    else:
+        second.__exit__.side_effect = error
+        with pytest.raises(OperationalError):
+            organization_ids()
+    assert connect.call_count == (1 if case == "unrelated" else 2)
 
 
 def test_dashboard_requires_session():

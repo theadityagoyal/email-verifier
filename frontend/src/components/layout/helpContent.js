@@ -175,7 +175,7 @@ export function buildGuides(admin) {
       ...(admin ? [
         ['Scheduled Checks and Activity Logs', 'Set a recheck age and review the next scan time. Each scheduled request uses one credit. If a server destination is configured, admins can enable webhook notifications in Integrations.',
           'Choose 90 days to recheck eligible older contacts. Safe to Unsafe transitions create notifications.'],
-        ['Integrations and credits', 'Connect Google Sheets with a private script, import CRM pages for review or use the signup helper. Check your 30-day usage and remaining credits under Plan & credits.',
+        ['Integrations and credits', 'Connect Google Sheets with a private script, import CRM pages for review or use the signup helper. Check your 30-day usage and remaining credits under Plan & Usage.',
           'One upload with 120 rows and 20 duplicates uses 100 credits. Automatic SMTP retries use no additional credits.'],
       ] : []),
     ]},

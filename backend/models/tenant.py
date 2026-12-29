@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from sqlalchemy import BigInteger, Column, event, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, with_loader_criteria
 
 current_org = ContextVar("organization_id", default=None)
@@ -62,5 +63,11 @@ def scope_writes(session, *_):
 def organization_ids():
     from models.database import sync_engine
     from models.identity import organizations
-    with sync_engine.connect() as connection:
-        return list(connection.scalars(select(organizations.c.id)))
+    # Retry only directory discovery, before any worker can claim a job.
+    for attempt in range(2):
+        try:
+            with sync_engine.connect() as connection:
+                return list(connection.scalars(select(organizations.c.id)))
+        except DBAPIError as exc:
+            if attempt or not exc.connection_invalidated:
+                raise
