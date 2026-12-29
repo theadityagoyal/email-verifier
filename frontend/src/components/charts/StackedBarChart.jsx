@@ -28,23 +28,31 @@ export function activityPeriods(data){
 
 export default function StackedBarChart({data}){
   const [selected,setSelected] = useState(null)
+  const [mix,setMix] = useState(false)
   const periods=activityPeriods(data)
   const peak=Math.max(...periods.map(p=>p.total))
-  if(!peak) return <p className="text-sm py-12 text-center">No addresses added during this period.</p>
+  if(!(peak>0)) return <p className="text-sm py-12 text-center">No addresses added during this period.</p>
   const current=periods.find(p=>p.start===selected) || periods.find(p=>p.total===peak)
   const keys=Object.keys(colors).filter(key=>periods.some(p=>p[key]))
   return <div className="mt-5">
-    <div className="flex items-center justify-between text-xs text-[var(--foreground-muted)]">
-      <span>Peak {peak.toLocaleString()}</span>
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--foreground-muted)]">
+      <div role="group" aria-label="Chart view" className="inline-flex rounded-lg bg-[var(--background)] p-1">
+        {['Volume','Result mix'].map((label,i)=><button key={label} type="button" aria-pressed={mix===Boolean(i)}
+          onClick={()=>setMix(Boolean(i))}
+          className="rounded-md px-3 py-2 font-medium aria-pressed:bg-violet-700 aria-pressed:text-white">{label}</button>)}
+      </div>
       <span>{data.length>90?'Monthly':data.length>30?'7-day groups':'Daily'} &middot; IST</span>
     </div>
+    <p className="mt-3 text-xs text-[var(--foreground-muted)]">
+      {mix?'Each non-empty bar shows 100% of addresses added in that interval.':'Tallest bar · '+peak.toLocaleString()+' addresses'}
+    </p>
     <div className="relative flex h-40 mt-2 border-y" role="group" aria-label="Addresses added by date. Select a bar to see its results.">
       <span className="absolute top-1/2 inset-x-0 border-t border-dashed pointer-events-none"/>
       {periods.map(period=><button key={period.start} type="button"
         className="relative flex-1 min-w-0 flex items-end justify-center rounded-t-md hover:bg-[var(--muted)] aria-pressed:bg-[var(--muted)] focus-visible:ring-2 focus-visible:ring-[var(--primary)]"
         onFocus={()=>setSelected(period.start)} onClick={()=>setSelected(period.start)}
         aria-pressed={period===current} aria-label={period.label+', '+period.total.toLocaleString()+' addresses'}>
-        <span className="flex flex-col-reverse rounded-t overflow-hidden w-[68%] max-w-9" style={{height:period.total?('max(3px,'+period.total*100/peak+'%)'):'0'}}>
+        <span className="flex flex-col-reverse rounded-t overflow-hidden w-[68%] max-w-9" style={{height:period.total ? (mix?'100%':'max(3px,'+period.total*100/peak+'%)') : '0'}}>
           {keys.map(key=><span key={key} className={colors[key]} style={{flex:period[key]}}/>)}
         </span>
       </button>)}
@@ -59,6 +67,7 @@ export default function StackedBarChart({data}){
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2 tabular-nums text-xs">
         {keys.map(key=><span key={key} className="inline-flex items-center gap-1.5">
           <span className={'size-2 rounded-full '+colors[key]}/>{statuses[key]} <strong>{current[key].toLocaleString()}</strong>
+          {mix && current.total>0 && <span>({(100*current[key]/current.total).toFixed(1)}%)</span>}
         </span>)}
       </div>
     </div>

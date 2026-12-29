@@ -70,9 +70,9 @@ export function buildGuides(admin) {
       ['Verification coverage and Safe share', 'Classified means Safe + Risky + Unsafe. Coverage divides classified by all addresses. The percentages on the three result cards divide each count by classified. Unknown, processing and errors stay outside that group.',
         '60 Safe + 12 Risky + 8 Unsafe + 20 Unknown gives 80 classified out of 100. Coverage is 80%. Safe share is 60 ÷ 80 = 75%.'],
       ['Track live', 'The active upload card shows first-pass progress. Select it for the current checks, their stages and elapsed times.', '80 of 100 processed leaves 20 to finish, even if some completed checks are Unknown.'],
-      ['Addresses added', 'Choose 7, 30, 90 or 365 days. Select a bar to see current results for addresses added in that period. The period applies to the chart.',
+      ['Addresses added', 'Choose 7, 30, 90 or 365 days. Select a bar to see current results for addresses added in that period. Volume compares address counts. Result mix compares status percentages within each bar. Coverage and flags always use all saved addresses.',
         'An address added Monday and rechecked Friday still belongs to Monday’s group.'],
-      ['Review flags', 'Select Disposable, Role accounts or Catch-all to investigate a specific flag. View flagged addresses combines them and counts each address once.', 'One shared inbox on a catch-all domain appears under two flags.'],
+      ['Review flags', 'Each bar shows the share of all addresses with that flag. Select Disposable, Role accounts or Catch-all to investigate. View flagged addresses combines them and counts each address once.', 'One shared inbox on a catch-all domain appears under two flags.'],
     ]},
     { title: 'Verify Email', path: '/verify', entries: [
       ['Possible domain typo', 'Check suggestions against the source. Use suggestion fills in the address for review. Verify it separately. The original result and uploaded file stay unchanged.',

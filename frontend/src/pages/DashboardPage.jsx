@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowUpRight, HelpCircle, Mail, ShieldCheck, AlertTriangle, ShieldX, Upload, Search } from 'lucide-react'
 import { getOverview, getActivity, listDomains } from '@/services/api'
+import CoverageChart from '@/components/charts/CoverageChart'
 import StackedBarChart from '@/components/charts/StackedBarChart'
 import { shares, totalOf } from '@/components/pages/EmailInsights'
 
@@ -100,6 +101,47 @@ export default function DashboardPage() {
           </Link>
         })}
       </section>
+      <div className="overview-panels">
+        <section className="card min-w-0">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <h2 className="font-semibold text-lg">Addresses added</h2>
+            <select aria-label="Chart period" className="text-sm rounded-lg px-3 py-2 border bg-[var(--card)]" value={days} onChange={e => setDays(Number(e.target.value))}>
+              {[7, 30, 90, 365].map(n => <option key={n} value={n}>Last {n} days</option>)}
+            </select>
+          </div>
+          {chart.isError && <LoadError retry={chart.refetch} />}
+          {chart.isLoading && <p className="py-12 min-h-72" role="status">Loading activity...</p>}
+          {chart.data && <><p className="mt-1 mb-4 text-sm text-[var(--foreground-muted)]"><strong className="text-[var(--foreground)]">{added.toLocaleString()}</strong> added in this period. Select a bar for the current results.</p>
+            {added > 0 ? <StackedBarChart key={days} data={chart.data} /> : <p>No addresses added during this period.</p>}</>}
+        </section>
+
+        {summary.isLoading && <div className="card min-h-60 animate-pulse" aria-label="Loading coverage"/>}
+        {data && <CoverageChart total={data.total} buckets={buckets} classified={classified}/>}
+      </div>
+
+      {data?.total>0 && <section className="card">
+        <div className="flex flex-wrap gap-2 justify-between items-center">
+          <h2 className="font-semibold text-lg">Review flags</h2>
+          <Link className="inline-flex items-center gap-1 text-sm font-medium text-[var(--primary)]" to="/emails?flagged=any">View flagged addresses <ArrowUpRight size={15}/></Link>
+        </div>
+        <p className="mt-1 text-sm text-[var(--foreground-muted)]">{data.flagged.toLocaleString()} addresses flagged. Shares use all saved addresses and may overlap.</p>
+        <div className="grid gap-5 mt-5 lg:grid-cols-3">
+          {flags.map(([key,title,note])=>{
+            const count=data.flags[key]
+            const share=100*count/data.total
+            return <Link key={key} to={'/emails?flagged='+key} className="group min-w-0 space-y-2 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span className="font-medium group-hover:underline">{title}</span>
+                <span className="tabular-nums"><strong>{count.toLocaleString()}</strong> · {share.toFixed(1)}%</span>
+              </div>
+              <div className="rounded-full h-2 bg-[var(--muted)] overflow-hidden" aria-hidden="true">
+                <div className="h-full rounded-full bg-violet-600" style={{width:share+'%'}}/>
+              </div>
+              <p className="text-xs text-[var(--foreground-muted)]">{note}</p>
+            </Link>
+          })}
+        </div>
+      </section>}
       {buckets && (buckets.unknown>0 || buckets.unsafe>0 || buckets.risky>0) && <section className="card space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold">Recommended actions</h2>
@@ -117,46 +159,6 @@ export default function DashboardPage() {
             </Link>)}
         </div>
       </section>}
-      {buckets && (buckets.processing > 0 || buckets.error > 0) && <div className="flex flex-wrap gap-5 text-sm">
-        {['processing', 'error'].filter(key => buckets[key] > 0).map(key =>
-          <Link key={key} className="underline" to={'/emails?status=' + key}>{buckets[key].toLocaleString()} {key === 'error' ? 'verification errors' : 'processing'}</Link>)}
-      </div>}
-
-      {data?.total>0 && <section className="card space-y-2">
-        <div className="flex flex-wrap justify-between gap-2">
-          <h2 className="font-semibold">Verification coverage</h2>
-          <Link className="underline text-sm" to="/bulk">View upload retries</Link>
-        </div>
-        <progress className="w-full h-2 accent-violet-600" aria-label="Classified addresses" value={classified} max={data.total}/>
-        <p className="text-sm">{classified.toLocaleString()} of {data.total.toLocaleString()} classified ({(100*classified/data.total).toFixed(1)}%). Unknown addresses and errors are excluded from the classified count.</p>
-      </section>}
-      <div className="overview-panels">
-        <section className="card min-w-0">
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <h2 className="font-semibold text-lg">Addresses added</h2>
-            <select aria-label="Chart period" className="text-sm rounded-lg px-3 py-2 border bg-[var(--card)]" value={days} onChange={e => setDays(Number(e.target.value))}>
-              {[7, 30, 90, 365].map(n => <option key={n} value={n}>Last {n} days</option>)}
-            </select>
-          </div>
-          {chart.isError && <LoadError retry={chart.refetch} />}
-          {chart.isLoading && <p className="py-12 min-h-72" role="status">Loading activity...</p>}
-          {chart.data && <><p className="mt-1 mb-4 text-sm text-[var(--foreground-muted)]"><strong className="text-[var(--foreground)]">{added.toLocaleString()}</strong> added in this period. Select a bar for the current results.</p>
-            {added > 0 ? <StackedBarChart key={days} data={chart.data} /> : <p>No addresses added during this period.</p>}</>}
-        </section>
-
-        {summary.isLoading && <div className="card min-h-60 animate-pulse" aria-label="Loading flags"/>}
-        {data && <section className="card">
-          <h2 className="font-semibold text-lg">Review flags</h2>
-          <p className="mt-1 text-sm text-[var(--foreground-muted)]">{data.flagged?.toLocaleString()} addresses flagged. Some have more than one flag.</p>
-          <div className="divide-y mt-3">
-            {flags.map(([key, title, note]) => <Link key={key} to={'/emails?flagged=' + key} className="flex items-center justify-between gap-3 py-4 hover:text-[var(--primary)]">
-              <div><p className="font-medium">{title}</p><p className="text-xs mt-1 text-[var(--foreground-muted)]">{note}</p></div>
-              <strong className="tabular-nums">{data.flags[key].toLocaleString()}</strong>
-            </Link>)}
-          </div>
-          <Link className="inline-flex items-center gap-1 mt-4 text-sm font-medium text-[var(--primary)]" to="/emails?flagged=any">View flagged addresses <ArrowUpRight size={15} /></Link>
-        </section>}
-      </div>
     </div>
   )
 }
