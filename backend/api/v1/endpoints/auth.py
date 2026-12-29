@@ -12,7 +12,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request,
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import bindparam, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from accounts import password_hash
 from models.database import api_engine
@@ -111,11 +111,21 @@ async def _lookup_session(batch, profile):
     # Stop accepting joiners BEFORE the SELECT, so a later request never
     # reuses an earlier snapshot of the user's role or password salt.
     try:
-        async with api_engine.connect() as db:
-            _pending_checks.pop(batch, None)
-            return (await db.execute(_session_account, {
-                "org_id": profile["organization_id"], "address": profile["email"],
-            })).first()
+        for attempt in range(2):
+            try:
+                async with api_engine.connect() as db:
+                    if _pending_checks.get(batch) is asyncio.current_task():
+                        _pending_checks.pop(batch)
+                    return (await db.execute(_session_account, {
+                        "org_id": profile["organization_id"], "address": profile["email"],
+                    })).first()
+            except DBAPIError as exc:
+                # Retry only this read on a fresh connection. A later request
+                # may already own the pending entry for the same session.
+                if not exc.connection_invalidated:
+                    raise
+                if attempt:
+                    raise HTTPException(503, "Session check unavailable. Try again.") from exc
     finally:
         if _pending_checks.get(batch) is asyncio.current_task():
             _pending_checks.pop(batch, None)

@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import BackgroundTasks, HTTPException, Request, Response
+from sqlalchemy.exc import OperationalError
 from api.v1.endpoints import auth
 from utils.rate_limiter import RateLimiter
 
@@ -35,6 +36,39 @@ def connection(row):
 request = Request(dict(type="http", headers=[]))
 token = "x"*43
 digest = hashlib.sha256(token.encode()).digest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["ok", "revoked", "offline", "other"])
+async def test_session_disconnect_retry(account, outcome):
+    result = auth.issue(Response(), 1, "north", "North", account.email, "admin", account.salt)
+    bearer = NS(credentials=result["token"])
+    connections = []
+
+    @asynccontextmanager
+    async def connect():
+        connections.append(None)
+        if len(connections) == 1 or outcome == "offline":
+            error = OperationalError(None, None, OSError(), connection_invalidated=outcome != "other")
+            yield NS(execute=AsyncMock(side_effect=error))
+        else:
+            if outcome == "revoked":
+                account.role = "member"
+            async with connection(account)() as db:
+                yield db
+
+    auth.api_engine.connect = connect
+    if outcome == "ok":
+        assert await auth.require_session(bearer) == result["token"]
+    elif outcome == "other":
+        with pytest.raises(OperationalError):
+            await auth.require_session(bearer)
+    else:
+        with pytest.raises(HTTPException) as failure:
+            await auth.require_session(bearer)
+        assert failure.value.status_code == (401 if outcome == "revoked" else 503)
+    assert len(connections) == (1 if outcome == "other" else 2)
+    assert not auth._pending_checks
 
 
 @pytest.mark.asyncio
