@@ -290,6 +290,17 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.equal(resolveCheckStatus('catch_all',{...verified,sub_status:'smtp_timeout',catch_all:false}).label,'Unconfirmed')
     assert.equal(resolveCheckStatus('smtp',{...verified,catch_all:true}).label,'Unconfirmed')
     const {default:Emails} = await server.ssrLoadModule('/src/pages/EmailListPage.jsx')
+    const {compatibleResult}=await server.ssrLoadModule('/src/components/pages/EmailFilters.jsx')
+    assert.equal(compatibleResult('marketing','risky'),false)
+    assert.equal(compatibleResult('retry','unknown'),true)
+    assert.equal(compatibleResult('suppressed','safe'),false)
+    const marketing={preset:'marketing'}
+    client.setQueryData(['emails','insights',marketing],{counts:{safe:0,risky:0,unsafe:0,unknown:0,error:0,processing:0},reasons:{}})
+    client.setQueryData(['emails','rows',{...marketing,sort_by:'created_at',sort_order:'desc'},1,20],[])
+    const noMatches=renderToStaticMarkup(h(StaticRouter,{location:'/emails?preset=marketing'},
+      h(QueryClientProvider,{client},h(Emails))))
+    assert.match(noMatches,/0 matching addresses.*value="marketing" selected="".*All matches.*Clear all filters.*No matching addresses/)
+    assert.doesNotMatch(noMatches,/Finding addresses/)
     const {shares,totalOf} = await server.ssrLoadModule('/src/components/pages/EmailInsights.jsx')
     assert.deepEqual(shares({safe:0,risky:0,unsafe:0,error:2}),{})
     assert.deepEqual(shares({safe:1,risky:1,unsafe:1,error:4}),{safe:33.4,risky:33.3,unsafe:33.3})

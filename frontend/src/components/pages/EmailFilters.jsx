@@ -4,6 +4,21 @@ import { reasons, statuses } from './EmailInsights'
 
 export const flags = {any:'Any flag',disposable:'Disposable',role_based:'Role account',catch_all:'Catch-all'}
 export const scores = {'76-100':'76 to 100','46-75':'46 to 75','0-45':'0 to 45'}
+export const presets = {
+  safe:'Safe emails', marketing:'Safe · marketing review',
+  public:'Safe · personal (public providers)', custom:'Safe · business (custom domains)',
+  individual:'Safe · exclude role and disposable accounts',
+  retry:'Unknown and errors', invalid:'Unsafe', suppressed:'Suppressed · review only',
+}
+
+export function compatibleResult(preset,status){
+  if (!preset || !status) return true
+  if (preset==='retry') return status==='unknown' || status==='error'
+  if (preset==='invalid') return status==='unsafe'
+  if (preset==='suppressed') return status!=='safe'
+  return status==='safe'
+}
+
 export const fields = {created_at:'Date added',verified_at:'Verification date',email:'Email address',score:'Score',status:'Result'}
 const orders = {
   created_at:['Recently added','Oldest added'],
@@ -25,6 +40,7 @@ function Select({label,choices,value,onChange,placeholder}){
 export default function EmailFilters({filters,sort,change,search,setSearch,domain,setDomain,reset,invalid}){
   const [more,setMore] = useState(false)
   const chips = {
+    preset:presets[filters.preset],
     status:statuses[filters.status],domain:filters.domain && (filters.domain_exact?'Exact domain ':'Domain contains ')+filters.domain,
     flagged:flags[filters.flagged],reason:reasons[filters.reason],score:filters.score && 'Score '+scores[filters.score],
     date_from:filters.date_from && 'From '+filters.date_from,date_to:filters.date_to && 'Through '+filters.date_to,

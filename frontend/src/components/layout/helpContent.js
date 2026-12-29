@@ -168,7 +168,7 @@ export function buildGuides(admin) {
       ['Delivery by provider · Agreement', 'In Provider Health, expand Delivery by provider to compare workspace reports from the last 30 days. Agreement counts Safe delivered and Unsafe hard bounces among comparable reports. Risky, Unknown and temporary failures are excluded. N/A means no comparable data.',
         'If 9 of 10 comparable reports agree, the table shows 90%. Review Safe bounced, Unsafe delivered, complaints and trap reports separately.'],
       ...(admin ? [health] : []),
-      ['Suppression list and Smart export', 'Admins can block an address or exact domain. Complaints, trap reports and hard bounces also block Safe exports. In Email List select a preset to narrow the current filters. Public versus custom domains are estimates, not proof of business ownership.',
+      ['Suppression list and email presets', 'Admins can block an address or exact domain. Complaints, trap reports and hard bounces also block Safe exports. In Email List select a preset to filter the counts, table and CSV. Choosing an incompatible result clears the preset. Public versus custom domains are estimates, not proof of business ownership.',
         'An unsubscribed contact can still be Safe. The contact is excluded from Safe exports, but remains in full analysis CSVs.'],
       ['Quality report and Compare lists', 'Choose completed uploads with saved snapshots. Download the quality report as PDF or CSV. The score is the percentage of first-pass addresses that were Safe and have no current block. Comparison CSVs show changes by address.',
         'Changed means a contact appears in both files with a different result. Common includes changed and unchanged contacts.'],

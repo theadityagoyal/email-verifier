@@ -11,7 +11,7 @@ import { useActionDialog } from '@/components/ui/ActionDialog'
 import Pagination from '@/components/pages/DomainPagination'
 import EmailResults from '@/components/pages/EmailResults'
 import EmailInsights, { statuses, reasons, totalOf } from '@/components/pages/EmailInsights'
-import EmailFilters, { flags, scores, fields } from '@/components/pages/EmailFilters'
+import EmailFilters, { flags, scores, fields, presets, compatibleResult } from '@/components/pages/EmailFilters'
 
 const refresh = { staleTime:15000, refetchInterval:60000, retry:1 }
 const known = (values,key)=>Object.hasOwn(values,key)?key:''
@@ -25,9 +25,12 @@ export default function EmailListPage(){
   const page = /^[1-9]\d{0,7}$/.test(read('page'))?Number(read('page')):1
   const size = [10,20,50,100].includes(Number(read('size')))?Number(read('size')):20
   const sort = {sort_by:known(fields,read('sort_by')) || 'created_at',sort_order:read('sort_order')==='asc'?'asc':'desc'}
+  const preset = known(presets,read('preset'))
+  const result = known(statuses,read('status'))
   const filters = clean({
+    preset,
     job_id:read('job_id'),search:read('search'),domain:read('domain'),domain_exact:read('domain') && ['1','true'].includes(read('domain_exact'))?'1':'',
-    status:known(statuses,read('status')),flagged:known(flags,read('flagged')) || (read('filter')==='flagged'?'any':''),
+    status:compatibleResult(preset,result)?result:'',flagged:known(flags,read('flagged')) || (read('filter')==='flagged'?'any':''),
     reason:known(reasons,read('reason')),score:known(scores,read('score')),
     date_from:read('date_from'),date_to:read('date_to'),
   })
@@ -36,15 +39,15 @@ export default function EmailListPage(){
   const [selected,setSelected] = useState([])
   const [deleting,setDeleting] = useState(false)
   const [exporting,setExporting] = useState(false)
-  const [preset,setPreset] = useState('')
-  useEffect(()=>{
-    if(filters.status==='safe' && ['retry','invalid','suppressed'].includes(preset)) setPreset('safe')
-  },[filters.status,preset])
   const pending = search.trim()!==(filters.search || '') || domain.trim()!==(filters.domain || '')
   const invalid = Boolean(filters.date_from && filters.date_to && filters.date_from>filters.date_to)
 
   function change(patch,replace=false){
     const next = clean({...filters,...sort,size,page:1,...patch})
+    if (!compatibleResult(next.preset,next.status)) {
+      if ('preset' in patch) delete next.status
+      else delete next.preset
+    }
     if (!next.domain) delete next.domain_exact
     setSelected([])
     setParams(next,{replace})
@@ -75,7 +78,7 @@ export default function EmailListPage(){
     ...refresh,queryKey:['emails','rows',query,p,size],
     queryFn:({signal})=>getEmailRows({...query,page:p,size},signal),
   })
-  const list = useQuery({...request(page),enabled:!invalid,placeholderData:(previous,old)=>old?.queryKey[2]?.job_id===filters.job_id?previous:undefined})
+  const list = useQuery({...request(page),enabled:!invalid,placeholderData:(previous,old)=>old?.queryKey[2]?.job_id===filters.job_id && old?.queryKey[2]?.preset===filters.preset?previous:undefined})
   const counts = summary.data?.counts
   const total = status?counts?.[status]:totalOf(counts)
   const pages = total==null?null:Math.max(1,Math.ceil(total/size))
@@ -95,7 +98,7 @@ export default function EmailListPage(){
 
   async function download(){
     setExporting(true)
-    try { await downloadEmailsExport({...query,preset}) }
+    try { await downloadEmailsExport(query) }
     catch { toast.error('Export failed. Please retry.') }
     finally { setExporting(false) }
   }
@@ -134,27 +137,22 @@ export default function EmailListPage(){
       </div>
       <div className="flex flex-wrap gap-2">
         {!!checked.length && <Button variant="danger" disabled={busy} onClick={requestRemoval}><Trash2 size={16}/>Delete selected ({checked.length})</Button>}
-        <select value={preset} aria-label="Smart export" onChange={e=>setPreset(e.target.value)}
+        <select value={preset} aria-label="Email preset" onChange={e=>change({preset:e.target.value})}
           className="border rounded-lg bg-[var(--card)] px-3 py-2 text-sm max-w-full">
-          <option value="">Current filters</option>
-          <option value="safe">Safe emails</option>
-          <option value="marketing">Safe · marketing review</option>
-          <option value="public">Safe · personal (public providers)</option>
-          <option value="custom">Safe · business (custom domains)</option>
-          <option value="individual">Safe · exclude role and disposable accounts</option>
-          <option disabled={status==='safe'} value="retry">Unknown and errors</option>
-          <option disabled={status==='safe'} value="invalid">Unsafe</option>
-          <option disabled={status==='safe'} value="suppressed">Suppressed · review only</option>
+          <option value="">No preset</option>
+          {Object.entries(presets).map(([key,label])=><option key={key} value={key}>{label}</option>)}
         </select>
         <Button variant="outline" disabled={busy || !rows.length || exporting} onClick={download}>
           <Download size={16}/>{exporting?'Exporting...':filtered?'Export matches':'Export CSV'}
         </Button>
       </div>
     </header>
-    <p className="text-xs text-[var(--foreground-muted)]">Smart exports narrow the active filters. Safe exports exclude suppressed addresses.
-      Personal and business are domain estimates. Marketing review also excludes shared inboxes and reported soft bounces. Confirm consent before sending. Full CSVs are for analysis.</p>
+    <p className="text-xs text-[var(--foreground-muted)]">Presets filter the list and CSV. Safe exports exclude suppressed addresses.
+      {preset==='marketing' && ' Marketing review also excludes shared inboxes, disposable and catch-all addresses, and reported soft bounces. Confirm consent before sending.'}
+      {['public','custom'].includes(preset) && ' Personal and business are estimates based on the email domain.'}
+      {preset==='suppressed' && ' For review only. Do not send to suppressed addresses.'}</p>
     <UploadFilter id={filters.job_id} target="domains" onChange={job_id=>change({job_id})}/>
-    {!invalid && <EmailInsights data={summary.data} status={status} reason={filters.reason} change={change}/>}
+    {!invalid && <EmailInsights data={summary.data} status={status} reason={filters.reason} preset={preset} change={change}/>}
     {!invalid && summary.error && <p role="alert">Could not refresh counts. <button className="underline" onClick={()=>summary.refetch()}>Retry</button></p>}
     <section className="card !p-0 overflow-hidden" aria-label="Verification results">
       <EmailFilters {...{filters,sort,change,search,setSearch,domain,setDomain,reset,invalid}}/>

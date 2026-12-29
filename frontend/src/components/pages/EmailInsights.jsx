@@ -37,7 +37,7 @@ export function shares(counts){
   return Object.fromEntries(parts.map(({k,units},i)=>[k,(units+Number(i<left))/10]))
 }
 
-export default function EmailInsights({data,status,reason,change}){
+export default function EmailInsights({data,status,reason,preset,change}){
   const c = data?.counts
   const total = totalOf(c)
   const rates = shares(c)
@@ -60,7 +60,7 @@ export default function EmailInsights({data,status,reason,change}){
           className={'card !p-3 sm:!p-4 text-left flex items-center gap-3 hover:border-[var(--primary)] '+(active?'!border-[var(--primary)] ring-1 ring-[var(--primary)]':'')}>
           <span className={'rounded-xl p-2 hidden sm:inline-flex '+color}><Icon size={21} aria-hidden="true"/></span>
           <span className="min-w-0">
-            <span className="text-sm font-medium text-[var(--foreground-secondary)]">{statuses[key] || 'All addresses'}</span>
+            <span className="text-sm font-medium text-[var(--foreground-secondary)]">{statuses[key] || (preset?'All matches':'All addresses')}</span>
             <span className="flex flex-wrap items-baseline gap-x-2 tabular-nums">
               <strong className="text-xl xl:text-2xl tracking-tight">{n?.toLocaleString() ?? '\u2014'}</strong>
               {share && <span className="text-sm text-[var(--foreground-muted)]" title="Share of classified addresses">{share}</span>}

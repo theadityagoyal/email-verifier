@@ -108,7 +108,7 @@ async def _upload_scope(job_id, db):
     return or_(linked, match)
 
 
-def _email_query(search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, scope=None):
+def _email_query(search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, scope=None, preset=None):
     query = select(Email)
     if scope is not None:
         query = query.where(scope)
@@ -172,7 +172,7 @@ def _email_query(search, status, domain, domain_exact, score_min, score_max, dat
         reason_codes = REASON_FILTER_MAP[reason]
         query = query.where(_display_reason().in_(reason_codes))
 
-    return query
+    return export_policy(query, status, preset) if preset else query
 
 
 @cached_read(15)
@@ -231,10 +231,11 @@ async def email_insights(
     flagged: str | None = None, reason: str | None = None,
     db: AsyncSession = Depends(get_db),
     job_id: str | None = None,
+    preset: str | None = None,
 ):
     """Status tabs share one breakdown across all matching pages."""
     query = _email_query(search, None, domain, domain_exact, score_min, score_max,
-                         date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
+                         date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db), preset)
     fields = (Email.verdict, _display_reason())
     stmt = query.with_only_columns(*fields, func.count(Email.id)).group_by(*fields)
     return _summarize_emails((await db.execute(stmt)).all())
@@ -253,10 +254,11 @@ async def email_rows(
     sort_by: str = "created_at", sort_order: str = "desc",
     db: AsyncSession = Depends(get_db),
     job_id: str | None = None,
+    preset: str | None = None,
 ):
     """Return just the visible rows without waiting for counts."""
     query = _email_query(search, status, domain, domain_exact, score_min, score_max,
-                         date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
+                         date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db), preset)
     stmt = query.order_by(*_email_order(sort_by, sort_order)).offset((page-1)*size).limit(size)
     rows = (await db.scalars(stmt)).all()
     return await enrich_rows(db, rows, [_email_row(row) for row in rows])
@@ -289,10 +291,11 @@ async def list_emails(
     sort_order: str = Query(default=DEFAULT_EMAIL_SORT_ORDER, description="asc | desc"),
     db: AsyncSession = Depends(get_db),
     job_id: str | None = None,
+    preset: str | None = None,
 ):
-    criteria = (search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db))
+    criteria = (search, status, domain, domain_exact, score_min, score_max, date_from, date_to, flagged, reason, await _upload_scope(job_id=job_id, db=db), preset)
     query = _email_query(*criteria)
-    if include_counts and not job_id and not any(criteria[:-1]) and score_min is None and score_max is None:
+    if include_counts and not job_id and not preset and not any(criteria[:-2]) and score_min is None and score_max is None:
         total, _, counts, _, _, _ = await _counts(db=db)
     elif include_counts:
         counts = await _filtered_counts(db=db, criteria=criteria)

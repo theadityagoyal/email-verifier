@@ -77,6 +77,35 @@ def test_export_suppression_and_workspace_isolation(engine):
                 assert not addresses("suppressed")
 
 
+@pytest.mark.asyncio
+async def test_presets_filter_list_and_counts_like_export(engine):
+    from api.v1.endpoints.email_reports import email_rows, email_insights
+    from services.controls import PRESETS
+    with organization_scope(991), WorkspaceSession(engine) as session:
+        for index, (address, status) in enumerate([
+            ("ok@example.org", "verified"), ("team@example.org", "verified"),
+            ("stop@example.org", "verified"), ("test@gmail.com", "verified"),
+            ("bad@example.org", "invalid"), ("waiting@example.org", "uncertain"),
+        ]):
+            session.add(Email(id=index+1, email=address, domain=address.split("@")[1],
+                              status=status, role_based=index==1, syntax_valid=True))
+        session.commit()
+        db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute),
+                             scalars=AsyncMock(side_effect=session.scalars))
+        args = dict(db=db, score_min=None, score_max=None)
+        before = await email_insights(preset="marketing", **args)
+        assert before["counts"]["safe"] == 3
+        session.add(Suppression(target="stop@example.org", reason="unsubscribe"))
+        session.commit()
+        for preset in sorted(PRESETS):
+            expected = set(session.scalars(export_policy(select(Email.email), None, preset)))
+            rows = await email_rows(preset=preset, page=1, size=20, **args)
+            summary = await email_insights(preset=preset, **args)
+            assert {row.email for row in rows} == expected, preset
+            assert sum(summary["counts"].values()) == len(expected), preset
+        assert not await email_rows(preset="marketing", domain="absent.org", page=1, size=20, **args)
+
+
 def test_quality_snapshot_after_address_deletion(engine):
     from services.list_quality import quality_query
     with organization_scope(1), WorkspaceSession(engine) as db:

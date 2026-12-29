@@ -13,7 +13,9 @@ from sqlalchemy.orm import Session
 from models.tenant import current_org
 from models.models import Domain, Email, Job, DeliveryFeedback, Notification
 
-_TRACKED = (Email, Domain, Job, DeliveryFeedback, Notification)
+from models.operations import Suppression
+
+_TRACKED = (Email, Domain, Job, DeliveryFeedback, Notification, Suppression)
 _TABLES = {model.__tablename__ for model in _TRACKED}
 
 
