@@ -23,6 +23,9 @@ test('Google Workspace shares Google limits and unavailable data stays unclassif
   assert.equal(providerState('Google Workspace',health).label,'Cooldown 2 min')
   assert.equal(providerState('Yahoo',health).label,'No active limits')
   assert.equal(providerState('Yahoo').label,'Unavailable')
+  assert.equal(providerState('Google',{paused:false,providers:null}).label,'Unavailable')
+  assert.equal(providerState('Google',{paused:true,providers:null}).label,'Paused')
+  assert.equal(providerState('Google',{paused:false,providers:[]}).label,'No active limits')
   health.providers[0].remaining_seconds=0
   assert.equal(providerState('Google',health).label,'Limited')
   assert.equal(providerState('Yahoo',{...health,paused:true}).label,'Paused')

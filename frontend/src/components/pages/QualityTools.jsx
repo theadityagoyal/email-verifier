@@ -83,7 +83,7 @@ export function Providers({admin=false}){
     <Benchmark/>
     <section className="card space-y-4">
       <h2 className="text-lg font-semibold">Provider intelligence</h2>
-    <p>Latest saved results grouped by the provider in SMTP diagnostics. Unknown rates and delay counts reflect saved results. Live SMTP limits are visible to administrators.</p>
+    <p>Latest saved results grouped by the provider in SMTP diagnostics. Unknown rates and delay counts reflect saved results. Only platform administrators can see live provider limits.</p>
       <State query={query}/>
       {query.data?.length===0 && <p>Verify an address to start this report.</p>}
       {!!query.data?.length && <div className="overflow-x-auto"><table className="w-full text-left whitespace-nowrap tabular-nums">

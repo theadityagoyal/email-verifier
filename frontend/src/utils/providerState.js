@@ -3,6 +3,9 @@ export function providerState(provider,health) {
   const paused='bg-red-100 text-red-800'
   if (!health) return {label:'Unavailable',color:neutral}
   if (health.paused) return {label:'Paused',color:paused}
+  // Only platform admins receive the live provider list. An empty list
+  // indicates no limits, while null means the caller cannot see them.
+  if (!Array.isArray(health.providers)) return {label:'Unavailable',color:neutral}
   if (['Other','Unknown'].includes(provider)) return {label:'Unclassified',color:neutral}
   const lane=provider==='Google Workspace'?'Google':provider
   const status=health.providers.find(item=>item.provider===lane)
