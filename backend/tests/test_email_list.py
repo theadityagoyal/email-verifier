@@ -61,14 +61,14 @@ def test_legacy_inconclusive_result_is_not_rejection():
 @pytest.mark.asyncio
 async def test_upload_filter_recovers_repeated_addresses_and_scopes_domains(monkeypatch):
     from types import SimpleNamespace
-    from api.v1.endpoints import dashboard as d
+    from api.v1.endpoints import email_reports as d, domain_reports
     db = AsyncMock()
     db.scalar.return_value = SimpleNamespace(status=d.JobStatus.completed, s3_key="file",
                                              file_name="list.csv", created_at=None, total=1)
     monkeypatch.setattr(d, "_upload_addresses", lambda *_: {"a@example.test"})
     scope = await d._upload_scope("one", db)
     for stmt in (d._email_query(None, None, None, False, None, None, None, None, None, None, scope),
-                 d._domain_aggregate_subquery(scope=scope)):
+                 domain_reports._domain_aggregate_subquery(scope=scope)):
         sql = str(stmt.compile(compile_kwargs={"literal_binds": True}))
         assert "job_id = 'one'" in sql and "a@example.test" in sql
     db.scalar.side_effect = [db.scalar.return_value, 1, None]

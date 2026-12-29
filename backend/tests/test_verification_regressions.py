@@ -139,6 +139,7 @@ async def test_bulk_dns_concurrency_expiration_and_transient_failures(monkeypatc
 @pytest.mark.asyncio
 async def test_delete_address_with_slash_via_query_and_legacy_path():
     db = AsyncMock()
+    db.add = Mock()
     result = Mock()
     result.scalar_one_or_none.return_value = object()
     db.execute.return_value = result

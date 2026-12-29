@@ -15,6 +15,7 @@ export function contactCSV(rows) {
 
 export default function ContactImport(){
   const connectors = useTool('connectors')
+  const sync = useTool('sync-status')
   const [provider,setProvider]=useState('')
   const load=useMutation({mutationFn:cursor=>toolRequest('contacts','post',{provider,cursor})})
   const page=load.data
@@ -38,7 +39,12 @@ export default function ContactImport(){
       </select>
       <button className={primary} disabled={!provider || load.isPending} onClick={()=>load.mutate('')}>Read first page</button>
     </div>
-    <p>Ask the operator to configure provider access. Each request reads one page. Save each CSV before moving on, then review it in Bulk Upload. No contacts are updated in the CRM.</p>
+    <p>Ask the operator to configure provider access. Each request reads one page. Save each CSV before moving on, then review it in Bulk Upload. Manual downloads never update the CRM.</p>
+    <State query={sync}/>
+    {Object.entries(sync.data||{}).map(([key,item])=><div key={key} className="rounded-lg border p-3">
+      <strong>{providers[key]} &middot; {item.refresh?'OAuth refresh':'Server token'}</strong>
+      <p>Automatic sync &middot; {item.mode.replaceAll('_',' ')} &middot; Target field {item.field}</p>
+    </div>)}
     {load.isPending && <p role="status">Reading contacts…</p>}
     {load.isError && <button className="underline" onClick={()=>load.mutate(load.variables)}>{load.error.message} Retry</button>}
     {page && <div className="flex gap-3 flex-wrap items-center">

@@ -27,21 +27,22 @@ from models.tenant import WorkspaceSession
 logger = logging.getLogger(__name__)
 
 
-def get_async_database_url() -> str:
+def get_async_database_url(database_url=None) -> str:
     """
     Convert synchronous database URL to asynchronous equivalent.
 
     Handles conversion from mysql+pymysql:// to mysql+aiomysql://
     while preserving all other URL components.
     """
-    url = urlparse(settings.DATABASE_URL)
+    database_url = database_url or settings.DATABASE_URL
+    url = urlparse(database_url)
 
     # Convert to async driver for MySQL
     if url.scheme == "mysql+pymysql":
         return urlunparse(("mysql+aiomysql",) + url[1:])
 
     # For other databases or if already async, return as-is
-    return settings.DATABASE_URL
+    return database_url
 
 
 # Even NullPool shares SQLAlchemy's first-connect asyncio mutex across sessions.
@@ -134,6 +135,23 @@ api_engine = create_async_engine(
     pool_timeout=settings.DB_POOL_TIMEOUT, pool_recycle=settings.DB_POOL_RECYCLE,
 )
 ApiSession = async_sessionmaker(api_engine, sync_session_class=WorkspaceSession, expire_on_commit=False, autoflush=False)
+
+
+# Optional reporting replica. Never use this pool for eligibility or export decisions.
+analytics_engine = create_async_engine(
+    get_async_database_url(settings.ANALYTICS_DATABASE_URL),
+    pool_pre_ping=True, pool_size=settings.REPORT_CONCURRENCY, max_overflow=0,
+    pool_timeout=settings.DB_POOL_TIMEOUT, pool_recycle=settings.DB_POOL_RECYCLE,
+    connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT},
+) if settings.ANALYTICS_DATABASE_URL else None
+AnalyticsSession = async_sessionmaker(
+    analytics_engine, sync_session_class=WorkspaceSession, expire_on_commit=False, autoflush=False,
+) if analytics_engine is not None else ApiSession
+
+
+async def get_analytics_db():
+    async with AnalyticsSession() as db:
+        yield db
 
 
 _api_loop = None

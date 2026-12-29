@@ -76,6 +76,7 @@ function Management({tab,org}){
       <p>One credit per accepted single check, unique address in a new upload or scheduled recheck, including cached and inconclusive outcomes. Automatic SMTP retries are included.</p>
       <p>Expiry · {p.expires_at?stamp(p.expires_at):'No expiry'}. Manual billing only.</p>
     </section>
+    {p.platform && <Operations/>}
     {p.platform && <PlanForm org={org} plan={p}/>}
   </>
   return <section className="card space-y-4">
@@ -94,6 +95,20 @@ function Management({tab,org}){
       <p>{p.configured?'Only event IDs, times, actions and unit counts are shared.':'An operator must configure the HTTPS destination and secret on the server first.'}</p></>}
       <button className={primary+' justify-self-start'} disabled={change.isPending}>Save automation</button>
     </form>
+  </section>
+}
+
+function Operations(){
+  const query=useTool('operations')
+  const data=query.data
+  return <section className="card space-y-3">
+    <h2 className="font-semibold">Service activity since restart</h2>
+    <State query={query}/>
+    {data && <Metrics values={{'Active requests':data.active,'Database connections':data.db_checked_out+'/'+data.db_capacity,
+      'Running reports':data.running_reports+'/'+data.report_limit,'Waiting reports':data.waiting_reports,
+      'Server errors':data.counters.http_5xx||0,'Over 5 seconds':data.counters.slow_requests||0,
+      'Report queue timeouts':data.counters.report_rejections||0,'Uptime (minutes)':Math.floor(data.uptime_seconds/60)}}/>}
+    <button className="underline" onClick={()=>query.refetch()}>Refresh service metrics</button>
   </section>
 }
 

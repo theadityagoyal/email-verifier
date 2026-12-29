@@ -36,12 +36,32 @@ Enable delivery in Developer > Webhooks. Configure the recheck interval separate
 
 Google Sheets is the primary connector. Download `sheets.gs` from Integrations and install it in a private standalone Apps Script project. Keep EV_KEY out of the spreadsheet. EV_URL is the public HTTPS application origin without an API path. SHEET_ID is the spreadsheet ID and TAB_NAME selects the worksheet. Use one Email header, leave EV output columns together and run syncVerification. Each run handles up to twenty unchecked or changed rows. The script never sends marketing email. Review stale outputs after deleting or editing addresses. A time-driven trigger is optional.
 
-Configure CONTACT_IMPORTS as JSON by numeric workspace ID. Grant only read access to the relevant contacts. HubSpot, Zoho and Salesforce require access tokens. Mailchimp uses an API key. Replace expired credentials in the server configuration. Restart after changes.
+Configure CONTACT_IMPORTS as JSON by numeric workspace ID. Grant read access for manual downloads. HubSpot, Zoho and Salesforce accept access tokens or operator-provisioned OAuth refresh credentials. Mailchimp uses an API key. Replace expired credentials in the server configuration. Restart after changes.
 
 ```text
 CONTACT_IMPORTS={"42":{"hubspot":{"token":"REPLACE"},"zoho":{"token":"REPLACE","region":"in"},"salesforce":{"token":"REPLACE","host":"example.my.salesforce.com"},"mailchimp":{"token":"REPLACE","region":"us1","audience":"REPLACE"}}}
 ```
 
-Read and save one page at a time. Only subscribed Mailchimp members are requested. Review CSVs before uploading. CRM write-back is manual. To integrate the signup helper, provide a same-origin server endpoint that authenticates, limits requests, calls the external verification API and returns a minimal result. Keep API credentials on the server. See signup-widget.js for the markup.
+Read and save one page at a time. Only subscribed Mailchimp members are requested. Review CSVs before uploading. Automatic write-back requires the explicit configuration below. To integrate the signup helper, provide a same-origin server endpoint that authenticates, limits requests, calls the external verification API and returns a minimal result. Keep API credentials on the server. See signup-widget.js for the markup.
 
 Official references include [Google Apps Script properties](https://developers.google.com/apps-script/guides/properties), [installable triggers](https://developers.google.com/apps-script/guides/triggers/installable), [HubSpot contacts](https://developers.hubspot.com/docs/api-reference/legacy/crm/objects/contacts/guide), [Zoho records](https://www.zoho.com/crm/developer/docs/api/v8/get-records.html), [Salesforce queries](https://developer.salesforce.com/docs/atlas.en-us.api_rest.meta/api_rest/resources_query.htm) and [Mailchimp list members](https://mailchimp.com/developer/marketing/api/lists/members/list-members).
+
+## CRM sync setup
+
+Use a sandbox workspace and provider app first. Create a dedicated text field on contacts before previewing. Use HubSpot `ev_status`, Zoho `EV_Status`, Salesforce `EV_Status__c` or Mailchimp audience merge tag `EVSTATUS`. The CRM owns contact identity and email. The verifier owns only this status field. Values are safe, risky, unsafe, unknown and suppressed. Never use this field as marketing consent.
+
+The initial OAuth consent and code exchange are handled by the operator outside the app. Store a refresh token, client ID and client secret in the server secret store. Use a reusable refresh grant. Rotating refresh credentials need an external secret manager. Keep the host, region and audience options in the earlier example. Mailchimp takes a server token. Only grant write permission when enabling updates.
+
+Example server configuration with placeholder values
+
+```text
+CONTACT_IMPORTS={"42":{"hubspot":{"client_id":"REPLACE","client_secret":"REPLACE","refresh_token":"REPLACE","sync":"preview"}}}
+```
+
+- Omit `sync` to disable automatic access. Restart the backend after configuration changes.
+- `preview` fetches a page and counts matches. It does not submit new verifications or update contacts. Inspect Activity Logs for read, match and update totals.
+- `write` sends changed status values from existing results or workspace suppressions. Processing and error records are skipped. Existing results may be stale. Use Scheduled Checks for aging data.
+- `verify_and_write` also verifies previously unseen eligible addresses and consumes one credit per new request. New checks wait when SMTP is globally paused. A page can contain up to 200 contacts. Do not activate this mode without reviewing credit and provider limits.
+- The single worker scans one page per enabled connector and then waits 15 minutes. The next successful cycle advances the cursor. After the final page or a restart, scanning starts at the beginning. Partial updates may be retried. Review provider workflows before enabling writes. On repeated failure inspect `crm_sync_failed`, check field permissions and replace expired credentials. Remove the sync setting and restart to stop.
+
+Provider references include [HubSpot OAuth](https://developers.hubspot.com/docs/api-reference/legacy/authentication/manage-oauth-tokens), [Zoho refresh](https://www.zoho.com/crm/developer/docs/api/v8/refresh.html), [Zoho record updates](https://www.zoho.com/crm/developer/docs/api/v8/update-records.html), [Salesforce refresh](https://developer.salesforce.com/docs/platform/mobile-sdk/guide/oauth-refresh-token-flow.html) and [Mailchimp updates](https://mailchimp.com/developer/marketing/api/lists/members/update-member/).

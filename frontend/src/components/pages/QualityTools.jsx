@@ -45,10 +45,42 @@ export function Metrics({values}) {
   </dl>
 }
 
+export function Benchmark(){
+  const [days,setDays]=useState(30)
+  const query=useTool('benchmark?days='+days)
+  const data=query.data
+  const rate=n=>n==null?'No sample':n+'%'
+  return <section className="card space-y-4 min-w-0">
+    <div className="flex flex-wrap justify-between gap-3 items-center">
+      <h2 className="font-semibold text-lg">Verification benchmark</h2>
+      <select aria-label="Benchmark period" className={field} value={days} onChange={e=>setDays(Number(e.target.value))}>
+        {[7,30,90,365].map(n=><option key={n} value={n}>Last {n} days</option>)}
+      </select>
+    </div>
+    <State query={query}/>
+    {data && <>
+      <p>Latest saved result per address. Google includes Workspace. Microsoft includes Outlook.</p>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {Object.entries(data.providers).map(([name,row])=><article key={name} className="rounded-xl border p-4 space-y-2">
+          <h3 className="font-semibold">{name}</h3>
+          <div className="text-2xl font-bold tabular-nums">{rate(row.unknown_pct)}</div>
+          <p>{row.unknown.toLocaleString()} unknown of {row.checked.toLocaleString()}</p>
+          {row.paused>0 && <p className="text-amber-700 dark:text-amber-300">{row.paused} deferred by provider pauses</p>}
+          {row.limited>0 && <p>{row.limited} rate limited</p>}
+        </article>)}
+      </div>
+      <Metrics values={{'Comparable outcomes':data.comparable,'Reported agreement':rate(data.agreement_pct),
+        'Safe hard bounce rate':rate(data.safe_bounce_pct),'Unsafe delivered':data.outcomes.unsafe_delivered}}/>
+      <p>{data.comparable?'Only Safe and Unsafe checks with confirmed delivery or hard bounce feedback count. This sample may be biased.':'No confirmed delivery or hard bounce comparisons yet. Record delivery outcomes in Email List to measure agreement.'}</p>
+    </>}
+  </section>
+}
+
 export function Providers({admin=false}){
   const query = useTool('providers')
   const health=useSmtpHealth(admin)
   return <>
+    <Benchmark/>
     <section className="card space-y-4">
       <h2 className="text-lg font-semibold">Provider intelligence</h2>
     <p>Latest saved results grouped by the provider in SMTP diagnostics. Unknown rates and delay counts reflect saved results. Live SMTP limits are visible to administrators.</p>

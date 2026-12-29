@@ -12,17 +12,18 @@ PROVIDERS = ("hubspot", "zoho", "salesforce", "mailchimp")
 
 def connectors():
     config = settings.CONTACT_IMPORTS.get(str(organization_id()), {})
-    return {key: config[key] for key in PROVIDERS if config.get(key, {}).get("token")}
+    return {key: config[key] for key in PROVIDERS if config.get(key, {}).get("token") or config.get(key, {}).get("refresh_token")}
 
 
 async def contact_page(client, provider, config, cursor):
     token = config["token"]
+    include = bool(config.get("status_field"))
     headers = {"Authorization": "Bearer " + token}
     params = {}
     auth = None
     if provider == "hubspot":
         url = "https://api.hubapi.com/crm/v3/objects/contacts"
-        params = {"limit": 100, "properties": "email"}
+        params = {"limit": 100, "properties": "email,ev_status" if include else "email"}
         if cursor:
             if not cursor.isdigit():
                 raise HTTPException(422, "Invalid contact cursor")
@@ -33,7 +34,7 @@ async def contact_page(client, provider, config, cursor):
             raise HTTPException(409, "Unsupported Zoho region")
         url = f"https://www.zohoapis.{region}/crm/v8/Contacts"
         headers["Authorization"] = "Zoho-oauthtoken " + token
-        params = {"fields":"Email", "per_page":200}
+        params = {"fields":"Email,EV_Status" if include else "Email", "per_page":200}
         if cursor:
             params["page_token"] = cursor
     elif provider == "salesforce":
@@ -44,7 +45,8 @@ async def contact_page(client, provider, config, cursor):
         if cursor and not re.fullmatch(r"[a-zA-Z0-9]{15,18}", cursor):
             raise HTTPException(422, "Invalid contact cursor")
         clause = f" AND Id > '{cursor}'" if cursor else ""
-        params["q"] = "SELECT Id, Email FROM Contact WHERE Email != null" + clause + " ORDER BY Id LIMIT 200"
+        fields = "Id, Email, EV_Status__c" if include else "Id, Email"
+        params["q"] = f"SELECT {fields} FROM Contact WHERE Email != null" + clause + " ORDER BY Id LIMIT 200"
     elif provider == "mailchimp":
         region, audience = config.get("region", ""), config.get("audience", "")
         if not re.fullmatch(r"us[0-9]+", region) or not re.fullmatch(r"[a-zA-Z0-9]+", audience):
@@ -55,7 +57,7 @@ async def contact_page(client, provider, config, cursor):
         headers = {}
         auth = ("verifier", token)
         params = {"status":"subscribed", "count":200, "offset":int(cursor or 0),
-                  "fields":"members.id,members.email_address,total_items"}
+                  "fields":"members.id,members.email_address,total_items" + (",members.merge_fields" if include else "")}
     else:
         raise HTTPException(404, "Unsupported connector")
     response = await client.get(url, params=params, headers=headers, auth=auth)
@@ -76,4 +78,16 @@ async def contact_page(client, provider, config, cursor):
         rows = [(r["id"], r["email_address"]) for r in payload["members"]]
         offset = params["offset"] + len(rows)
         more = offset if rows and offset < payload["total_items"] else None
-    return [{"id":str(i), "email":email} for i,email in rows if email], str(more) if more else None
+    contacts = [{"id":str(i), "email":email} for i,email in rows if email]
+    if include:
+        previous = {}
+        source = {"hubspot":"results", "salesforce":"records", "zoho":"data", "mailchimp":"members"}[provider]
+        for (rid, email), raw in zip(rows, payload[source]):
+            if not email:
+                continue
+            values = raw.get("properties") if provider == "hubspot" else raw.get("merge_fields") if provider == "mailchimp" else raw
+            # Providers may omit unset fields entirely.
+            previous[str(rid)] = (values or {}).get(config["status_field"])
+        for contact in contacts:
+            contact["previous"] = previous.get(contact["id"])
+    return contacts, str(more) if more else None

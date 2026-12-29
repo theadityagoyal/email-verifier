@@ -1,3 +1,9 @@
+x-log-rotation: &log-rotation
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # ── FastAPI backend ──────────────────────────────────────────────────────────
   backend:
@@ -6,9 +12,11 @@ services:
       dockerfile: Dockerfile
     container_name: ev_backend
     restart: unless-stopped
+    logging: *log-rotation
     env_file: ./backend/.env
     environment:
       AUTH_PROXY_HOST: frontend
+      REPORT_CONCURRENCY: ${REPORT_CONCURRENCY:-3}
     ports:
       - "8000:8000"
     volumes:
@@ -20,8 +28,10 @@ services:
       context: ./frontend
       dockerfile: Dockerfile
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     container_name: ev_frontend
     restart: unless-stopped
+    logging: *log-rotation
     ports:
       - "8080:80"

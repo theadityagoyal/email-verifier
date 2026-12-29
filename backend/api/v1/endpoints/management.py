@@ -13,10 +13,20 @@ from models.operations import Activity, Subscription
 from models.tenant import organization_scope
 from services.controls import log_event, lock_plan
 from services.contact_import import connectors, contact_page
+from services.crm_sync import authorized, configuration
 from tasks.workspace_automation import destination
 from utils.timezone import utc_now_naive
+from utils.config import settings
 
 router = APIRouter(prefix="/tools", tags=["Workspace administration"])
+
+
+@router.get("/operations", dependencies=[Depends(require_platform_admin)])
+async def operations():
+    from services.monitoring import monitor
+    from models.database import api_engine
+    return {**monitor.snapshot(), "db_checked_out": api_engine.pool.checkedout(),
+            "db_capacity": settings.DB_POOL_SIZE + settings.DB_MAX_OVERFLOW}
 
 
 class ContactRequest(BaseModel):
@@ -29,6 +39,11 @@ async def available_connectors():
     return list(connectors())
 
 
+@router.get("/sync-status", dependencies=[Depends(require_admin)])
+async def sync_status():
+    return configuration()
+
+
 @router.post("/contacts")
 async def contacts(data: ContactRequest, admin=Depends(require_admin), db=Depends(get_db)):
     config = connectors().get(data.provider)
@@ -36,6 +51,7 @@ async def contacts(data: ContactRequest, admin=Depends(require_admin), db=Depend
         raise HTTPException(409, "Configure this connector for the workspace first.")
     try:
         async with httpx.AsyncClient(timeout=15, follow_redirects=False) as client:
+            config = await authorized(client, data.provider, config)
             rows, cursor = await contact_page(client, data.provider, config, data.cursor)
     except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
         raise HTTPException(502, "Contact import failed. Check provider access and retry.") from None

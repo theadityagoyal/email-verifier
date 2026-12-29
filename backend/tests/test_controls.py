@@ -179,6 +179,8 @@ async def test_workspace_controls_end_to_end(monkeypatch, isolated_pool):
                 db.add(Email(email=email,domain="example.org",status="verified",smtp_diagnostics={"provider":"Google"}))
                 await db.commit()
         assert (await client.get("tools/providers")).json()[0]["provider"]=="Google"
+        assert (await client.get("tools/benchmark")).json()["comparable"] == 0
+        assert (await client.get("tools/operations")).status_code == 403
         assert (await client.get("tools/quality",params={"job_id":key})).json()["safe_share"]==100
         assert email in (await client.get("emails/export?status=safe")).text
         block = (await client.post("tools/suppressions",json=dict(target="example.org",reason="manual"))).json()
@@ -197,6 +199,7 @@ async def test_workspace_controls_end_to_end(monkeypatch, isolated_pool):
         plan=dict(organization=slug, name="Demo", active=True, expires_at=None, unlimited=False, add_credits=3)
         assert (await client.post("tools/plan",json=plan)).status_code == 403
         monkeypatch.setattr(settings,"PLATFORM_ADMINS",[(slug,email)])
+        assert (await client.get("tools/operations")).json()["report_limit"] > 0
         assert (await client.post("tools/plan",json=plan)).json()["credits"]==3
         with organization_scope(owner["organization_id"]):
             async with ApiSession() as db:

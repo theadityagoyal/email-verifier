@@ -74,6 +74,9 @@ class Settings(BaseSettings):
     # Exact workspace slug and account pairs, configured by the operator.
     PLATFORM_ADMINS: list[tuple[str, str]] = Field(default_factory=list)
     WORKSPACE_WEBHOOKS: dict[str, dict[str, str]] = Field(default_factory=dict)
+    ANALYTICS_DATABASE_URL: str = ""
+    REPORT_CONCURRENCY: int = Field(3, ge=1, le=32)
+    REPORT_WAIT_SECONDS: float = Field(5, ge=0.1, le=60)
     CONTACT_IMPORTS: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
     DISPOSABLE_REFRESH_COOLDOWN: int = Field(3600, ge=1)
 

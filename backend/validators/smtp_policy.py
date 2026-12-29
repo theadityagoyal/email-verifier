@@ -18,6 +18,10 @@ _NETWORK = {"timeout", "mx_resolution_failed", "connection_refused", "disconnect
 def needs_retry(outcome, trace):
     if trace and trace.get("policy_detail"):
         return False
+    # A local queue pause has no remote verdict. Keep actual policy blocks final.
+    if outcome == "blocked" and trace and trace.get("reason") == "provider_paused":
+        return (trace.get("stage") == "queue" and not trace.get("replies")
+                and (trace.get("remaining_seconds") or 0) > 0)
     if outcome in _TRANSIENT:
         return True
     if outcome != "unknown" or not trace:

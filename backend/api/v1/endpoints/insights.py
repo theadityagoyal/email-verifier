@@ -7,7 +7,7 @@ from sqlalchemy import case, func, select, union_all
 
 from api.v1.endpoints.auth import require_admin
 from api.v1.endpoints.dashboard import _csv_export
-from models.database import get_db
+from models.database import get_db, get_analytics_db
 from models.models import Email, JobResult, Job, DeliveryFeedback
 from models.operations import Suppression
 from services.controls import BLOCKING, log_event
@@ -69,9 +69,16 @@ async def release(entry_id: int, admin=Depends(require_admin), db=Depends(get_db
     return {"removed": True}
 
 
+@router.get("/benchmark")
+@cached_read(60)
+async def quality_benchmark(days: int = Query(30, ge=1, le=365), db=Depends(get_analytics_db)):
+    from services.benchmark import benchmark
+    return await benchmark(db, days)
+
+
 @router.get("/providers")
 @cached_read(60)
-async def providers(db=Depends(get_db)):
+async def providers(db=Depends(get_analytics_db)):
     provider = func.coalesce(func.nullif(Email.smtp_diagnostics["provider"].as_string(), ""), "Unknown")
     def total(test):
         return func.sum(case((test, 1), else_=0))

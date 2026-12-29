@@ -1,6 +1,6 @@
 import asyncio
 from models.tenant import organization_ids, organization_scope
-from models.database import api_engine, bind_api_loop
+from models.database import analytics_engine, api_engine, bind_api_loop
 from sqlalchemy import text
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
@@ -23,6 +23,8 @@ configure_logging()
 logger = get_logger(__name__)
 
 from tasks import ses_feedback, workspace_automation
+from services import crm_sync
+from services.monitoring import CapacityMiddleware
 from tasks.retry_scheduler import start_retry_scheduler, stop_retry_scheduler
 from tasks.job_watchdog import start_job_watchdog, stop_job_watchdog
 
@@ -111,9 +113,11 @@ async def lifespan(app: FastAPI):
     ses_feedback.start()
     automation = asyncio.create_task(workspace_automation.run())
 
+    crm = asyncio.create_task(crm_sync.run())
     yield
+    crm.cancel()
     automation.cancel()
-    await asyncio.gather(automation, return_exceptions=True)
+    await asyncio.gather(automation, crm, return_exceptions=True)
     await asyncio.to_thread(ses_feedback.shutdown)
     stop_retry_scheduler(wait=True)
     stop_job_watchdog(wait=True)
@@ -124,6 +128,8 @@ async def lifespan(app: FastAPI):
     from services.deletion import finish_deletions
     await finish_deletions()
     bind_api_loop(None)
+    if analytics_engine is not None:
+        await analytics_engine.dispose()
     await api_engine.dispose()
     logger.info("application_shutdown")
     await asyncio.to_thread(shutdown_executor, wait=True)
@@ -166,13 +172,14 @@ class RequestTiming:
                     headers["Cache-Control"] = "private, no-store"
                 duration = round((time.perf_counter() - start) * 1000, 2)
                 headers["X-Process-Time-Ms"] = str(duration)
-                logger.info("request", method=scope["method"], path=scope["path"], ms=duration)
+                logger.info("request", method=scope["method"], route=getattr(scope.get("route"), "path", "unmatched"), status=message["status"], ms=duration)
             await send(message)
 
         with organization_scope(None):
             await self.app(scope, receive, send_response)
 
 
+app.add_middleware(CapacityMiddleware)
 app.add_middleware(RequestTiming)
 
 
