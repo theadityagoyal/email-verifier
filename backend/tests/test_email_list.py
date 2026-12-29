@@ -65,7 +65,10 @@ async def test_upload_filter_recovers_repeated_addresses_and_scopes_domains(monk
     db = AsyncMock()
     db.scalar.return_value = SimpleNamespace(status=d.JobStatus.completed, s3_key="file",
                                              file_name="list.csv", created_at=None, total=1)
-    monkeypatch.setattr(d, "_upload_addresses", lambda *_: {"a@example.test"})
+    def read_file(*_):
+        db.close.assert_awaited_once()
+        return {"a@example.test"}
+    monkeypatch.setattr(d, "_upload_addresses", read_file)
     scope = await d._upload_scope("one", db)
     for stmt in (d._email_query(None, None, None, False, None, None, None, None, None, None, scope),
                  domain_reports._domain_aggregate_subquery(scope=scope)):
@@ -73,6 +76,7 @@ async def test_upload_filter_recovers_repeated_addresses_and_scopes_domains(monk
         assert "job_id = 'one'" in sql and "a@example.test" in sql
     db.scalar.side_effect = [db.scalar.return_value, 1, None]
     linked = await d._upload_scope("complete", db)
+    db.close.assert_awaited_once()
     assert "a@example.test" not in str(linked.compile(compile_kwargs={"literal_binds": True}))
     with pytest.raises(HTTPException) as error:
         await d._upload_scope("deleted", db)

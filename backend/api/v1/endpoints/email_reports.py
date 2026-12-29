@@ -96,6 +96,10 @@ async def _upload_scope(job_id, db):
     # lookup and only open the sheet when some links have moved.
     if job.total and await db.scalar(select(func.count(Email.id)).where(linked)) == job.total:
         return linked
+    # This helper runs only in read-only report handlers. Detach the loaded
+    # metadata and release the connection before slow XLSX or object storage
+    # reads. The reusable session checks out a live connection on its next query.
+    await db.close()
     try:
         addresses = await asyncio.to_thread(_upload_addresses, job.s3_key, job.file_name)
     except FileNotFoundError:
