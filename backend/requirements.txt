@@ -25,10 +25,6 @@ tldextract==5.3.0
 
 # File Upload
 python-multipart==0.0.9
-aiofiles==23.2.1
-
-# Retry
-tenacity==8.3.0
 
 # Logging
 structlog==24.1.0
@@ -39,7 +35,6 @@ pandas==2.2.2
 # Testing
 pytest==8.2.0
 pytest-asyncio==0.23.6
-pytest-mock==3.14.0
 aiosqlite==0.22.1
 aiomysql==0.2.0
 openpyxl==3.1.0
