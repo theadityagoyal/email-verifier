@@ -8,11 +8,11 @@ The service uses the existing single-worker configuration. Reverification, webho
 
 ## List management
 
-- Open Workspace tools for reports, provider summaries and suppressions. Provider results reflect saved diagnostics. Admins can also see current SMTP health.
+- Open Provider Health under Overview, Suppression List under List Management and Quality Reports under Analytics. Provider counts reflect saved diagnostics. Admins see live SMTP limits separately. Google and Google Workspace share a cooldown. A queued check waits for the remaining cooldown and enters the existing paced retry queue. Actual remote failures retain the configured backoff.
 - Suppressions match one normalized address or an exact domain. They survive upload and address deletion. Admins can release entries after reviewing consent and clearing any conflicting delivery reports. Correcting a report alone does not remove the suppression.
 - Email List export presets narrow active filters. Safe exports and the original upload's Safe subset require a current Safe result and exclude suppressions, hard bounces, complaints and trap reports. The marketing review preset also excludes soft bounces, shared, disposable and catch-all inboxes. Verify consent separately.
 - Full analysis files, unrestricted CSVs, comparisons and raw API exports can contain suppressed contacts. Do not send campaigns from those files. Public and custom groupings use the existing provider list and cannot establish business ownership.
-- Quality reports and comparisons use completed uploads with first-pass snapshots. Safe share is Safe divided by total snapshot results. Coverage includes Safe, Risky and Unsafe. The current suppression count requires a live email row. Retry updates are available in Latest results.
+- Quality reports and comparisons use completed uploads with first-pass snapshots. Safe share is Safe divided by total snapshot results. Coverage includes Safe, Risky and Unsafe. The list quality score is 100 times the number of first-pass Safe addresses without a current block divided by all first-pass results. Permanent email and exact domain blocks still count after an address is deleted. This score can change after a suppression update. It does not predict inbox placement. The CSV and PDF include counts and recommendations. Typo suggestions use known misspellings. Review them manually. Follow report links for current results after retries.
 
 ## Manual plans
 
@@ -30,7 +30,7 @@ For optional webhooks, configure the following backend environment variable with
 WORKSPACE_WEBHOOKS={"42":{"url":"https://hooks.example.org/verifier","secret":"REPLACE_WITH_A_RANDOM_SECRET_BEFORE_USE"}}
 ```
 
-Enable delivery in Automation. New events arrive as JSON arrays with id, action, units and created_at. Verify X-Event-Signature as hex HMAC-SHA256 of X-Event-Time, a literal dot and the raw request bytes using the configured secret. Reject stale timestamps, deduplicate IDs per workspace and return 2xx. Failed deliveries retry at the next polling cycle. Disabling and enabling starts a new cursor. No contact details are sent in the event payload.
+Enable delivery in Developer > Webhooks. Configure the recheck interval separately under List Management > Scheduled Checks. New events arrive as JSON arrays with id, action, units and created_at. Verify X-Event-Signature as hex HMAC-SHA256 of X-Event-Time, a literal dot and the raw request bytes using the configured secret. Reject stale timestamps, deduplicate IDs per workspace and return 2xx. Failed deliveries retry at the next polling cycle. Disabling and enabling starts a new cursor. No contact details are sent in the event payload.
 
 ## Integrations
 

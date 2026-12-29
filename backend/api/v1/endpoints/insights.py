@@ -10,7 +10,7 @@ from api.v1.endpoints.dashboard import _csv_export
 from models.database import get_db
 from models.models import Email, JobResult, Job, DeliveryFeedback
 from models.operations import Suppression
-from services.controls import BLOCKING, blocked, log_event
+from services.controls import BLOCKING, log_event
 from services.dashboard_cache import cached_read, drop_workspace_reads
 from validators.syntax_validator import canonical_email, validate_syntax
 
@@ -100,14 +100,8 @@ async def snapshot(db, job_id):
 @router.get("/quality")
 async def quality(job_id: str, db=Depends(get_db)):
     job = await snapshot(db, job_id)
-    counts = dict((await db.execute(select(JobResult.bucket, func.count()).where(
-        JobResult.job_id == job_id).group_by(JobResult.bucket))).all())
-    members = select(JobResult.email).where(JobResult.job_id == job_id)
-    excluded = await db.scalar(select(func.count(Email.id)).where(Email.email.in_(members), blocked()))
-    total = sum(counts.values())
-    return dict(name=job.file_name, total=total, counts=counts, duplicates=job.duplicate_emails_removed,
-                coverage=round(100*sum(counts.get(k, 0) for k in ("safe","risky","unsafe"))/total, 1),
-                safe_share=round(100*counts.get("safe", 0)/total, 1), suppressed=excluded)
+    from services.list_quality import quality_summary
+    return await quality_summary(db, job)
 
 
 def comparison(a, b):

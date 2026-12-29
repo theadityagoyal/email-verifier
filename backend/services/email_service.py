@@ -113,6 +113,15 @@ async def _persist_result(response, job_id, now):
             raise PersistenceError("Verification result was not committed") from exc
 
 
+def _first_retry_delay(diagnostics):
+    remaining = (diagnostics or {}).get("remaining_seconds", 0)
+    # A queued address never contacted the server. Let the scheduler's
+    # recovery lane admit it once the shared pause expires.
+    if remaining > 0 and diagnostics.get("reason") == "rate_cooldown":
+        return remaining
+    return max(remaining, min(settings.SMTP_RETRY_INITIAL_DELAY, settings.SMTP_RETRY_MAX_DELAY))
+
+
 async def _schedule_smtp_retry(session, response, job_id, now):
     """Update the queue atomically with the latest result, scoped to this workspace."""
     # The email upsert already serializes writers for this address. Avoid
@@ -143,8 +152,7 @@ async def _schedule_smtp_retry(session, response, job_id, now):
         for duplicate in pending[1:]:
             duplicate.status = "superseded"
         return
-    delay = max((response.smtp_diagnostics or {}).get("remaining_seconds", 0),
-                min(settings.SMTP_RETRY_INITIAL_DELAY, settings.SMTP_RETRY_MAX_DELAY))
+    delay = _first_retry_delay(response.smtp_diagnostics)
     session.add(SmtpRetryQueue(
         email=response.email, domain=response.domain, mx_host=response.mx_records[0],
         mx_records=response.mx_records, attempt=1, max_attempts=settings.SMTP_RETRY_MAX_ATTEMPTS,

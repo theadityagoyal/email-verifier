@@ -92,3 +92,13 @@ def test_legacy_invalid_reason_and_errors_are_distinct():
     assert dashboard._email_row(dict(row, status="invalid")).reason_code == "SYNTAX_INVALID"
     assert dashboard._email_row(dict(row, status="error")).reason_code is None
     assert email_service._build_invalid_response(row["email"], False).reason_code == "SYNTAX_INVALID"
+
+
+def test_queued_cooldown_uses_remaining_pause_without_restarting_backoff(monkeypatch):
+    from services.email_service import _first_retry_delay, settings
+    monkeypatch.setattr(settings, "SMTP_RETRY_INITIAL_DELAY", 300)
+    monkeypatch.setattr(settings, "SMTP_RETRY_MAX_DELAY", 900)
+    assert _first_retry_delay({"reason": "rate_cooldown", "remaining_seconds": 42}) == 42
+    assert _first_retry_delay({"reason": "rate_cooldown", "remaining_seconds": 1200}) == 1200
+    assert _first_retry_delay({"reason": "rate_limited", "remaining_seconds": 42}) == 300
+    assert _first_retry_delay(None) == 300

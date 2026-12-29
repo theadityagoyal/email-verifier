@@ -8,7 +8,7 @@ import {
   List,
   BarChart,
   LayoutGrid,
-  SlidersHorizontal,
+  Activity, Ban, CalendarClock, FileBarChart, GitCompare, Users, Webhook, Plug, BookOpen, CreditCard, Globe, HeartPulse,
   Menu,
   X,
   Settings,
@@ -22,13 +22,36 @@ import HelpMenu from '@/components/layout/HelpMenu';
 import { useWorkspace } from '@/Workspace';
 import { APP_INFO } from '@/utils/appConfig';
 
-const baseNavItems = [
-  { path: '/', label: 'Dashboard', icon: LayoutGrid },
-  { path: '/verify', label: 'Verify Email', icon: Mail },
-  { path: '/bulk', label: 'Bulk Upload', icon: Upload },
-  { path: '/emails', label: 'Email List', icon: List },
-  { path: '/domains', label: 'Domains', icon: BarChart },
-  { path: '/tools', label: 'Workspace tools', icon: SlidersHorizontal },
+const navigation = [
+  ['Overview', [
+    ['/', 'Dashboard', LayoutGrid],
+    ['/tools?tab=providers', 'Provider Health', HeartPulse],
+  ]],
+  ['Verification', [
+    ['/verify', 'Verify Email', Mail], ['/bulk', 'Bulk Upload', Upload],
+    ['/emails', 'Email List', List], ['/domains', 'Domains', Globe],
+  ]],
+  ['List management', [
+    ['/tools?tab=suppressions', 'Suppression List', Ban],
+    ['/tools?tab=compare', 'List Comparison', GitCompare],
+    ['/tools?tab=automation', 'Scheduled Checks', CalendarClock, true],
+  ]],
+  ['Analytics', [
+    ['/tools?tab=quality', 'Quality Reports', FileBarChart],
+    ['/tools?tab=delivery', 'Delivery Analytics', BarChart],
+  ]],
+  ['Developer', [
+    ['/admin/api-keys', 'API Keys', KeyRound, true],
+    ['/tools?tab=webhooks', 'Webhooks', Webhook, true],
+    ['/tools?tab=integrations', 'Integrations', Plug, true],
+  ]],
+  ['System', [
+    ['/tools?tab=team', 'Team Members', Users, true],
+    ['/tools?tab=activity', 'Activity Logs', Activity, true],
+    ['/tools?tab=plan', 'Plan & Credits', CreditCard, true],
+    ['/settings', 'Settings', Settings],
+    ['/tools?tab=help', 'Help & Documentation', BookOpen],
+  ]],
 ];
 
 // FIX (audit #29): shared Escape-key-closes-dropdown hook. Click-outside was
@@ -70,9 +93,9 @@ export default function Layout() {
 
   const isAdmin = user.role === 'admin';
 
-  const navItems = isAdmin
-    ? [...baseNavItems, { path: '/admin/api-keys', label: 'API Keys', icon: KeyRound }]
-    : baseNavItems;
+  const current = location.pathname === '/tools'
+    ? '/tools?tab=' + (new URLSearchParams(location.search).get('tab') || 'providers')
+    : location.pathname;
 
   return (
     <>
@@ -132,7 +155,7 @@ export default function Layout() {
 
               {sidebarOpen && (
                 <button
-                  onClick={() => setSidebarOpen(false)}
+                  aria-label="Close sidebar" onClick={() => mobileMenuOpen ? setMobileMenuOpen(false) : setSidebarOpen(false)}
                   className="rounded-lg p-2 transition-all duration-200 cursor-pointer hover:bg-[var(--card-hover)] hover:scale-105 active:scale-95"
                 >
                   <X size={18} />
@@ -149,32 +172,22 @@ export default function Layout() {
               )}
             </div>
 
-            <nav className="flex-1 space-y-1.5 overflow-y-auto p-4">
-              {navItems.map(({ path, label, icon: Icon }) => {
-                const active = location.pathname === path;
-
-                return (
-                  <Link
-                    key={path}
-                    to={path}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className={`relative flex items-center gap-3 rounded-xl px-4 py-3 transition-all duration-200 cursor-pointer
-                    ${active
-                        ? 'text-white'
-                        : 'text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)] hover:text-[var(--foreground)] hover:translate-x-0.5'
-                      }
-                    ${!sidebarOpen ? 'justify-center' : ''}
-                    `}
-                  >
-                    {active && (
-                      <span
-                        className="absolute inset-0 rounded-xl bg-gradient-to-r from-indigo-500 to-violet-600 shadow-lg shadow-indigo-500/25"
-                      />
-                    )}
-                    <Icon size={20} className="relative z-10 transition-transform duration-200" />
-                    {sidebarOpen && <span className="relative z-10 font-medium">{label}</span>}
-                  </Link>
-                );
+            <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-3 pb-5">
+              {navigation.map(([group, items]) => {
+                const visible = items.filter(([, , , restricted]) => !restricted || isAdmin);
+                return visible.length ? <section key={group} aria-label={group} className="mt-4">
+                  {sidebarOpen && <h3 className="px-3 mb-1 text-[10px] font-bold tracking-widest uppercase text-[var(--foreground-muted)]">{group}</h3>}
+                  {visible.map(([path, label, Icon]) => (
+                    <Link key={path} to={path} title={label} aria-label={label}
+                      aria-current={current === path ? 'page' : undefined}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors
+                        ${sidebarOpen ? '' : 'justify-center'}
+                        ${current === path ? 'bg-violet-700 text-white' : 'text-[var(--foreground-secondary)] hover:bg-[var(--card-hover)]'}`}>
+                      <Icon size={17}/>{sidebarOpen && label}
+                    </Link>
+                  ))}
+                </section> : null;
               })}
             </nav>
 
@@ -250,7 +263,7 @@ export default function Layout() {
 
               <button
                 className="rounded-lg p-2 cursor-pointer hover:bg-[var(--card-hover)] transition-all duration-200 hover:scale-105 active:scale-95 md:hidden"
-                onClick={() => setMobileMenuOpen(true)}
+                onClick={() => { setSidebarOpen(true); setMobileMenuOpen(true) }}
                 aria-label="Open menu"
               >
                 <Menu size={22} />

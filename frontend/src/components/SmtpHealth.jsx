@@ -6,9 +6,13 @@ const reasons = {
   server_identity:'Server identity', sender_auth:'Sender authentication', policy:'Mail policy',
 }
 
-export default function SmtpHealth(){
-  const query = useQuery({queryKey:['smtp-health'],queryFn:({signal})=>getSmtpHealth(signal),
+export function useSmtpHealth(enabled=true){
+  return useQuery({enabled,queryKey:['smtp-health'],queryFn:({signal})=>getSmtpHealth(signal),
     staleTime:15000, refetchInterval:q=>q.state.data?.providers?.some(p=>p.remaining_seconds>0)?30000:60000, retry:1})
+}
+
+export default function SmtpHealth(){
+  const query = useSmtpHealth()
   const data = query.data
   return <section className="card space-y-3 text-sm">
     <h2 className="font-semibold">SMTP health</h2>

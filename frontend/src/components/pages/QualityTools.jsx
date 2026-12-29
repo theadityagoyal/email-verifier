@@ -1,3 +1,6 @@
+import { reportMetrics, recommendations, explanation, downloadReport } from '@/utils/qualityReport'
+import { useSmtpHealth } from '@/components/SmtpHealth'
+import { providerState } from '@/utils/providerState'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
@@ -42,18 +45,26 @@ export function Metrics({values}) {
   </dl>
 }
 
-export function Providers(){
+export function Providers({admin=false}){
   const query = useTool('providers')
+  const health=useSmtpHealth(admin)
   return <>
     <section className="card space-y-4">
       <h2 className="text-lg font-semibold">Provider intelligence</h2>
-    <p>Latest saved results grouped by the provider in SMTP diagnostics. Cooldown and local capacity explain why checks were delayed. See SMTP health for current pauses.</p>
+    <p>Latest saved results grouped by the provider in SMTP diagnostics. Unknown rates and delay counts reflect saved results. Live SMTP limits are visible to administrators.</p>
       <State query={query}/>
       {query.data?.length===0 && <p>Verify an address to start this report.</p>}
       {!!query.data?.length && <div className="overflow-x-auto"><table className="w-full text-left whitespace-nowrap tabular-nums">
-        <thead><tr>{['Provider','Addresses','Safe','Unknown','Rate limited','Cooldown','Local capacity'].map(h=><th key={h} className="py-3 pr-6">{h}</th>)}</tr></thead>
-        <tbody>{query.data.map(row=><tr key={row.provider} className="border-t">{['provider','addresses','safe','unknown','limited','cooldown','capacity'].map(k=>
-          <td key={k} className={'py-3 pr-6 '+(k==='limited' && row[k]>0?'font-semibold text-amber-700 dark:text-amber-400':'')}>{row[k].toLocaleString()}</td>)}</tr>)}</tbody>
+        <thead><tr>{['Provider','Live status','Addresses','Safe','Unknown','Unknown %','Rate limited','Cooldown','Local capacity'].map(h=><th key={h} className="py-3 pr-6">{h}</th>)}</tr></thead>
+        <tbody>{query.data.map(row=>{
+          const state=providerState(row.provider,admin && !health.isError ? health.data : null)
+          return <tr key={row.provider} className="border-t">
+            <th className="py-3 pr-6">{row.provider}</th>
+            <td className="pr-6"><span className={'rounded-full px-2 py-1 text-xs font-semibold '+state.color}>{state.label}</span></td>
+            {[row.addresses,row.safe,row.unknown,(100*row.unknown/row.addresses).toFixed(1)+'%',row.limited,row.cooldown,row.capacity].map((value,i)=>
+              <td key={i} className="py-3 pr-6">{value.toLocaleString()}</td>)}
+          </tr>
+        })}</tbody>
       </table></div>}
       <Link className="inline-block text-[var(--primary)] underline" to="/emails?reason=rate_limited">Review all rate-limited addresses</Link>
     </section>
@@ -122,12 +133,23 @@ export function Reports({compare=false,initial=''}){
       <button className={primary} onClick={()=>downloadComparison(params).catch(()=>toast.error('Comparison export failed'))}>Download comparison CSV</button>
     </> : <>
       <h3 className="font-medium break-all">{data.name}</h3>
-      <Metrics values={{Addresses:data.total,'Safe share':data.safe_share+'%',Coverage:data.coverage+'%',Duplicates:data.duplicates,
-        Safe:c.safe||0,Risky:c.risky||0,Unsafe:c.unsafe||0,Unknown:c.unknown||0,Errors:c.error||0,'Currently suppressed':data.suppressed}}/>
-      <p>Safe share uses all first-pass results. Coverage includes Safe, Risky and Unsafe. Suppression reflects current live records.</p>
-      {!!c.unknown && <p>Check pending retries before using the latest list.</p>}
-      {!!c.unsafe && <p>Review unsafe addresses for spelling mistakes and permanent rejections.</p>}
-      <div className="flex gap-4 items-center no-print"><button className={primary} onClick={()=>window.print()}>Print or save PDF</button>
+      <Metrics values={reportMetrics(data)}/>
+      <p>{explanation} Coverage includes Safe, Risky and Unsafe. Counts may overlap.</p>
+      <h3 className="font-semibold">Recommended actions</h3>
+      {!recommendations(data).length && <p>No flagged actions for this upload.</p>}
+      {recommendations(data).map(([label,count,filter])=>{
+        const search=new URLSearchParams({job_id:before})
+        if(filter) search.set(['unsafe','unknown','error'].includes(filter)?'status':'reason',filter)
+        return <Link key={label} className="flex justify-between gap-3 border-b pb-2 hover:underline"
+          to={filter===null?'/tools?tab=suppressions':'/emails?'+search}>
+          {label}<strong>{count.toLocaleString()}</strong>
+        </Link>
+      })}
+      <p>Links open current records. Retry results may have changed since the first pass.</p>
+      <div className="flex flex-wrap gap-4 items-center no-print">
+        {['pdf','csv'].map(format=><button key={format} className={primary}
+          onClick={()=>downloadReport(data,format).catch(()=>toast.error('Report download failed'))}>
+          Download {format.toUpperCase()}</button>)}
         <Link className="underline" to={'/emails?job_id='+encodeURIComponent(before)}>Review latest results</Link></div>
     </>)}
   </section>

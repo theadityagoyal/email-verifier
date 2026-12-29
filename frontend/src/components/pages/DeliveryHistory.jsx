@@ -8,11 +8,11 @@ import { useActionDialog } from '@/components/ui/ActionDialog'
 
 const labels = {delivered:'Delivered',hard_bounce:'Hard bounce',soft_bounce:'Soft bounce',complaint:'Complaint',trap_report:'Reported spam trap'}
 
-export function ProviderMetrics(){
-  const [open,setOpen] = useState(false)
+export function ProviderMetrics({expanded=false}){
+  const [open,setOpen] = useState(expanded)
   const query = useQuery({queryKey:['emails','provider-metrics'],enabled:open,
     queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000,refetchInterval:open?60000:false})
-  return <details className="card !py-3 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
+  return <details open={open} className="card !py-3 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold">Delivery by provider <span className="font-normal text-[var(--foreground-muted)]"> &middot; Workspace reports over 30 days</span></summary>
     <p className="my-3 text-[var(--foreground-muted)]">Agreement compares Safe with delivery and Unsafe with hard bounces. It excludes temporary failures, Risky and Unknown. Reported samples may not represent the entire list.</p>
     {query.isError ? <button onClick={()=>query.refetch()}>Reports unavailable. Retry</button> :

@@ -45,8 +45,8 @@ async def contacts(data: ContactRequest, admin=Depends(require_admin), db=Depend
 
 
 class Automation(BaseModel):
-    days: Literal[30, 60, 90] | None
-    webhook: bool
+    days: Literal[30, 60, 90] | None = None
+    webhook: bool = False
 
 
 class Plan(BaseModel):
@@ -86,13 +86,14 @@ async def automation(data: Automation, admin=Depends(require_admin), db=Depends(
     plan = await lock_plan(db)
     if data.webhook and not plan.webhook:
         plan.event_cursor = await db.scalar(select(func.max(Activity.id))) or 0
-    plan.webhook = data.webhook
-    if plan.recheck_days != data.days:
+    if "webhook" in data.model_fields_set:
+        plan.webhook = data.webhook
+    if "days" in data.model_fields_set and plan.recheck_days != data.days:
         # MySQL DATETIME rounds fractional seconds up on some installations.
         plan.next_run = utc_now_naive().replace(microsecond=0) if data.days else None
-    plan.recheck_days = data.days
+        plan.recheck_days = data.days
     log_event(db, admin["email"], "automation.updated",
-              f"Recheck age: {data.days or 'off'}, webhook: {data.webhook}")
+              f"Recheck age: {plan.recheck_days or 'off'}, webhook: {plan.webhook}")
     await db.commit()
     return {"saved": True}
 

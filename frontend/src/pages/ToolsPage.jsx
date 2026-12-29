@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, lazy } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useWorkspace } from '@/Workspace'
 import { useActionDialog } from '@/components/ui/ActionDialog'
@@ -8,8 +8,12 @@ import SmtpHealth from '@/components/SmtpHealth'
 import ContactImport from '@/components/pages/ContactImport'
 import { CreditCard } from 'lucide-react'
 
-const sections = {providers:'Provider health',suppressions:'Suppression list',quality:'Quality report',compare:'Compare lists'}
-const adminSections = {automation:'Automation',activity:'Activity log',integrations:'Integrations',plan:'Plan & credits'}
+import TeamMembers from '@/components/TeamMembers'
+import { ProviderMetrics } from '@/components/pages/DeliveryHistory'
+
+const HelpGuide = lazy(()=>import('@/components/layout/HelpGuide'))
+const sections = {delivery:'Delivery Analytics',help:'Help & Documentation',providers:'Provider health',suppressions:'Suppression list',quality:'Quality report',compare:'Compare lists'}
+const adminSections = {team:'Team Members',webhooks:'Webhooks',automation:'Scheduled Checks',activity:'Activity log',integrations:'Integrations',plan:'Plan & credits'}
 const stamp = time => time ? formatDateTimeShortIST(time)+' IST' : '—'
 
 function Activity(){
@@ -75,19 +79,19 @@ function Management({tab,org}){
     {p.platform && <PlanForm org={org} plan={p}/>}
   </>
   return <section className="card space-y-4">
-    <h2 className="text-lg font-semibold">Automatic reverification</h2>
-    <p>Recheck older Safe, Risky and Unknown addresses. Suppressions and pending retries are skipped. Up to 10 checks per batch, with a five-minute interval. Each requested check uses one credit. Weekly reports and changes from Safe to Unsafe appear in notifications.</p>
+    <h2 className="text-lg font-semibold">{tab==='webhooks'?'Signed event delivery':'Automatic reverification'}</h2>
+    {tab==='automation' && <p>Recheck older Safe, Risky and Unknown addresses. Suppressions and pending retries are skipped. Up to 10 checks per batch, with a five-minute interval. Each requested check uses one credit. Weekly reports and changes from Safe to Unsafe appear in notifications.</p>}
     <form key={String(p.days)+p.webhook} className="grid gap-4" onSubmit={e=>{
       e.preventDefault()
       const values=new FormData(e.currentTarget)
-      change.mutate({path:'automation',data:{days:Number(values.get('days'))||null,webhook:values.has('webhook')}})
+      change.mutate({path:'automation',data:tab==='automation'?{days:Number(values.get('days'))||null}:{webhook:values.has('webhook')}})
     }}>
-      <label>Recheck addresses older than <select className={field} name="days" defaultValue={p.days||''}>
+      {tab==='automation' ? <><label>Recheck addresses older than <select className={field} name="days" defaultValue={p.days||''}>
         <option value="">Off</option>{[30,60,90].map(n=><option key={n} value={n}>{n} days</option>)}
       </select></label>
-      <p>Next scan · {stamp(p.next_run)}</p>
+      <p>Next scan · {stamp(p.next_run)}</p></> : <>
       <label className="border-t pt-4"><input type="checkbox" name="webhook" disabled={!p.configured} defaultChecked={p.webhook}/> Send signed workspace events to the configured webhook</label>
-      <p>{p.configured?'Only event IDs, times, actions and unit counts are shared.':'An operator must configure the HTTPS destination and secret on the server first.'}</p>
+      <p>{p.configured?'Only event IDs, times, actions and unit counts are shared.':'An operator must configure the HTTPS destination and secret on the server first.'}</p></>}
       <button className={primary+' justify-self-start'} disabled={change.isPending}>Save automation</button>
     </form>
   </section>
@@ -115,21 +119,21 @@ export default function ToolsPage(){
   const {user}=useWorkspace()
   const admin=user.role==='admin'
   const tabs=admin?{...sections,...adminSections}:sections
-  const [params,setParams]=useSearchParams()
+  const [params]=useSearchParams()
   const tab=Object.hasOwn(tabs,params.get('tab'))?params.get('tab'):'providers'
   return <div className="space-y-5 text-sm">
     <header className="space-y-4 no-print">
-      <h1 className="text-2xl font-bold">Workspace tools</h1>
-      <nav aria-label="Workspace tools" className="flex flex-wrap gap-2">
-        {Object.entries(tabs).map(([key,label])=><button className={tab===key?primary:field} key={key} aria-pressed={tab===key} onClick={()=>setParams({tab:key})}>{label}</button>)}
-      </nav>
+      <h1 className="text-2xl font-bold">{tabs[tab]}</h1>
     </header>
-    {tab==='providers' && <><Providers/>{admin && <SmtpHealth/>}</>}
+    {tab==='team' && <TeamMembers/>}
+    {tab==='delivery' && <ProviderMetrics expanded/>}
+    {tab==='help' && <section className="card flex flex-col h-[75vh]"><HelpGuide admin={admin}/></section>}
+    {tab==='providers' && <><Providers admin={admin}/>{admin && <SmtpHealth/>}</>}
     {tab==='suppressions' && <Suppressions admin={admin}/>}
     {tab==='quality' && <Reports key={params.get('job_id')||'quality'} initial={params.get('job_id')||''}/>}
     {tab==='compare' && <Reports key="compare" compare/>}
     {tab==='activity' && <Activity/>}
     {tab==='integrations' && <Integrations/>}
-    {['automation','plan'].includes(tab) && <Management tab={tab} org={user.organization}/>}
+    {['automation','webhooks','plan'].includes(tab) && <Management key={tab} tab={tab} org={user.organization}/>}
   </div>
 }

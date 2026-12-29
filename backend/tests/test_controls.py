@@ -67,11 +67,28 @@ def test_export_suppression_and_workspace_isolation(engine):
             assert len(addresses()) == 6
             assert len(addresses(status="safe")) == (3 if org == 1 else 6)
             if org == 1:
+                assert addresses("safe") == addresses(status="safe")
+                with pytest.raises(HTTPException):
+                    addresses("suppressed", "safe")
                 assert addresses("marketing") == {"ok@example.org", "user@gmail.com"}
                 assert addresses("public") == {"user@gmail.com"}
                 assert addresses("suppressed") == {"bad@example.org","stop@example.org","me@blocked.org"}
             else:
                 assert not addresses("suppressed")
+
+
+def test_quality_snapshot_after_address_deletion(engine):
+    from services.list_quality import quality_query
+    with organization_scope(1), WorkspaceSession(engine) as db:
+        db.add(Suppression(target="gamil.com", reason="manual"))
+        db.add(Suppression(target="one@gamil.com", reason="hard_bounce"))
+        db.add(JobResult(job_id="q", email="one@gamil.com", bucket="unknown",
+                         payload={"disposable": True, "reason_code": "SMTP_RATE_LIMITED"}))
+        db.commit()
+        row = db.execute(quality_query("q")).one()
+        assert row.suppressed == row.hard_bounces == row.typos == row.disposable == row.limited == 1
+    with organization_scope(2), WorkspaceSession(engine) as db:
+        assert not db.execute(quality_query("q")).all()
 
 
 def test_snapshot_differences(engine):
@@ -173,6 +190,9 @@ async def test_workspace_controls_end_to_end(monkeypatch, isolated_pool):
                 assert await suppressed_count(db,[email]) == 1
                 await db.rollback()
         assert email not in (await client.get("emails/export?status=safe")).text
+        assert email not in (await client.get("emails/export?preset=safe")).text
+        quality = (await client.get("tools/quality", params={"job_id":key})).json()
+        assert quality["quality_score"] == 0 and quality["suppressed"] == 1
         assert (await client.delete("tools/suppressions/"+str(block["id"]))).is_success
         plan=dict(organization=slug, name="Demo", active=True, expires_at=None, unlimited=False, add_credits=3)
         assert (await client.post("tools/plan",json=plan)).status_code == 403
@@ -185,6 +205,8 @@ async def test_workspace_controls_end_to_end(monkeypatch, isolated_pool):
         assert (await client.post("verify-email",json=dict(email=email))).status_code == 402
         assert (await client.get("tools/management")).json()["credits"]==0
         assert (await client.post("tools/automation",json={"days":90,"webhook":False})).is_success
+        assert (await client.post("tools/automation",json={"webhook":False})).is_success
+        assert (await client.get("tools/management")).json()["days"] == 90
         assert (await client.get("tools/activity")).json()["items"][0]["action"]=="automation.updated"
         from tasks.workspace_automation import digest, recheck
         from tasks import workspace_automation as worker

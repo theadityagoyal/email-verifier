@@ -10,7 +10,7 @@ from utils.timezone import utc_now_naive
 from validators.score_calculator import TRUSTED_DOMAINS
 
 BLOCKING = ("hard_bounce", "complaint", "trap_report")
-PRESETS = {"marketing", "public", "custom", "retry", "invalid", "individual", "suppressed"}
+PRESETS = {"safe", "marketing", "public", "custom", "retry", "invalid", "individual", "suppressed"}
 
 
 def automatic_block(address, reason):
@@ -32,6 +32,8 @@ def blocked():
 def export_policy(query, status, preset):
     if preset and preset not in PRESETS:
         raise HTTPException(422, "Unknown export preset")
+    if status == "safe" and preset in {"suppressed", "retry", "invalid"}:
+        raise HTTPException(422, "Clear the Safe filter before exporting review lists.")
     if preset == "suppressed":
         return query.where(blocked())
     if preset == "retry":

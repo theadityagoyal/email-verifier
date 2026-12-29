@@ -170,10 +170,10 @@ export function buildGuides(admin) {
         'If Google has many cooldowns, check the recorded retry time before submitting again.'],
       ['Suppression list and Smart export', 'Admins can block an address or exact domain. Complaints, trap reports and hard bounces also block Safe exports. In Email List select a preset to narrow the current filters. Public versus custom domains are estimates, not proof of business ownership.',
         'An unsubscribed contact can still be Safe. The contact is excluded from Safe exports, but remains in full analysis CSVs.'],
-      ['Quality report and Compare lists', 'Choose completed uploads with saved snapshots. Review first-pass counts, print a PDF or download the comparison CSV.',
+      ['Quality report and Compare lists', 'Choose completed uploads with saved snapshots. Download the quality report as PDF or CSV. The score is the percentage of first-pass addresses that were Safe and have no current block. Comparison CSVs show changes by address.',
         'Changed means a contact appears in both files with a different result. Common includes changed and unchanged contacts.'],
       ...(admin ? [
-        ['Automation and Activity log', 'Set a recheck age and review the next scan time. Each scheduled request uses one credit. Webhooks are opt-in and require a destination configured on the server.',
+        ['Scheduled Checks and Activity Logs', 'Set a recheck age and review the next scan time. Each scheduled request uses one credit. Webhooks are opt-in and require a destination configured on the server.',
           'Choose 90 days to recheck eligible older contacts. Safe to Unsafe transitions create notifications.'],
         ['Integrations and credits', 'Connect Google Sheets with a private script, import CRM pages for review or use the signup helper. Check your 30-day usage and remaining credits under Plan & credits.',
           'One upload with 120 rows and 20 duplicates uses 100 credits. Automatic SMTP retries use no additional credits.'],
