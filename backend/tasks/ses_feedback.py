@@ -137,4 +137,4 @@ def start():
 def shutdown():
     stop.set()
     if worker:
-        worker.join(timeout=12)
+        worker.join()

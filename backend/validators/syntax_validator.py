@@ -63,9 +63,6 @@ MIN_PREFIX_LEN_FOR_SUFFIX_MATCH = 4
 # coincidental match against a longer, unrelated username.
 MAX_SUFFIX_DIGITS_FOR_MATCH = 3
 
-# Allowed special characters in local part
-ALLOWED_LOCAL_CHARS = re.compile(r'^[a-zA-Z0-9._%+\-]+$')
-
 # NOT allowed - quotes, brackets, special symbols
 # (covers both the local part and domain checks below; also implicitly
 # covers the whole email string since local + "@" + domain == email)

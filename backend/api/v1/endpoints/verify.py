@@ -20,6 +20,8 @@ def _finish_check(task):
 
 
 async def meter_check(payload: EmailVerifyRequest, key=Depends(require_session)):
+    if not payload.email.strip():
+        raise HTTPException(400, "Email address cannot be empty")
     await single_charge(sessions[key][0]["email"])
 
 
@@ -46,7 +48,7 @@ async def verify_email_endpoint(payload: EmailVerifyRequest, force_fresh: bool =
 
     # Validate email is not empty after stripping (additional validation beyond schema)
     if not email or not email.strip():
-        logger.warning(f"Empty email provided for verification")
+        logger.warning("Empty email provided for verification")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email address cannot be empty"

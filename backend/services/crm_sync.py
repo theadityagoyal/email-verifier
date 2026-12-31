@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from models.database import ApiSession
 from models.models import Email
+from models.operations import Suppression
 from models.tenant import organization_scope
 from services.contact_import import contact_page, connectors
 from services.controls import blocked, charge, log_event, suppressed_count
@@ -98,6 +99,24 @@ async def resolve(email, verify_new):
     return await resolve(email, False)
 
 
+async def page_statuses(addresses, verify_new):
+    """Resolve an entire provider page without holding a DB connection during HTTP."""
+    if len(addresses) <= 1:
+        return {address: await resolve(address, verify_new) for address in addresses}
+    async with ApiSession() as db:
+        rows = await db.execute(select(Email.email, Email.verdict, blocked().label("held"))
+                                .where(Email.email.in_(addresses)))
+        statuses = {row.email: "suppressed" if row.held else row.verdict for row in rows}
+        missing = addresses - statuses.keys()
+        if missing:
+            targets = missing | {address.rpartition("@")[2] for address in missing}
+            held = set(await db.scalars(select(Suppression.target).where(Suppression.target.in_(targets))))
+            for email in missing:
+                if email in held or email.rpartition("@")[2] in held:
+                    statuses[email] = "suppressed"
+    return statuses
+
+
 async def sync_page(client, provider, config, cursor):
     mode = config.get("sync")
     if mode not in MODES:
@@ -105,9 +124,14 @@ async def sync_page(client, provider, config, cursor):
     config = await authorized(client, provider, config)
     rows, next_cursor = await contact_page(client, provider, dict(config, status_field=FIELDS[provider]), cursor)
     matched = written = 0
-    for row in rows:
-        email = canonical_email(row["email"])
-        status = await resolve(email, mode == "verify_and_write")
+    contacts = [(canonical_email(row["email"]), row) for row in rows]
+    verify_new = mode == "verify_and_write"
+    statuses = await page_statuses({address for address, _ in contacts}, verify_new)
+    for email, row in contacts:
+        if verify_new and email not in statuses:
+            # Recheck immediately before charging, once per canonical address.
+            statuses[email] = await resolve(email, True)
+        status = statuses.get(email)
         if status not in {"safe", "risky", "unsafe", "unknown", "suppressed"}:
             continue
         matched += 1

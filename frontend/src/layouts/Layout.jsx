@@ -1,6 +1,7 @@
+import { useEscapeToClose } from '@/hooks/useEscapeToClose'
 import { ensureConfigLoaded } from '@/utils/statusBucket';
 import RouteFallback from '@/components/ui/RouteFallback';
-import { lazy, Suspense, useState, useEffect } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
 import {
   Mail,
@@ -47,20 +48,6 @@ const navigation = [
     ['/tools?tab=help', 'Help & Documentation', BookOpen],
   ]],
 ];
-
-// FIX (audit #29): shared Escape-key-closes-dropdown hook. Click-outside was
-// already handled via a fixed overlay; this adds keyboard support so
-// keyboard-only users can dismiss these menus too.
-function useEscapeToClose(isOpen, onClose) {
-  useEffect(() => {
-    if (!isOpen) return;
-    const handler = (e) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose]);
-}
 
 const ConfiguredOutlet = lazy(async () => {
   await ensureConfigLoaded();

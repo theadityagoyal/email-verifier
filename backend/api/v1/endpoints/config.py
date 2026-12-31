@@ -32,32 +32,17 @@ def get_status_mapping():
             "riskyStatuses": [s.value for s in RISKY_STATUSES],
             "unsafeStatuses": [s.value for s in UNSAFE_STATUSES],
             "processingStatus": "processing",
-            # FIX: bucket_case() in dashboard.py has always had a distinct
-            # (Email.status == EmailStatus.error, "error") branch (checked
-            # before the final else_="unsafe"). This mirror never exposed
-            # it, so frontend's getStatusBucket() fell through to its own
-            # default->"unsafe" for every error-status email, misclassifying
-            # pipeline-crash rows as "unsafe" (implying a confirmed-bad
-            # address) instead of their own distinct "error" bucket.
             "errorStatus": "error",
             # Rules in priority order (same as CASE expression order)
             "bucketRules": [
-                {
-                    "condition": "disposable",
-                    "bucket": "unsafe",
-                    "priority": 1,
-                },
-                {
-                    "condition": "safe_status_and_catchall",
-                    "bucket": "risky",
-                    "priority": 2,
-                },
-                {"condition": "safe_status", "bucket": "safe", "priority": 3},
-                {"condition": "unknown_status", "bucket": "unknown", "priority": 4},
-                {"condition": "risky_status", "bucket": "risky", "priority": 5},
-                {"condition": "unsafe_status", "bucket": "unsafe", "priority": 6},
-                {"condition": "processing", "bucket": "processing", "priority": 7},
-                {"condition": "error_status", "bucket": "error", "priority": 8},
+                {"condition": "processing", "bucket": "processing", "priority": 1},
+                {"condition": "error_status", "bucket": "error", "priority": 2},
+                {"condition": "disposable", "bucket": "unsafe", "priority": 3},
+                {"condition": "safe_status_and_catchall", "bucket": "risky", "priority": 4},
+                {"condition": "safe_status", "bucket": "safe", "priority": 5},
+                {"condition": "unknown_status", "bucket": "unknown", "priority": 6},
+                {"condition": "risky_status", "bucket": "risky", "priority": 7},
+                {"condition": "unsafe_status", "bucket": "unsafe", "priority": 8},
                 {"condition": "default", "bucket": "unsafe", "priority": 9},
             ],
         },

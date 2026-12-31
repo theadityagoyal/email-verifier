@@ -1,8 +1,10 @@
 """Shared, positional CSV and Excel parsing for verification and export."""
+import codecs
 import csv
 import io
 import os
 import re
+from zipfile import ZipFile, is_zipfile
 from pathlib import Path
 
 import pandas as pd
@@ -77,6 +79,54 @@ def sanitize_filename(filename: str) -> str:
     return sanitized or "upload"
 
 
+# Bound both source dimensions and the expanded XLSX archive before allocating a frame.
+MAX_ROWS = 1_048_576
+MAX_COLUMNS = 4096
+MAX_CELLS = 10_000_000
+MAX_EXPANDED = 256 * 1024 * 1024
+
+
+def _check_shape(rows, columns):
+    if rows > MAX_ROWS or columns > MAX_COLUMNS or rows * columns > MAX_CELLS:
+        raise FileReadError("Spreadsheet exceeds the row, column or cell limit.")
+
+
+def _check_workbook(content):
+    data = io.BytesIO(content)
+    if not is_zipfile(data):
+        # xlrd can read the first sheet on demand without constructing a DataFrame.
+        import xlrd
+        with xlrd.open_workbook(file_contents=content, on_demand=True) as book:
+            first = book.sheet_by_index(0)
+            _check_shape(first.nrows, first.ncols)
+        return
+    from defusedxml.ElementTree import iterparse
+    from openpyxl.utils.cell import coordinate_to_tuple
+    with ZipFile(data) as archive:
+        entries = archive.infolist()
+        if len(entries) > 10000 or sum(i.file_size for i in entries) > MAX_EXPANDED:
+            raise FileReadError("Expanded Excel workbook exceeds the size limit.")
+        for entry in entries:
+            if not (entry.filename.startswith("xl/worksheets/") and entry.filename.endswith(".xml")):
+                continue
+            with archive.open(entry) as sheet:
+                # Excel dimensions can be absent or inaccurate. Inspect actual sparse coordinates.
+                rows = width = cells = 0
+                for event, elem in iterparse(sheet, events=("start", "end"), forbid_dtd=True):
+                    tag = elem.tag.rsplit("}", 1)[-1]
+                    if event == "end":
+                        elem.clear()
+                        continue
+                    if tag == "row":
+                        rows = max(rows + 1, int(elem.get("r", 0)))
+                        cells = 0
+                    elif tag == "c":
+                        cells += 1
+                        row, col = coordinate_to_tuple(elem.get("r")) if elem.get("r") else (rows, cells)
+                        width = max(width, col, cells)
+                        _check_shape(max(rows, row), width)
+
+
 class SheetRows:
     """Replayable rows for column detection and exports without buffering CSV rows."""
 
@@ -85,6 +135,7 @@ class SheetRows:
         self.header = next(self._records(), None)
         if self.header is None:
             raise FileReadError("File is empty.")
+        _check_shape(1, len(self.header))
 
     def _records(self):
         try:
@@ -96,12 +147,13 @@ class SheetRows:
                     break
             yield from rows
         except csv.Error as exc:
-            raise FileReadError(f"Malformed CSV: {exc}") from exc
+            raise FileReadError("Malformed CSV: check quoting and field lengths.") from exc
 
     def __iter__(self):
         records = self._records()
         next(records)
         for i, row in enumerate(records, 2):
+            _check_shape(i, len(self.header))
             if len(row) > len(self.header):
                 raise FileReadError(f"Row {i} has extra columns. Quote cells containing commas.")
             yield row
@@ -112,16 +164,27 @@ def sheet_rows(content: bytes, filename: str) -> SheetRows:
     if name.endswith(".csv"):
         for encoding in _CSV_ENCODINGS:
             try:
-                decoded = content.decode(encoding)
+                decoder = codecs.getincrementaldecoder(encoding)()
+                for offset in range(0, len(content), 65536):
+                    decoder.decode(content[offset:offset + 65536])
+                decoder.decode(b"", final=True)
                 break
             except UnicodeDecodeError:
                 continue
-        return SheetRows(lambda: csv.reader(io.StringIO(decoded, newline=""), strict=True))
+
+        def records():
+            with io.TextIOWrapper(io.BytesIO(content), encoding=encoding, newline="") as stream:
+                yield from csv.reader(stream, strict=True)
+
+        return SheetRows(records)
     if name.endswith((".xlsx", ".xls")):
         try:
+            _check_workbook(content)
             frame = pd.read_excel(io.BytesIO(content), header=None, dtype=str, keep_default_na=False)
+        except FileReadError:
+            raise
         except Exception as exc:
-            raise FileReadError(f"Excel file reading failed: {exc}") from exc
+            raise FileReadError("Could not read this Excel workbook.") from exc
         return SheetRows(lambda: frame.itertuples(index=False, name=None))
     raise FileReadError(f"Unsupported file format. Only {', '.join(SUPPORTED_EXTENSIONS)} accepted.")
 

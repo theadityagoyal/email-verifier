@@ -27,14 +27,14 @@ const EMBEDDED_DEFAULTS = {
     processingStatus: "processing",
     errorStatus: "error",
     bucketRules: [
-      { condition: "disposable", bucket: "unsafe", priority: 1 },
-      { condition: "safe_status_and_catchall", bucket: "risky", priority: 2 },
-      { condition: "safe_status", bucket: "safe", priority: 3 },
-      { condition: "unknown_status", bucket: "unknown", priority: 4 },
-      { condition: "risky_status", bucket: "risky", priority: 5 },
-      { condition: "unsafe_status", bucket: "unsafe", priority: 6 },
-      { condition: "processing", bucket: "processing", priority: 7 },
-      { condition: "error_status", bucket: "error", priority: 8 },
+      { condition: "processing", bucket: "processing", priority: 1 },
+      { condition: "error_status", bucket: "error", priority: 2 },
+      { condition: "disposable", bucket: "unsafe", priority: 3 },
+      { condition: "safe_status_and_catchall", bucket: "risky", priority: 4 },
+      { condition: "safe_status", bucket: "safe", priority: 5 },
+      { condition: "unknown_status", bucket: "unknown", priority: 6 },
+      { condition: "risky_status", bucket: "risky", priority: 7 },
+      { condition: "unsafe_status", bucket: "unsafe", priority: 8 },
       { condition: "default", bucket: "unsafe", priority: 9 },
     ],
   },
@@ -103,7 +103,7 @@ export function ensureConfigLoaded() {
  * @param {Object} email - { status, disposable, role_based, catch_all }
  * @returns {'safe'|'risky'|'unsafe'|'unknown'|'processing'|'error'} - bucket for UI rendering
  */
-export function getStatusBucket({ status, disposable, role_based, catch_all }) {
+export function getStatusBucket({ status, disposable, catch_all }) {
   const statusLower = (status || "").toLowerCase();
   const { safeStatuses, riskyStatuses, processingStatus, errorStatus } =
     moduleConfig.emailStatusBuckets;

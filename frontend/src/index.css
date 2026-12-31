@@ -39,7 +39,6 @@
   /* ===== Brand — same violet/green family as the dark theme, shifted
      to 600-weight shades for AA contrast on a light background ===== */
   --primary: #7C3AED;
-  --primary-hover: #6D28D9;
   --secondary: #A78BFA;
 
   --accent: #16A34A;
@@ -52,7 +51,6 @@
 
   --primary-rgb: 124, 58, 237;
   --accent-rgb: 22, 163, 74;
-  --accent-hover-rgb: 21, 128, 61;
 
   --shadow-color: 23, 23, 30;
   --ring: var(--primary);
@@ -63,17 +61,12 @@
   --margin-page: 2rem;        /* 32px desktop */
   --margin-page-mobile: 1rem; /* 16px mobile */
   --gutter: 1.5rem;           /* 24px between cards */
-  --stack-sm: 0.5rem;
   --stack-md: 1rem;
-  --stack-lg: 2rem;
   --card-padding: 1.5rem; /* 24px internal card padding per DESIGN.md */
 
   /* ===== Shape scale (DESIGN.md) ===== */
-  --radius-sm: 0.25rem;   /* 4px */
   --radius: 0.5rem;       /* 8px — inputs, buttons, small elements */
-  --radius-md: 0.75rem;   /* 12px */
   --radius-lg: 1rem;      /* 16px — dashboard cards */
-  --radius-xl: 1.5rem;    /* 24px */
   --radius-full: 9999px;  /* pill chips, avatars */
 
   /* ===== Typography families (DESIGN.md dual-sans pairing) ===== */
@@ -99,7 +92,6 @@
 
   /* ===== Brand ===== */
   --primary: #8B5CF6;
-  --primary-hover: #A78BFA;
   --secondary: #A78BFA;
 
   --accent: #22C55E;
@@ -112,7 +104,6 @@
 
   --primary-rgb: 139, 92, 246;
   --accent-rgb: 34, 197, 94;
-  --accent-hover-rgb: 74, 222, 128;
 
   --shadow-color: 0, 0, 0;
   --ring: var(--primary);
@@ -186,85 +177,6 @@
 }
 
 @layer components {
-  /* ════════════════════════════════════════════════════════════════
-     TYPOGRAPHY (DESIGN.md) — Geist for headlines/metrics, Inter for
-     body/labels. Use these instead of ad-hoc text-* + font-* combos so
-     the type scale stays consistent everywhere.
-     ════════════════════════════════════════════════════════════════ */
-  .text-display-metrics {
-    font-family: var(--font-headline);
-    font-size: 36px;
-    font-weight: 700;
-    line-height: 44px;
-    letter-spacing: -0.02em;
-  }
-
-  .text-headline-lg {
-    font-family: var(--font-headline);
-    font-size: 24px;
-    font-weight: 600;
-    line-height: 32px;
-    letter-spacing: -0.01em;
-  }
-
-  .text-headline-md {
-    font-family: var(--font-headline);
-    font-size: 20px;
-    font-weight: 600;
-    line-height: 28px;
-  }
-
-  .text-body-lg {
-    font-family: var(--font-body);
-    font-size: 16px;
-    font-weight: 400;
-    line-height: 24px;
-  }
-
-  .text-body-md {
-    font-family: var(--font-body);
-    font-size: 14px;
-    font-weight: 400;
-    line-height: 20px;
-  }
-
-  .text-label-sm {
-    font-family: var(--font-body);
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 16px;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-  }
-
-  /* headline-lg collapses to the headline-md scale on mobile — same
-     rule DESIGN.md encodes as a separate "headline-lg-mobile" token */
-  @media (max-width: 640px) {
-    .text-headline-lg {
-      font-size: 20px;
-      line-height: 28px;
-      letter-spacing: normal;
-    }
-  }
-
-  /* ════════════════════════════════════════════════════════════════
-     LAYOUT (DESIGN.md) — fluid 12-col grid, 1440px container, 24px
-     gutters, 32px page margin (16px mobile).
-     ════════════════════════════════════════════════════════════════ */
-  .container-app {
-    max-width: var(--container-max);
-    margin-inline: auto;
-    padding-inline: var(--margin-page);
-  }
-  @media (max-width: 640px) {
-    .container-app {
-      padding-inline: var(--margin-page-mobile);
-    }
-  }
-
-  .gap-gutter {
-    gap: var(--gutter);
-  }
 
   /* ── Card — elevated surface with soft shadow + hover lift ─────────── */
   .card {
@@ -272,15 +184,6 @@
     border-radius: var(--radius-lg);  /* 16px per DESIGN.md */
     padding: var(--card-padding);     /* 24px per DESIGN.md */
     box-shadow: 0 1px 2px rgba(var(--shadow-color), 0.06), 0 1px 3px rgba(var(--shadow-color), 0.04);
-  }
-
-  /* Bottom border for card headers that precede a complex/multi-table
-     body — DESIGN.md: "Header sections... should use a bottom border of
-     1px if the card contains multiple complex data tables." */
-  .card-header-divider {
-    padding-bottom: var(--stack-md);
-    margin-bottom: var(--stack-md);
-    border-bottom: 1px solid var(--border);
   }
 
   .card:is(a, button, [role="button"]):hover {
@@ -360,17 +263,6 @@
     box-shadow: 0 10px 24px rgba(124, 58, 237, .45);
   }
 
-  .btn-secondary {
-    @apply font-medium px-4 transition-all duration-200 cursor-pointer;
-    padding-block: 0.75rem;       /* 12px per DESIGN.md */
-    border-radius: var(--radius); /* 8px per DESIGN.md */
-    background: var(--muted);
-    color: var(--foreground);
-  }
-  .btn-secondary:hover {
-    background: var(--card-hover);
-  }
-
   /* ── Inputs ──────────────────────────────────────────────────────── */
   .input {
     @apply bg-[var(--surface)] border border-[var(--border)] px-4 py-2.5 text-[var(--foreground)] transition-all duration-200 w-full;
@@ -399,70 +291,6 @@
     box-shadow: 0 0 0 3px rgba(139, 92, 246, .18);
   }
 
-  /* ── Status badges — literal classes for Tailwind purge safety ─────── */
-  .badge-verified,
-  .badge-success {
-    @apply border px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1;
-    background: rgba(var(--accent-rgb), .12);
-    color: var(--success);
-    border-color: rgba(var(--accent-rgb), .25);
-  }
-
-  .badge-invalid,
-  .badge-error {
-    @apply border px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1;
-    background: rgba(239, 68, 68, .12);
-    color: var(--error);
-    border-color: rgba(239, 68, 68, .25);
-  }
-
-  .badge-risky,
-  .badge-warning {
-    @apply border px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1;
-    background: rgba(245, 158, 11, .12);
-    color: var(--warning);
-    border-color: rgba(245, 158, 11, .25);
-  }
-
-  .badge-processing,
-  .badge-info {
-    @apply border px-2.5 py-1 rounded-full text-xs font-semibold inline-flex items-center gap-1;
-    background: rgba(59, 130, 246, .12);
-    color: var(--info);
-    border-color: rgba(59, 130, 246, .25);
-  }
-
-  /* ── Skeleton loader — shimmer instead of flat pulse ────────────────── */
-  .skeleton {
-    position: relative;
-    overflow: hidden;
-    background: var(--muted);
-    border-radius: 0.75rem;
-  }
-  .skeleton::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    transform: translateX(-100%);
-    background: linear-gradient(90deg, transparent, rgba(var(--primary-rgb), .12), transparent);
-    animation: shimmer 1.6s infinite;
-  }
-  @keyframes shimmer {
-    100% { transform: translateX(100%); }
-  }
-
-  /* ── Glow accents for key numbers/icons ──────────────────────────── */
-  .glow-text {
-    text-shadow: 0 0 24px rgba(var(--primary-rgb), .35);
-  }
-
-  /* ════════════════════════════════════════════════════════════════
-     DATA VISUALIZATION (DESIGN.md)
-     ════════════════════════════════════════════════════════════════ */
-
-  /* Progress bar — 8px height, dark track, functional color fill.
-     Usage: <div class="progress-track"><div class="progress-fill
-     progress-fill--success" style="width: 62%" /></div> */
   .progress-track {
     width: 100%;
     height: 8px;
@@ -475,50 +303,9 @@
     border-radius: var(--radius-full);
     transition: width 0.5s ease;
   }
-  .progress-fill--success { background: var(--success); }
-  .progress-fill--warning { background: var(--warning); }
-  .progress-fill--error   { background: var(--error); }
-  .progress-fill--info    { background: var(--info); }
   .progress-fill--primary { background: var(--primary); }
 
-  /* Trend indicator — small bold Geist text + icon, colored by direction.
-     Usage: <span class="trend-indicator trend-indicator--up"><Icon
-     class="h-3.5 w-3.5" />12%</span> */
-  .trend-indicator {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.25rem;
-    font-family: var(--font-headline);
-    font-size: 12px;
-    font-weight: 700;
-  }
-  .trend-indicator--up { color: var(--success); }
-  .trend-indicator--down { color: var(--error); }
-  .trend-indicator--neutral { color: var(--foreground-muted); }
 }
-.domain-stats { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
-.domain-stats .card { min-width: 0; overflow-wrap: anywhere; }
-.domain-stats > .domain-flags { grid-column: 1 / -1; }
-@container (min-width: 80rem) {
-  .domain-stats { grid-template-columns: repeat(6,minmax(0,1fr)); }
-  .domain-stats > :last-child { grid-column: span 2; }
-}
-
-.stats-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-@container (max-width: 19rem) { .stats-grid { grid-template-columns: 1fr; } }
-.stats-grid > * { min-width: 0; overflow-wrap: anywhere; }
-@container (min-width: 56rem) { .stats-grid { grid-template-columns: repeat(4,minmax(0,1fr)); } }
-
-.domain-flags { container-type: inline-size; }
-.flag-grid { display: grid; gap: 0.5rem; }
-.flag-metric { display: flex; align-items: center; gap: 0.625rem; padding: 0.625rem; }
-@container (min-width: 22rem) {
-  .flag-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@container (min-width: 22rem) and (max-width: 37rem) {
-  .flag-metric { flex-direction: column; gap: 0.25rem; padding: 0.5rem 0.125rem; text-align: center; }
-}
-
 .overview-panels { display: grid; gap: 1.5rem; grid-template-columns: minmax(0,1fr); }
 @container (min-width: 55rem) {
   .overview-panels { grid-template-columns: minmax(0, 1.85fr) minmax(18rem, 1fr); }

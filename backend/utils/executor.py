@@ -1,4 +1,6 @@
 """Global ThreadPoolExecutor for blocking I/O operations (SMTP validation)."""
+import asyncio
+import threading
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
@@ -9,6 +11,29 @@ logger = logging.getLogger(__name__)
 
 # Global executor - configurable via settings
 _executor: Optional[ThreadPoolExecutor] = None
+
+
+THREAD_LOOP_IO_WORKERS = 4
+_thread_local = threading.local()
+
+
+def worker_loop() -> asyncio.AbstractEventLoop:
+    loop = getattr(_thread_local, "loop", None)
+    if loop is None or loop.is_closed():
+        loop = asyncio.new_event_loop()
+        # Bound this loop's own to_thread()/run_in_executor() pool instead
+        # of letting asyncio lazily create its default-sized one (up to 32
+        # threads) — see THREAD_LOOP_IO_WORKERS comment above.
+        loop.set_default_executor(
+            ThreadPoolExecutor(
+                max_workers=THREAD_LOOP_IO_WORKERS,
+                thread_name_prefix=f"bulk-io-{threading.get_ident()}",
+            )
+        )
+        _thread_local.loop = loop
+        from models.database import bind_bulk_loop
+        bind_bulk_loop(loop)
+    return loop
 
 
 def init_executor(max_workers: Optional[int] = None) -> ThreadPoolExecutor:
@@ -29,7 +54,7 @@ def init_executor(max_workers: Optional[int] = None) -> ThreadPoolExecutor:
         logger.warning("Executor already initialized, returning existing instance")
         return _executor
 
-    workers = max_workers or getattr(settings, 'SMTP_MAX_WORKERS', 20)
+    workers = settings.SMTP_MAX_WORKERS if max_workers is None else max_workers
     if workers <= 0:
         raise ValueError(f"max_workers must be positive, got {workers}")
 

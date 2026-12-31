@@ -305,7 +305,7 @@ def _session(email, mx_host, timeout, provider, execute) -> SmtpResult:
             if provider in ("Microsoft 365", "Outlook.com"):
                 for label, command, args in (("reset", server.rset, ()),
                                              ("mail", server.mail, (SENDER_EMAIL,))):
-                    code, text = execute(label, command, *args)
+                    code, _ = execute(label, command, *args)
                     if code != 250:
                         # Envelope failures are never evidence of a missing recipient.
                         return 0, ""

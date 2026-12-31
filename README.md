@@ -33,7 +33,7 @@ The delivery score is a rules-based index. An inconclusive or blocked check has 
 
 ### Bulk recovery
 
-Run Alembic through revision `d85e901fa731` before starting this release. The Docker entrypoint does this automatically. One application worker owns startup recovery. Uploads interrupted by a restart resume once from their original file. A second interruption requires manual retry. Completed checkpoints are skipped. Saved upload results are immutable, including their original Unknown verdicts. Follow-up verification updates the Email List. Deleting an upload removes its snapshots. Older uploads use the legacy fallback because missing historical results cannot be reconstructed.
+Run Alembic to head (currently `14a082e738c5`) before starting this release. The Docker entrypoint does this automatically. One application worker owns startup recovery. Uploads interrupted by a restart resume once from their original file. A second interruption requires manual retry. Completed checkpoints are skipped. Saved upload results are immutable, including their original Unknown verdicts. Follow-up verification updates the Email List. Deleting an upload removes its snapshots. Older uploads use the legacy fallback because missing historical results cannot be reconstructed.
 
 ### SMTP incident controls
 
@@ -158,7 +158,7 @@ Compose loads `backend/.env` directly. Set `PLATFORM_ADMINS='[["north","owner@ex
 Manual disposable refresh shares a process-wide interval of `DISPOSABLE_REFRESH_COOLDOWN=3600` seconds between starts, including failures. Requests during the interval return 429 with Retry-After. Restarting resets this timer. Keep one backend instance and one worker. Automatic refresh and workspace-admin list health remain available.
 
 ### Prerequisites
-- Docker Desktop **or** Python 3.12+ and Node.js 18+ with a local/remote MySQL 8.x instance
+- Docker Desktop **or** Python 3.12+ and Node.js 22.12+ with a local/remote MySQL 8.x instance
 
 Compose runs the frontend and backend. Supply a separate MySQL server. For Docker Desktop, use `host.docker.internal` to reach MySQL on your computer. For manual setup, use your MySQL hostname or `localhost`. The backend runs migrations at startup. Use a dedicated development database.
 
@@ -184,7 +184,7 @@ docker compose up -d --build
 cd backend
 python -m venv venv
 .\venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 
 
 alembic upgrade head
@@ -194,7 +194,7 @@ uvicorn main:app --reload --host 0.0.0.0 --port 8000
 **Frontend (separate PowerShell window):**
 ```powershell
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 Vite dev server runs on `http://localhost:3000` and proxies `/api` → `http://localhost:8000` (see `vite.config.js`).
@@ -210,7 +210,7 @@ Vite dev server runs on `http://localhost:3000` and proxies `/api` → `http://l
 | `DEBUG` | No | `false` | Enables human-readable logs; keep `false` in prod |
 | `LOG_LEVEL` | No | `INFO` | |
 | `CORS_ORIGINS` | Yes (prod) | `["http://localhost:3000"]` | JSON array — must match your real frontend domain in prod |
-| `SMTP_TIMEOUT` / `SMTP_RETRIES` / `SMTP_MAX_WORKERS` / `SMTP_MAX_MX_TO_TRY` | No | 6 / 2 / 20 / 2 | Live SMTP probe tuning |
+| `SMTP_TIMEOUT` / `SMTP_RETRIES` / `SMTP_MAX_WORKERS` / `SMTP_MAX_MX_TO_TRY` | No | 6 / 0 / 20 / 2 | Live SMTP probe tuning |
 | `SMTP_SENDER_EMAIL` / `SMTP_HELO_DOMAIN` | No | placeholder | Used as the FROM/HELO for SMTP probes — set to your real domain |
 | `DISPOSABLE_CACHE_TTL` | No | 86400 (24h) | Refresh interval for the live disposable-domain list |
 | `DISPOSABLE_SOURCES` | No | 2 GitHub lists | JSON array of URLs to fetch disposable domains from |
@@ -335,12 +335,12 @@ docker compose exec backend python scripts/manage_api_keys.py --organization nor
 
 ## Background Processing
 
-Bulk jobs run on a global `ThreadPoolExecutor` (not Celery/Redis, for simpler single-instance deployment):
+Bulk jobs run in one application process with a shared worker pool.
 
-1. Upload creates a `Job` row and returns `job_id` immediately (202 Accepted)
-2. `FastAPI BackgroundTasks` kicks off `process_bulk_job_sync()`
-3. Emails are submitted to the executor in parallel; each one gets its own thread-local asyncio event loop (reused across calls, not recreated per email)
-4. Every 10 completions, the worker checks `Job.cancel_requested` (fresh DB session, avoids stale reads) — if cancelled, remaining un-started futures are cancelled and in-flight ones are allowed to finish
+1. Both upload APIs validate the source and deduplicate canonical addresses. The file is saved before taking the workspace plan lock. The debit and job commit together.
+2. The API returns HTTP 202. The background worker uses the prepared addresses. Recovery and retries read the saved file and skip completed checkpoints.
+3. Bulk and retry workers reuse a bounded event loop and connection pool per thread.
+4. At intervals of 1–10 completions based on job size, the worker checks `Job.cancel_requested` (fresh DB session, avoids stale reads) — if cancelled, remaining un-started futures are cancelled and in-flight ones are allowed to finish
 5. Job counters (`processed`, `verified`, `invalid`, `risky`), `progress_percent`, `current_stage`, and `estimated_time_remaining` update after every email
 6. A notification fires on start, completion, cancellation, and failure
 
@@ -359,16 +359,32 @@ Bulk jobs run on a global `ThreadPoolExecutor` (not Celery/Redis, for simpler si
 
 ## Testing
 
-From the repository root, with the Compose backend running and frontend dependencies installed, run the following checks.
+Use a fresh Python 3.12 virtual environment. From the repository root, use a disposable database URL and disable live provider calls. The runtime image excludes test packages and test sources.
 
-```powershell
-docker compose exec backend python -m pytest -q
+~~~powershell
+python -m pip install -r backend/requirements-dev.txt
+$env:SMTP_CHECKS_PAUSED = 'true'
+$env:DISPOSABLE_SOURCES = '[]'
+python -m pytest -q backend/tests
+Set-Location backend
+python -m scripts.upload_benchmark
+Set-Location ..
 Set-Location frontend
+npm.cmd ci
 npm.cmd test
 npm.cmd run build
-```
+npm.cmd audit
+~~~
 
-The cross-organization integration test is opt-in. Run it only against a disposable migrated MySQL database with `TEST_TENANTS=1`. It creates organizations, users, API keys and verification records.
+To include MySQL integration tests, set `DATABASE_URL` to a disposable MySQL 8 database and run `python -m alembic upgrade head` from `backend` before setting `TEST_TENANTS=1`. These tests create organizations, users, plans, keys, jobs and email records. The synthetic 100,000-address benchmark runs with `python -m scripts.load_benchmark` from `backend` and requires the isolated `verifier_ci` database on local port 33679. Never point integration checks at live data.
+
+Runtime and development locks are exported from `requirements.in` and `requirements-dev.in` in `backend`. Compile the runtime lock first with `uv pip compile --universal --python-version 3.12 --no-annotate --no-header requirements.in -o requirements.txt`. Compile the development lock with the same flags and `-c requirements.txt requirements-dev.in -o requirements-dev.txt`. Recheck dependency compatibility and advisories before adopting a new lock.
+
+## Upload and resolver limits
+
+CSV and spreadsheet inputs are limited to 50 MiB, 1,048,576 rows including the header, 4,096 columns and 10 million cells. Compressed workbooks also have a 256 MiB expanded size limit and a 10,000-entry limit. A process admits two simultaneous preview, restoration or upload requests to the parser. A busy response uses HTTP 503 with `Retry-After`. Verification runs separately. Downloaded CSV text that could trigger spreadsheet formulas receives a leading apostrophe.
+
+`DNS_SERVERS` takes a JSON array of resolver IP addresses. `DNS_TIMEOUT` defaults to 1.5 seconds. `API_DOCS_ENABLED` defaults to true for compatibility and controls Swagger, ReDoc and the schema endpoint.
 
 ## Deployment
 
@@ -377,6 +393,10 @@ Use `docker-compose.yml` with a writable MySQL database such as a dedicated RDS 
 Keep a single backend worker. Wait for bulk jobs to finish before recreating containers. Back up both MySQL and `backend/uploads_data/`. For public access, serve the frontend over HTTPS, restrict direct backend access, and set `CORS_ORIGINS` and `RESET_APP_URL` to match the deployed frontend. A localhost reset link only works on the host running the app.
 
 Verify database readiness at [GET /ready](http://localhost:8000/ready), then check [sign in](http://localhost:8080/login), [password recovery](http://localhost:8080/forgot-password) and the [API guide](http://localhost:8080/api-guide.html).
+
+### Optional restricted Compose profile
+
+Review `docker compose -f docker-compose.yml -f compose.hardened.yml config --quiet` before using the two files together. The overlay keeps the backend private, publishes the frontend on loopback port 8080 for a host TLS proxy, disables API docs and SQL debugging, and runs the backend with a read-only filesystem. It keeps the existing `backend/uploads_data` bind mount as the writable application directory. Check that the configured numeric `EV_UID` and `EV_GID` (both default to 10001) already have access to that directory. Do not use this profile for the historical seed migration without providing the separately documented seed mount. Stable public files revalidate while fingerprinted bundles are cached. The original Compose and Nginx configuration files remain available.
 
 ## Project Structure
 

@@ -46,3 +46,28 @@ def running_checks(job_id):
              stage_seconds=int(now-since))
         for _, email, start, stage, since in sorted(rows, key=lambda row: row[2])
     ]
+
+
+# One coordinator per upload in the supported single-worker deployment.
+_coordinators = set()
+
+
+def coordinating(job_id):
+    with _lock:
+        return (current_org.get(), job_id) in _coordinators
+
+
+def coordinate_once(fn):
+    @wraps(fn)
+    def wrapped(job_id, *args, **kwargs):
+        key = (current_org.get(), job_id)
+        with _lock:
+            if key in _coordinators:
+                return
+            _coordinators.add(key)
+        try:
+            return fn(job_id, *args, **kwargs)
+        finally:
+            with _lock:
+                _coordinators.remove(key)
+    return wrapped

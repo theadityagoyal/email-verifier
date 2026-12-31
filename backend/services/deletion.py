@@ -1,7 +1,7 @@
 """Delete live records within the authenticated workspace, preserving other uploads."""
 import asyncio
 from collections import defaultdict
-from uuid import uuid4
+from contextlib import asynccontextmanager
 from weakref import WeakValueDictionary
 
 from fastapi import HTTPException
@@ -136,10 +136,17 @@ async def find_owners(db, job_id, read_addresses):
     return owners
 
 
+@asynccontextmanager
+async def source_operation():
+    """Serialize source restores and deletes within the workspace."""
+    async with _delete_locks.setdefault(organization_id(), asyncio.Lock()):
+        yield
+
+
 async def remove_upload(db, job_id, read_addresses):
     # One API loop. Prevent a second delete from using a membership snapshot
     # taken before this delete transferred a shared address.
-    async with _delete_locks.setdefault(organization_id(), asyncio.Lock()):
+    async with source_operation():
         return await _remove_upload(db, job_id, read_addresses)
 
 
@@ -172,29 +179,26 @@ async def _remove_upload(db, job_id, read_addresses):
     await prune_domains(db, domains)
     await db.delete(job)  # Foreign keys cascade to checkpoints and deleted emails' feedback.
     await db.flush()
-    staged = None
-    if path is not None and path.exists():
-        try:
-            staged = path.rename(path.with_name(".deleting-" + uuid4().hex))
-        except OSError as exc:
-            raise HTTPException(409, "Original is in use. Nothing was deleted.") from exc
-    try:
-        await db.commit()
-    except BaseException:
-        if staged is not None:
-            staged.rename(path)
-        raise
+    # Keep the original readable through rollback, including a process crash.
+    # Only unlink the exact file we inspected after durable SQL success.
+    original = path.stat() if path is not None and path.exists() else None
+    await db.commit()
 
     drop_workspace_reads()
     job_counts.forget_upload(job_id)
     bulk_dns.invalidate(job_id=job_id)
     cleanup_pending = False
-    if staged is not None:
+    if original is not None:
         try:
-            staged.unlink()
+            current = path.stat()
+            if (path.is_symlink() or path.parent.is_symlink() or
+                    (original.st_dev, original.st_ino, original.st_mtime_ns, original.st_size) !=
+                    (current.st_dev, current.st_ino, current.st_mtime_ns, current.st_size)):
+                raise OSError("Upload changed during deletion")
+            path.unlink()
         except OSError:
             cleanup_pending = True
-            logger.warning("original_cleanup_pending", job_id=job_id, staged_name=staged.name)
+            logger.warning("original_cleanup_pending", job_id=job_id, reason="file_changed_or_unavailable")
         if not cleanup_pending:
             try:
                 path.parent.rmdir()  # Only an empty upload directory.

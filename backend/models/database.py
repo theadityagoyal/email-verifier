@@ -10,7 +10,7 @@ import threading
 from typing import AsyncGenerator
 from urllib.parse import urlparse, urlunparse
 
-from sqlalchemy import create_engine
+from models.sync_pool import sync_engine
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
@@ -55,6 +55,9 @@ _bulk_lock = threading.Lock()
 def bind_bulk_loop(loop):
     """Only persistent executor threads can keep a connection between checks."""
     _worker.bulk_loop = loop
+    if loop is not None:
+        with _bulk_lock:
+            _bulk_engines.setdefault(loop, None)
 
 
 def close_bulk_pools():
@@ -65,7 +68,9 @@ def close_bulk_pools():
     for loop, engine in engines:
         if not loop.is_closed():
             try:
-                loop.run_until_complete(engine.dispose())
+                if engine is not None:
+                    loop.run_until_complete(engine.dispose())
+                loop.run_until_complete(loop.shutdown_asyncgens())
                 loop.run_until_complete(loop.shutdown_default_executor())
             finally:
                 loop.close()
@@ -94,25 +99,6 @@ def AsyncSessionLocal():
         _worker.loop = loop
     return _worker.sessions()
 
-
-# Sync Engine (Alembic / Background Tasks)
-# Unaffected by the NullPool fix above — sync DB-API connections have no
-# event-loop affinity, so normal pooling here is safe and unchanged.
-# pool_pre_ping=True already pings a connection before handing it out, so
-# checked-out connections from THIS pool are fine — the crash was never
-# about pool checkout, it was about ONE long-held session going idle for
-# too long across a whole bulk job (see module docstring FIX note above).
-sync_engine = create_engine(
-    settings.DATABASE_URL,
-    connect_args={"connect_timeout": settings.DB_CONNECT_TIMEOUT},
-    pool_use_lifo=True,
-    pool_pre_ping=True,
-    pool_size=settings.DB_POOL_SIZE,
-    max_overflow=settings.DB_MAX_OVERFLOW,
-    pool_timeout=settings.DB_POOL_TIMEOUT,
-    pool_recycle=settings.DB_POOL_RECYCLE,
-    echo=settings.DEBUG and settings.DEBUG_SQL,
-)
 
 # FIX (2026-07-25): expire_on_commit=False — see module docstring FIX note.
 # Was previously left at SQLAlchemy's default (True), which is what caused

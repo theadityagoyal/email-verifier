@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     API_JOB_STATUS_PER_MIN: int = Field(120, ge=1)
     API_JOB_EXPORT_PER_MIN: int = Field(10, ge=1)
     DEBUG: bool = False
+    API_DOCS_ENABLED: bool = True
     LOG_LEVEL: str = "INFO"
     CORS_ORIGINS: str = '["http://localhost:3000"]'
 
@@ -39,6 +40,17 @@ class Settings(BaseSettings):
     RESET_SMTP_PORT: int = 587
     RESET_SMTP_USER: str = ""
     RESET_SMTP_PASSWORD: str = ""
+
+    DNS_SERVERS: List[str] = ["8.8.8.8", "1.1.1.1", "8.8.4.4", "1.0.0.1"]
+    DNS_TIMEOUT: float = Field(1.5, gt=0, le=30)
+
+    @field_validator("DNS_SERVERS")
+    @classmethod
+    def validate_resolvers(cls, values):
+        from ipaddress import ip_address
+        if not values:
+            raise ValueError("Specify at least one DNS resolver")
+        return [str(ip_address(value)) for value in values]
 
     # SMTP
     # Fail closed until the operator has verified outbound identity and reputation.

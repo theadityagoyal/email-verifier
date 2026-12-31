@@ -44,7 +44,7 @@ def main():
         tmp.chmod(0o600)
         json.dump(data, output)
     tmp.replace(path)
-    print(f"Updated {path}. Recreate the organization's backend to apply changes.")
+    print(f"Updated {path}. This seed is only used for the historical workspace migration.")
 
 
 if __name__ == "__main__":

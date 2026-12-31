@@ -18,6 +18,9 @@ logger = get_logger(__name__)
 
 async def meter_check(payload: EmailVerifyRequest, api_key=Depends(rate_limit_verify)):
     from services.controls import single_charge
+    # Keep the original 400 response and usage log in the handler.
+    if not payload.email.strip():
+        return
     await single_charge("API key " + str(api_key.id))
 
 

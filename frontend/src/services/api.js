@@ -53,18 +53,14 @@ apiEnhanced.interceptors.response.use(
 
       const enhancedError = new Error(message)
       enhancedError.status = error.response.status
-      enhancedError.data = error.response.data
-      enhancedError.originalError = error
       return Promise.reject(enhancedError)
     } else if (error.request) {
       const enhancedError = new Error('Network error: No response received')
       enhancedError.code = 'NETWORK_ERROR'
-      enhancedError.originalError = error
       return Promise.reject(enhancedError)
     } else {
       const enhancedError = new Error(error.message || 'Request failed')
       enhancedError.code = 'REQUEST_ERROR'
-      enhancedError.originalError = error
       return Promise.reject(enhancedError)
     }
   }

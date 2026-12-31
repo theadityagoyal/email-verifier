@@ -4,7 +4,7 @@ import { ArrowRight, Building2, Eye, EyeOff, LockKeyhole, Mail, MailCheck } from
 import { QueryClientProvider } from '@tanstack/react-query'
 import { workspaceQueries } from './services/workspaceQueries'
 import { auth, forgetSession } from './services/session'
-import { getOverview, listJobs } from './services/api'
+import { HISTORY_BATCH } from './utils/jobPolling'
 import RouteFallback from './components/ui/RouteFallback'
 import PasswordRecovery from './components/PasswordRecovery'
 
@@ -25,9 +25,15 @@ function SessionQueries({ user, signOut, children }) {
   useEffect(() => {
     // Start the primary read before the lazy route finishes mounting.
     if (pathname === '/') {
-      client.prefetchQuery({queryKey:['dashboard-stats','overview'], queryFn:({signal})=>getOverview(signal)})
+      client.prefetchQuery({queryKey:['dashboard-stats','overview'], queryFn:async ({signal}) => {
+        const {getOverview} = await import('./services/api')
+        return getOverview(signal)
+      }})
     } else if (pathname === '/bulk') {
-      client.prefetchQuery({queryKey:['jobs','initial'], queryFn:({signal})=>listJobs(undefined,signal), staleTime:1000})
+      client.prefetchQuery({queryKey:['jobs','initial'], queryFn:async ({signal}) => {
+        const {listJobs} = await import('./services/api')
+        return listJobs({size:HISTORY_BATCH}, signal)
+      }, staleTime:1000})
     }
   }, [client, pathname])
   useEffect(() => () => client.clear(), [client])

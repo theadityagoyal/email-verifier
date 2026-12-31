@@ -1,4 +1,5 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useMenuPosition } from '@/hooks/useMenuPosition'
+import { useState, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { MoreVertical, Copy, Trash2 } from 'lucide-react';
 import DeleteUploadDialog from './DeleteUploadDialog';
@@ -33,21 +34,7 @@ export default function JobActionsMenu({ jobId, fileName, createdAt, onCopyId, o
     setOpen((v) => !v);
   };
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKey = (e) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    const handleReposition = () => updatePosition();
-    window.addEventListener('keydown', handleKey);
-    window.addEventListener('scroll', handleReposition, true);
-    window.addEventListener('resize', handleReposition);
-    return () => {
-      window.removeEventListener('keydown', handleKey);
-      window.removeEventListener('scroll', handleReposition, true);
-      window.removeEventListener('resize', handleReposition);
-    };
-  }, [open, updatePosition]);
+  useMenuPosition(open, setOpen, updatePosition)
 
   return (
     <div onClick={(e) => e.stopPropagation()}>

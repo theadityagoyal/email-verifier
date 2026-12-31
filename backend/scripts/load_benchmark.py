@@ -13,7 +13,7 @@ from models.tenant import organization_scope
 from services.controls import export_policy
 from services.benchmark import benchmark
 from services.list_quality import quality_summary
-from api.v1.endpoints.email_reports import _csv_export
+from services.csv_export import _csv_export
 from api.v1.endpoints.dashboard_common import _counts
 from utils.timezone import utc_now_naive
 from validators.syntax_validator import canonical_email, validate_syntax

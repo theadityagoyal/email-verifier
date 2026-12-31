@@ -1,0 +1,26 @@
+# Optional single-worker deployment behind a host TLS reverse proxy.
+# Check upload ownership before enabling the non-root user.
+services:
+  backend:
+    ports: !reset []
+    volumes: !override
+      - ./backend/uploads_data:/app/uploads_data
+    user: "${EV_UID:-10001}:${EV_GID:-10001}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=512m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      API_DOCS_ENABLED: "false"
+      DEBUG: "false"
+      DEBUG_SQL: "false"
+    stop_grace_period: 4m
+  frontend:
+    ports: !override
+      - "127.0.0.1:8080:80"
+    volumes:
+      - ./frontend/nginx.hardened.conf:/etc/nginx/conf.d/default.conf:ro
+    security_opt:
+      - no-new-privileges:true

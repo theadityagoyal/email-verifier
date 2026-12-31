@@ -1,11 +1,19 @@
 import React, { lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import toast, { Toaster, useToasterStore } from 'react-hot-toast'
-import App from './App'
+import RouteFallback from './components/ui/RouteFallback'
 import { BrowserRouter } from 'react-router-dom'
 import './index.css'
 
 import Workspace from './Workspace'
+
+// Signed-out users only need the authentication screens. Warm the shell
+// alongside session restoration for returning users.
+const loadApp = () => import('./App')
+const App = lazy(loadApp)
+if (sessionStorage.getItem('workspaceToken')) {
+  loadApp().catch(error => console.warn('Workspace preload failed', error.name))
+}
 
 function NotificationToasts() {
   const { toasts } = useToasterStore()
@@ -25,7 +33,9 @@ function bootstrap() {
       <BrowserRouter>
         <ErrorBoundary>
           <Workspace>
-            <App />
+            <Suspense fallback={<RouteFallback />}>
+              <App />
+            </Suspense>
             {/* React Query Devtools - only in development */}
             {process.env.NODE_ENV === 'development' && (
               <Suspense fallback={null}>
@@ -48,12 +58,12 @@ class ErrorBoundary extends React.Component {
   }
 
   static getDerivedStateFromError(error) {
-    return { hasError: true }
+    return { hasError: true, name: error?.name || "Error" }
   }
 
   componentDidCatch(error, errorInfo) {
     // Log error to monitoring service in production
-    console.error('ErrorBoundary caught an error:', error, errorInfo)
+    console.error('Render failed', error?.name, errorInfo.componentStack)
   }
 
   render() {
@@ -65,16 +75,16 @@ class ErrorBoundary extends React.Component {
             <h2 className="text-2xl font-bold text-[var(--error)] mb-4">
               Something went wrong
             </h2>
-            <p className="text-[var(--foreground-secondary)] mb-6">
+            <div className="text-[var(--foreground-secondary)] mb-6">
               We're sorry, but an unexpected error occurred. Please try refreshing the page.
               {process.env.NODE_ENV === 'development' && (
                 <div className="mt-4 p-4 bg-[color:color-mix(in_srgb,var(--muted)_50%,transparent)] rounded-lg text-sm">
                   <code className="bg-[color:color-mix(in_srgb,var(--card)_50%,transparent)] px-2 py-1 rounded">
-                    {this.state.error?.toString()}
+                    {this.state.name}
                   </code>
                 </div>
               )}
-            </p>
+            </div>
             <button
               onClick={() => window.location.reload()}
               className="btn-primary hover:bg-[var(--accent-hover)]"

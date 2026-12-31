@@ -1,8 +1,9 @@
 """First-pass findings and current exclusions for a completed upload."""
-from sqlalchemy import case, exists, func, select
+from sqlalchemy import case, func, select
 
 from models.models import DeliveryFeedback, Email, JobResult
 from models.operations import Suppression
+from models.tenant import organization_id
 from services.controls import BLOCKING
 
 # Keep in sync with the exact-match suggestions in domainSuggestion.js.
@@ -21,22 +22,23 @@ def quality_query(job_id, scope=None):
     bucket = row.verdict if live else row.bucket
     domain = func.lower(func.substr(row.email, func.instr(row.email, "@") + 1))
 
+    org = organization_id()
+
     def listed(target, reason=None):
-        stmt = select(Suppression.id).where(
-            Suppression.organization_id == row.organization_id, Suppression.target == target)
+        # Allow the database to materialize workspace exclusions once. A
+        # correlated lookup here used to run for every address and domain.
+        targets = select(Suppression.target).where(Suppression.organization_id == org)
         if reason:
-            stmt = stmt.where(Suppression.reason == reason)
-        return exists(stmt)
+            targets = targets.where(Suppression.reason == reason)
+        return target.in_(targets)
 
     def reported(outcomes):
+        reports = select(DeliveryFeedback.email_id).where(
+            DeliveryFeedback.organization_id == org, DeliveryFeedback.outcome.in_(outcomes))
         if live:
-            return exists(select(DeliveryFeedback.id).where(
-                DeliveryFeedback.organization_id == Email.organization_id,
-                DeliveryFeedback.email_id == Email.id, DeliveryFeedback.outcome.in_(outcomes)))
-        return exists(select(DeliveryFeedback.id).join(Email, Email.id == DeliveryFeedback.email_id)
-                      .where(Email.organization_id == row.organization_id, Email.email == row.email,
-                             DeliveryFeedback.organization_id == row.organization_id,
-                             DeliveryFeedback.outcome.in_(outcomes)))
+            return Email.id.in_(reports)
+        return row.email.in_(select(Email.email).where(
+            Email.organization_id == org, Email.id.in_(reports)))
 
     def count_if(condition, label):
         return func.sum(case((condition, 1), else_=0)).label(label)
@@ -61,7 +63,7 @@ async def quality_summary(db, job, scope=None):
     findings = {key: sum(int(r[key]) for r in rows)
                 for key in ("suppressed", "hard_bounces", "typos", "disposable", "limited")}
     safe = sum(r.addresses - int(r.suppressed) for r in rows if r.bucket == "safe")
-    return dict(source="current" if scope is not None else "first_pass", original=job.total,
+    return dict(source="current" if scope is not None else "first_pass", original=job.total or total,
                 name=job.file_name, total=total, counts=counts, duplicates=job.duplicate_emails_removed,
                 coverage=round(100*sum(counts.get(k, 0) for k in ("safe", "risky", "unsafe"))/max(total, 1), 1),
                 safe_share=round(100*counts.get("safe", 0)/max(total, 1), 1),

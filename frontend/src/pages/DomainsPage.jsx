@@ -90,7 +90,8 @@ export default function DomainsPage() {
   const rows = list.data?.items || []
   const total = list.data?.total || 0
   const pages = list.data?.pages || 1
-  const checked = filters.job_id ? [] : selected.filter(name=>rows.some(row=>row.domain===name))
+  const visibleDomains = new Set(rows.map(row => row.domain))
+  const checked = filters.job_id ? [] : selected.filter(name => visibleDomains.has(name))
   useEffect(()=>{ if (!list.isPlaceholderData && list.data && page>pages) change({page:pages},true) },[page,pages,list.data,list.isPlaceholderData])
   useEffect(()=>{
     if (isDeleting || updating || list.error || page>=pages) return
@@ -106,7 +107,8 @@ export default function DomainsPage() {
   }
   function requestRemoval() {
     if (isDeleting || updating || !checked.length) return
-    const count = rows.reduce((n,row)=>n+(checked.includes(row.domain)?row.total_emails:0),0)
+    const chosen = new Set(checked)
+    const count = rows.reduce((n,row)=>n+(chosen.has(row.domain)?row.total_emails:0),0)
     const label = checked.length === 1 ? 'domain' : 'domains'
     ask({
       title: 'Delete ' + checked.length + ' ' + label + '?',

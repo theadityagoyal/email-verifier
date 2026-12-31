@@ -51,12 +51,8 @@ from typing import Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session
 
 from schemas.schemas import EmailVerifyResponse
-from utils.logging import get_logger
-
-logger = get_logger(__name__)
 
 
 # ── Final verification result upsert ────────────────────────────────────────
@@ -188,21 +184,13 @@ _EMAIL_ERROR_TERMINAL_SQL = text("""
         updated_at = VALUES(updated_at)
 """)
 
-# NOTE: intentionally does NOT touch verified_count / invalid_count /
-# risky_count / bounce_rate — those columns are dead reads (nothing in the
-# app queries them; dashboard/domains pages aggregate live from `emails`).
-# Writing them on every single verification was pure overhead for data that
-# was never used, and three different code paths disagreed on how to
-# maintain them. mx_records uses COALESCE so a caller that didn't actually
-# perform a fresh DNS lookup (mx_records=None, e.g. the trusted-domain fast
-# path, OR a reused/cached DNS decision) never clobbers a previously
-# known-good value.
+# Reports aggregate live email rows. Do not increment legacy totals on rechecks.
+# Preserve known MX metadata when DNS is reused.
 _DOMAIN_UPSERT_SQL = text("""
-    INSERT INTO domains (organization_id, domain, mx_records, total_emails, created_at, updated_at)
-    VALUES (:organization_id, :domain, :mx_records, 1, :now, :now)
+    INSERT INTO domains (organization_id, domain, mx_records, created_at, updated_at)
+    VALUES (:organization_id, :domain, :mx_records, :now, :now)
     ON DUPLICATE KEY UPDATE
         mx_records = COALESCE(VALUES(mx_records), mx_records),
-        total_emails = total_emails + 1,
         updated_at = VALUES(updated_at)
 """)
 
@@ -299,21 +287,5 @@ async def async_upsert_email_error_terminal(
 async def async_upsert_domain(
     db: AsyncSession, domain: str, mx_records: Optional[list[str]], now: datetime
 ) -> None:
-    """Atomically insert-or-update a Domain row's total_emails + mx_records."""
-    try:
-        await db.execute(_DOMAIN_UPSERT_SQL, _domain_params(domain, mx_records, now))
-    except Exception as exc:
-        # Domain bookkeeping is best-effort — never let it fail the main
-        # email verification/persistence flow.
-        logger.warning("domain_upsert_failed", domain=domain, error=str(exc))
-
-
-# ── Sync (bulk / background thread pool processing) ─────────────────────────
-def sync_upsert_email_processing(
-    db: Session, email: str, domain: str, job_id: Optional[str], now: datetime
-) -> None:
-    """Atomically insert-or-update an Email row with 'processing' status
-    (sync variant). Does NOT wipe any existing verification result — see
-    module docstring BUGFIX note."""
-    db.execute(_EMAIL_MARK_PROCESSING_SQL, _email_params_processing(email, domain, job_id, now))
-    _track_result(db, domain)
+    """Keep MX metadata in the same transaction. Live totals come from emails."""
+    await db.execute(_DOMAIN_UPSERT_SQL, _domain_params(domain, mx_records, now))

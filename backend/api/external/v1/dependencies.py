@@ -139,7 +139,7 @@ async def rate_limit_bulk(
 job_limiter = RateLimiter()
 
 
-async def rate_limit_job(request: Request, api_key: ApiKey = Depends(get_api_key)) -> ApiKey:
+async def rate_limit_job(request: Request, api_key: ApiKey = Depends(get_api_key)):
     operation = _endpoint_from_path(request)
     limit = (settings.API_JOB_EXPORT_PER_MIN if operation == "job_export"
              else settings.API_JOB_STATUS_PER_MIN)
@@ -150,4 +150,14 @@ async def rate_limit_job(request: Request, api_key: ApiKey = Depends(get_api_key
             "message": f"Job request limit exceeded ({limit}/min). Retry after {delay}s."},
             headers={"Retry-After": str(delay)})
     await _update_last_used(api_key.id)
-    return api_key
+    response_status = 200
+    try:
+        yield api_key
+    except HTTPException as exc:
+        response_status = exc.status_code
+        raise
+    except BaseException:
+        response_status = 500
+        raise
+    finally:
+        await log_api_usage(api_key.id, operation, response_status)

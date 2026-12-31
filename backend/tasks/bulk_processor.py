@@ -31,9 +31,7 @@ Fix, two parts:
 """
 import asyncio
 from contextvars import copy_context
-import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError, DBAPIError
@@ -42,14 +40,14 @@ from models.database import SyncSessionLocal
 from utils import job_metrics
 from models.models import Job, JobStatus, NotificationType, NotificationPriority
 from services.email_service import verify_email
-from services.job_activity import track_verification
+from services.job_activity import coordinate_once, track_verification
 from models.models import JobResult
 from services.notification_service import sync_create_notification
-from utils.email_utils import detect_email_column, unique_upload_emails
-from utils.file_utils import local_upload_path, read_upload_file, FileReadError
+from services.uploads import prepare, original_content
+from utils.file_utils import FileReadError
 from utils.logging import get_logger
-from utils.status_buckets import classify_email_bucket
-from utils.executor import get_executor, init_executor
+from services.job_checkpoint import _update_job_counter as _update_job_counter
+from utils.executor import get_executor, init_executor, worker_loop
 from utils.timezone import utc_now_naive
 
 logger = get_logger(__name__)
@@ -71,18 +69,6 @@ def _cancel_check_interval_for(total: int) -> int:
     return max(1, min(CANCEL_CHECK_INTERVAL, total // 4 or 1))
 
 
-# Max asyncio.to_thread() workers per bulk-worker event loop. Without this,
-# each of the SMTP_MAX_WORKERS (default 20) thread-local event loops lazily
-# creates its OWN default ThreadPoolExecutor the first time asyncio.to_thread
-# is called on it (the DNS/SMTP validators use to_thread internally) —
-# Python's default sizing for that is min(32, os.cpu_count() + 4) threads,
-# PER LOOP. 20 loops x up to 32 threads each = up to 640 OS threads possible
-# under load, which is a real resource-exhaustion / crash risk on a large
-# bulk job. Bounding it here caps the worst case at
-# SMTP_MAX_WORKERS x THREAD_LOOP_IO_WORKERS instead.
-THREAD_LOOP_IO_WORKERS = 4
-
-# ── DB retry-on-disconnect config ────────────────────────────────────────
 MAX_DB_RETRIES = 3
 DB_RETRY_DELAY_SECONDS = 1
 
@@ -134,32 +120,6 @@ def _run_with_retry(fn, *args, **kwargs):
         raise last_exc
 
 
-# ── Thread-local event loop reuse ────────────────────────────────────────────
-# Each ThreadPoolExecutor worker thread is long-lived and processes many
-# emails over its lifetime. Each thread creates its event loop exactly once
-# (on first use) and reuses it for every subsequent email it processes.
-_thread_local = threading.local()
-
-
-def _get_thread_event_loop() -> asyncio.AbstractEventLoop:
-    loop = getattr(_thread_local, "loop", None)
-    if loop is None or loop.is_closed():
-        loop = asyncio.new_event_loop()
-        # Bound this loop's own to_thread()/run_in_executor() pool instead
-        # of letting asyncio lazily create its default-sized one (up to 32
-        # threads) — see THREAD_LOOP_IO_WORKERS comment above.
-        loop.set_default_executor(
-            ThreadPoolExecutor(
-                max_workers=THREAD_LOOP_IO_WORKERS,
-                thread_name_prefix=f"bulk-io-{threading.get_ident()}",
-            )
-        )
-        _thread_local.loop = loop
-        from models.database import bind_bulk_loop
-        bind_bulk_loop(loop)
-    return loop
-
-
 def _is_cancel_requested(job_id: str) -> bool:
     """Fresh, isolated read of Job.cancel_requested, with retry-on-disconnect."""
     def _query(db, job_id):
@@ -178,101 +138,16 @@ def _is_cancel_requested(job_id: str) -> bool:
 @track_verification
 def verify_single_email_sync(email: str, job_id: str | None = None, force_fresh: bool = False):
     """Verification saves the result and its progress in one transaction."""
-    loop = _get_thread_event_loop()
+    loop = worker_loop()
     async def bounded_check():
         # A stalled worker must finish before the watchdog declares the job orphaned.
         async with asyncio.timeout(180):
             return await verify_email(email, job_id=job_id, force_fresh=force_fresh)
-    result = loop.run_until_complete(bounded_check())
-    return result.model_dump(mode="json")
+    loop.run_until_complete(bounded_check())
 
 
-def _update_job_counter(db, job_id, result):
-    """Serialize checkpoints per job. Retried commits cannot increment twice."""
-    job = db.scalar(select(Job).where(Job.job_id == job_id).with_for_update())
-    if job is None:
-        raise RuntimeError("Missing bulk job")
-    if db.scalar(select(JobResult.id).where(JobResult.job_id == job_id,
-                                            JobResult.email == result.email).with_for_update()):
-        return
-    if job.status != JobStatus.processing or job.processed >= job.total:
-        raise RuntimeError("Inactive bulk job")
-    db.add(JobResult(job_id=job_id, email=result.email, bucket=result.result,
-                     payload=result.model_dump(mode="json")))
-    db.flush()
-    status = result.status
-    now = utc_now_naive()
-
-    bucket = classify_email_bucket(
-        status,
-        disposable=result.disposable,
-        role_based=result.role_based,
-        catch_all=result.catch_all,
-    )
-
-    verified_inc = 1 if bucket == "safe" else 0
-    risky_inc = 1 if bucket == "risky" else 0
-    invalid_inc = 1 if bucket == "unsafe" else 0
-
-    reused_inc, dns_saved_inc, smtp_saved_inc = job_metrics.check_reuse(result)
-    newly_verified_inc = int(bucket in {"safe", "risky", "unsafe"} and not reused_inc)
-
-    job.processed += 1
-    job.verified += verified_inc
-    job.invalid += invalid_inc
-    job.risky += risky_inc
-    job.reused_results += reused_inc
-    job.newly_verified += newly_verified_inc
-    job.dns_checks_saved += dns_saved_inc
-    job.smtp_checks_saved += smtp_saved_inc
-
-    progress_percent = 0
-    current_stage = job.current_stage
-    estimated_time_remaining = None
-    completed_at = job.completed_at
-    new_status = None
-
-    if job.total > 0:
-        progress_percent = job_metrics.progress_percent(job.processed, job.total)
-        current_stage = 'processing' if job.processed < job.total else 'completed'
-
-        if job.processed > 0 and job.started_at:
-            elapsed = (now - job.started_at).total_seconds()
-            if elapsed > 0:
-                rate = job.processed / elapsed
-                if rate > 0:
-                    estimated_time_remaining = max(0, int((job.total - job.processed) / rate))
-
-        if job.processed >= job.total:
-            completed_at = completed_at or now
-            current_stage = 'completed'
-            # ── Crash-safe terminal state ────────────────────────────────
-            # Flip status to completed the MOMENT the last email is
-            # counted, in the same commit as that email's own counter
-            # update — not just later in Step 4's finalize block at the
-            # end of process_bulk_job_sync. If the process crashes/restarts
-            # between now and that finalize step, the job row is already
-            # correctly marked completed instead of being stuck on
-            # "processing" forever with nothing left to revisit it.
-            # Guarded so we never clobber a cancellation racing in around
-            # the same time.
-            if not job.cancel_requested and job.status == JobStatus.processing:
-                new_status = JobStatus.completed
-    else:
-        progress_percent = 0
-        if job.processed >= job.total:
-            completed_at = completed_at or now
-            current_stage = 'completed'
-
-    job.progress_percent = progress_percent
-    job.current_stage = current_stage
-    job.estimated_time_remaining = estimated_time_remaining
-    job.completed_at = completed_at
-    if new_status is not None:
-        job.status = new_status
-
-
-def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None, force_fresh: bool = False) -> None:
+@coordinate_once
+def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None, force_fresh: bool = False, *, prepared=None) -> None:
     """
     Process bulk job using ThreadPoolExecutor (synchronous, no Celery).
     This runs in a background thread pool worker thread from BackgroundTasks.
@@ -290,14 +165,19 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None
 
     # ── Step 1: load job, flip to processing ────────────────────────────
     def _load_and_mark_processing(db, job_id):
-        job = db.execute(select(Job).where(Job.job_id == job_id)).scalar_one_or_none()
-        if not job:
+        job = db.scalar(select(Job).where(Job.job_id == job_id).with_for_update())
+        if not job or job.status not in (JobStatus.processing, JobStatus.pending):
+            return None
+        if job.cancel_requested:
+            job.status = JobStatus.cancelled
+            job.current_stage = "cancelled"
+            job.completed_at = utc_now_naive()
+            db.commit()
             return None
         job.status = JobStatus.processing
         job.started_at = utc_now_naive()
         db.commit()
         return {
-            "s3_key": job.s3_key,
             "file_name": job.file_name,
             "force_fresh": job.force_fresh,
         }
@@ -314,41 +194,29 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None
 
     try:
         # ── Load file ────────────────────────────────────────────────────
-        if s3_key.startswith("local:"):
-            path_part = s3_key.replace("local:", "")
-            job_id_part, filename = path_part.split("/", 1)
-            filepath = local_upload_path(job_id_part, filename)
-            with open(filepath, "rb") as f:
-                raw = f.read()
-            filename_for_parsing = filename
-        else:
-            from services.s3_service import download_file_from_s3
-            raw = download_file_from_s3(s3_key)
-            filename_for_parsing = job_info["file_name"]
+        if prepared is None:
+            prepared = prepare(*original_content(s3_key, job_info["file_name"]))
+        emails, duplicate_emails_removed = prepared
+        del prepared
 
-        df = read_upload_file(raw, filename_for_parsing)
-
-        if email_col is None or email_col not in df.columns:
-            email_col = detect_email_column(df)
-
-        # ── Mandatory bulk dedup ─────────────────────────────────────────
-        emails, duplicate_emails_removed = unique_upload_emails(df, email_col)
-
-        # ── Step 2: write real totals, reset counters ───────────────────
         def _set_totals(db, job_id, total, duplicate_emails_removed):
             job = db.execute(select(Job).where(Job.job_id == job_id)).scalar_one_or_none()
             if not job:
                 return set()
+            if job.total and job.total != total:
+                raise RuntimeError("Source address count differs from the accepted upload.")
             job.total = total
             job.duplicate_emails_removed = duplicate_emails_removed
             saved = set(db.scalars(select(JobResult.email).where(JobResult.job_id == job_id)))
-            if len(saved) != job.processed or not saved.issubset(emails):
+            if len(saved) != job.processed or (saved and not saved.issubset(emails)):
                 raise RuntimeError("Checkpoint mismatch. Upload the original file as a new job.")
             db.commit()
             return saved
 
         saved = _run_with_retry(_set_totals, job_id, len(emails), duplicate_emails_removed)
-        emails = [address for address in emails if address not in saved]
+        if saved:
+            emails = [address for address in emails if address not in saved]
+            saved.clear()
 
         logger.info(
             "bulk_job_processing",
@@ -366,7 +234,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None
 
         from concurrent.futures import wait, FIRST_COMPLETED
 
-        job_force_fresh = job_info["force_fresh"]
+        job_force_fresh = job_info["force_fresh"] if job_info["force_fresh"] is not None else force_fresh
         remaining = iter(emails)
         futures = {}
 
@@ -413,7 +281,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None
         if cancelled or _is_cancel_requested(job_id):
             def _finalize_cancelled(db, job_id):
                 job = db.execute(select(Job).where(Job.job_id == job_id).with_for_update()).scalar_one_or_none()
-                if not job:
+                if not job or job.status != JobStatus.processing:
                     return None
                 job.status = JobStatus.cancelled
                 job.completed_at = utc_now_naive()
@@ -462,7 +330,13 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None
         # ── Step 4: finalize — completed ──────────────────────────────────
         def _finalize_completed(db, job_id):
             job = db.execute(select(Job).where(Job.job_id == job_id).with_for_update()).scalar_one_or_none()
-            if not job:
+            if not job or job.status not in (JobStatus.processing, JobStatus.completed):
+                return None
+            if job.cancel_requested:
+                job.status = JobStatus.cancelled
+                job.current_stage = "cancelled"
+                job.completed_at = utc_now_naive()
+                db.commit()
                 return None
             if job.total <= 0 or job.processed != job.total:
                 raise RuntimeError(f"Only {job.processed} of {job.total} addresses were processed. Retry the upload.")
@@ -532,68 +406,31 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None
             except Exception as exc:
                 logger.warning("bulk_job_complete_notification_failed", job_id=job_id, error=str(exc))
 
-    except FileReadError as exc:
-        logger.error("bulk_job_file_read_error", job_id=job_id, error=str(exc), exc_info=True)
-
-        def _fail_file_read(db, job_id, exc):
-            job = db.execute(select(Job).where(Job.job_id == job_id)).scalar_one_or_none()
-            if not job:
-                return None
-            job.status = JobStatus.failed
-            job.completed_at = utc_now_naive()
-            job.current_stage = 'failed'
-            job.estimated_time_remaining = None
-            job.error_message = str(exc)
-            job.error_details = {"error": str(exc), "type": "FileReadError"}
-            db.commit()
-            return {"file_name": job.file_name}
-
-        try:
-            job_snapshot = _run_with_retry(_fail_file_read, job_id, exc)
-            if job_snapshot:
-                def _notify_failed(db, job_snapshot, exc):
-                    sync_create_notification(
-                        db,
-                        title="Bulk Upload Failed",
-                        message=f'"{job_snapshot["file_name"]}" failed — could not read the uploaded file: {str(exc)}',
-                        type=NotificationType.error,
-                        priority=NotificationPriority.high,
-                        metadata={"job_id": job_id, "file_name": job_snapshot["file_name"], "error": str(exc)},
-                    )
-                _run_with_retry(_notify_failed, job_snapshot, exc)
-        except Exception as inner_exc:
-            logger.error("bulk_job_fail_state_write_failed", job_id=job_id, error=str(inner_exc), exc_info=True)
-
     except Exception as exc:
-        logger.error("bulk_job_error", job_id=job_id, error=str(exc), exc_info=True)
+        message = ("Could not read the uploaded file. Check the file format and retry."
+                   if isinstance(exc, FileReadError) else "Processing interrupted. Retry the upload.")
+        logger.error("bulk_job_error", job_id=job_id, error_type=type(exc).__name__)
 
-        def _fail_generic(db, job_id, exc):
-            job = db.execute(select(Job).where(Job.job_id == job_id)).scalar_one_or_none()
-            if not job:
-                return None
+        def fail_job(db, job_id, error_type):
+            job = db.scalar(select(Job).where(Job.job_id == job_id).with_for_update())
+            if not job or job.status != JobStatus.processing:
+                return
             job.status = JobStatus.failed
             job.completed_at = utc_now_naive()
-            job.current_stage = 'failed'
+            job.current_stage = "failed"
             job.estimated_time_remaining = None
-            job.error_message = str(exc)
-            job.error_details = {"error": str(exc), "type": type(exc).__name__}
+            job.error_message = message
+            job.error_details = {"type": error_type}
             db.commit()
-            return {"file_name": job.file_name}
+            sync_create_notification(
+                db, title="Bulk Upload Failed", message=f'"{job.file_name}" failed. {message}',
+                type=NotificationType.error, priority=NotificationPriority.high,
+                metadata={"job_id": job_id, "file_name": job.file_name, "error": message},
+            )
 
         try:
-            job_snapshot = _run_with_retry(_fail_generic, job_id, exc)
-            if job_snapshot:
-                def _notify_failed(db, job_snapshot, exc):
-                    sync_create_notification(
-                        db,
-                        title="Bulk Upload Failed",
-                        message=f'"{job_snapshot["file_name"]}" failed: {str(exc)}',
-                        type=NotificationType.error,
-                        priority=NotificationPriority.high,
-                        metadata={"job_id": job_id, "file_name": job_snapshot["file_name"], "error": str(exc)},
-                    )
-                _run_with_retry(_notify_failed, job_snapshot, exc)
-        except Exception as inner_exc:
-            logger.error("bulk_job_fail_state_write_failed", job_id=job_id, error=str(inner_exc), exc_info=True)
-
-        raise
+            _run_with_retry(fail_job, job_id, type(exc).__name__)
+        except Exception:
+            logger.exception("bulk_job_fail_state_write_failed", job_id=job_id)
+        if not isinstance(exc, FileReadError):
+            raise

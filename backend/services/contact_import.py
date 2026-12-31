@@ -1,7 +1,6 @@
 """Read-only contact pages. Credentials and provider hosts are never taken from browser input."""
 import re
 
-import httpx
 from fastapi import HTTPException
 
 from models.tenant import organization_id

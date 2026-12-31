@@ -18,12 +18,20 @@ from .dashboard_common import (
     _counts, _day_start,
 )
 # Preserve the dashboard import surface for existing callers.
-from models.models import EmailStatus
+from models.models import EmailStatus as EmailStatus
 from .domain_reports import _domain_overview, _legacy_item, _report_rows, _verdict, domain_report
 from .email_reports import (
-    _csv_export, _email_order, _email_query, _email_row, _summarize_emails, _upload_addresses, email_rows,
+    _csv_export, _email_order, _email_query, _email_row, _summarize_emails,
+    _upload_addresses, email_rows,
 )
 from .record_deletion import bulk_delete_domains, delete_email
+
+__all__ = [
+    "router", "EmailStatus", "RISK_HEALTHY_MAX", "RISK_WATCH_MAX", "LOW_SAMPLE_THRESHOLD",
+    "_domain_overview", "_legacy_item", "_report_rows", "_verdict", "domain_report",
+    "_csv_export", "_email_order", "_email_query", "_email_row", "_summarize_emails",
+    "_upload_addresses", "email_rows", "bulk_delete_domains", "delete_email",
+]
 
 router = APIRouter(tags=["Dashboard"])
 

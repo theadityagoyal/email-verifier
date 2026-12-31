@@ -1,41 +1,29 @@
 from validators.syntax_validator import canonical_email
 from pydantic import BaseModel, field_validator, computed_field
 from typing import Optional, Dict, List
-from datetime import datetime, date
+from datetime import datetime
 from models.models import EmailStatus, JobStatus, NotificationType, NotificationPriority
 
 
 # ── Dashboard component schemas ──────────────────────────────────────────────
 
-class FlaggedOverview(BaseModel):
-    """Overview of flagged emails (disposable, role-based, catch-all) for the dashboard."""
-    total_flagged: int
-    total_flagged_trend_pct: float
-    high_priority: int
-    high_priority_trend_pct: float
-    flag_rate: float
-    flag_rate_trend_pct: float
-    last_7_days: int
-    last_7_days_trend_pct: float
-
-    model_config = {"from_attributes": True}
+def _nonnegative(value):
+    if value < 0:
+        raise ValueError("Count must be non-negative")
+    return value
 
 
-class DomainSummary(BaseModel):
-    """Summary statistics for domains across the dashboard."""
-    avg_reputation: int
-    avg_reputation_trend_pct: float
-    high_risk_count: int
-    high_risk_trend_pct: float
-    total_domains: int
-    total_domains_trend_pct: float
-    improving_count: int
-    improving_trend_pct: float
-
-    model_config = {"from_attributes": True}
+def _progress(value):
+    if not 0 <= value <= 100:
+        raise ValueError("Progress percent must be between 0 and 100")
+    return value
 
 
-# ── Request schemas ──────────────────────────────────────────────────────────
+def _trust(value):
+    if not 0 <= value <= 100:
+        raise ValueError("Trust score must be between 0 and 100")
+    return value
+
 
 class EmailVerifyRequest(BaseModel):
     email: str
@@ -189,19 +177,9 @@ class JobStatusResponse(BaseModel):
 
     model_config = {"from_attributes": True}
 
-    @field_validator('total', 'processed', 'verified', 'invalid', 'risky')
-    @classmethod
-    def count_must_be_non_negative(cls, v):
-        if v < 0:
-            raise ValueError('Count must be non-negative')
-        return v
+    count_must_be_non_negative = field_validator('total', 'processed', 'verified', 'invalid', 'risky')(_nonnegative)
 
-    @field_validator('progress_percent')
-    @classmethod
-    def progress_percent_must_be_valid(cls, v):
-        if not 0 <= v <= 100:
-            raise ValueError('Progress percent must be between 0 and 100')
-        return v
+    progress_percent_must_be_valid = field_validator('progress_percent')(_progress)
 
 
 class BulkUploadResponse(BaseModel):
@@ -268,12 +246,7 @@ class DomainStats(BaseModel):
 
     model_config = {"from_attributes": True}
 
-    @field_validator('trust_score')
-    @classmethod
-    def trust_score_must_be_valid(cls, v):
-        if not 0 <= v <= 100:
-            raise ValueError('Trust score must be between 0 and 100')
-        return v
+    trust_score_must_be_valid = field_validator('trust_score')(_trust)
 
     @field_validator('risk_percent')
     @classmethod
@@ -294,12 +267,7 @@ class DailyVolumeStats(BaseModel):
 
     model_config = {"from_attributes": True}
 
-    @field_validator('safe', 'risky', 'unsafe', 'processing')
-    @classmethod
-    def validate_counts_non_negative(cls, v):
-        if v < 0:
-            raise ValueError('Count must be non-negative')
-        return v
+    validate_counts_non_negative = field_validator('safe', 'risky', 'unsafe', 'processing')(_nonnegative)
 
 
 class ActiveJob(BaseModel):
@@ -311,19 +279,9 @@ class ActiveJob(BaseModel):
 
     model_config = {"from_attributes": True}
 
-    @field_validator('progress_percent')
-    @classmethod
-    def progress_percent_must_be_valid(cls, v):
-        if not 0 <= v <= 100:
-            raise ValueError('Progress percent must be between 0 and 100')
-        return v
+    progress_percent_must_be_valid = field_validator('progress_percent')(_progress)
 
-    @field_validator('processed', 'total')
-    @classmethod
-    def count_must_be_non_negative(cls, v):
-        if v < 0:
-            raise ValueError('Count must be non-negative')
-        return v
+    count_must_be_non_negative = field_validator('processed', 'total')(_nonnegative)
 
 
 class FlaggedOverview(BaseModel):
@@ -416,12 +374,7 @@ class DashboardStats(BaseModel):
 
     model_config = {"from_attributes": True}
 
-    @field_validator('trust_score')
-    @classmethod
-    def trust_score_must_be_valid(cls, v):
-        if not 0 <= v <= 100:
-            raise ValueError('Trust score must be between 0 and 100')
-        return v
+    trust_score_must_be_valid = field_validator('trust_score')(_trust)
 
 
 # ── Admin — auth ──────────────────────────────────────────────────────────────

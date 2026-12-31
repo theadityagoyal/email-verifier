@@ -2,12 +2,12 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { createElement: h } = require('react')
 const { renderToStaticMarkup } = require('react-dom/server')
-const { StaticRouter } = require('react-router-dom/server')
+const { StaticRouter } = require('react-router-dom')
 
 test('dashboard renders workspace data and empty states', async () => {
   const { createServer } = await import('vite')
   const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
-  const server = await createServer({optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false,hmr:false,watch:null},appType:'custom'})
+  const server = await createServer({configLoader:"native",envFile:false,optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,ws:false,hmr:false,watch:null},appType:'custom'})
   const client = new QueryClient()
   try {
     const render = child=>renderToStaticMarkup(h(StaticRouter,{location:'/domains'},

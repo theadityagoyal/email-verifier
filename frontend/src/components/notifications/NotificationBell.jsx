@@ -1,23 +1,9 @@
+import { useEscapeToClose } from '@/hooks/useEscapeToClose'
 import { useState, useEffect, useRef } from 'react';
 import { Bell } from 'lucide-react';
 import { useNotifications } from '@/hooks/useNotifications';
 import NotificationDropdown from './NotificationDropdown';
 import NotificationBadge from './NotificationBadge';
-
-// Same small pattern already used elsewhere in Layout.jsx for its other
-// dropdowns (sidebar/header profile menus) — kept local here rather than
-// extracted/shared, consistent with how those existing dropdowns each keep
-// their own copy.
-function useEscapeToClose(isOpen, onClose) {
-  useEffect(() => {
-    if (!isOpen) return;
-    const handler = (e) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', handler);
-    return () => window.removeEventListener('keydown', handler);
-  }, [isOpen, onClose]);
-}
 
 export default function NotificationBell() {
   const [open, setOpen] = useState(false);

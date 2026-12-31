@@ -6,7 +6,6 @@ import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
-from fastapi.testclient import TestClient
 
 from main import app
 from models.database import ApiSession, api_engine, SyncSessionLocal
@@ -34,10 +33,11 @@ def test_directory_read_reconnects_once(monkeypatch, case):
     assert connect.call_count == (1 if case == "unrelated" else 2)
 
 
-def test_dashboard_requires_session():
-    client = TestClient(app)
-    for path in ["config/status-mapping", "admin/api-keys", "dashboard/overview", "notifications", "auth/members"]:
-        assert client.get("/api/v1/" + path).status_code == 401
+@pytest.mark.asyncio
+async def test_dashboard_requires_session():
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        for path in ["config/status-mapping", "admin/api-keys", "dashboard/overview", "notifications", "auth/members"]:
+            assert (await client.get("/api/v1/" + path)).status_code == 401
     with SyncSessionLocal() as db, pytest.raises(RuntimeError, match="Organization context"):
         db.execute(select(Email))
 

@@ -61,9 +61,9 @@ async def lookup(job_id, domain, fetch):
             with _guard:
                 if _pending.get(key) is pending:
                     _answers[key] = (monotonic() + _TTL_SECONDS, answer)
-                _answers.move_to_end(key)
-                if len(_answers) > _MAX_DOMAINS:
-                    _answers.popitem(last=False)
+                    _answers.move_to_end(key)
+                    if len(_answers) > _MAX_DOMAINS:
+                        _answers.popitem(last=False)
         pending.set_result(answer)
         return answer, False
     except asyncio.CancelledError:

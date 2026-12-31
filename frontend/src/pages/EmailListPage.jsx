@@ -86,7 +86,8 @@ export default function EmailListPage(){
   const rows = list.data || []
   const updating = pending || list.isPlaceholderData || invalid
   const busy = updating || deleting || !!list.error
-  const checked = selected.filter(name=>rows.some(r=>r.email===name))
+  const visibleEmails = new Set(rows.map(row => row.email))
+  const checked = selected.filter(name => visibleEmails.has(name))
   const filtered = Object.keys(filters).length>0
   useEffect(()=>{
     if (updating || !pages || list.error || summary.error) return

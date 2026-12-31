@@ -13,14 +13,8 @@ from utils.logging import get_logger
 
 logger = get_logger(__name__)
 
-# DNS configuration from settings with fallback defaults
-DNS_SERVERS: list[str] = getattr(settings, 'DNS_SERVERS', [
-    "8.8.8.8",        # Google Primary
-    "1.1.1.1",        # Cloudflare Primary
-    "8.8.4.4",        # Google Secondary
-    "1.0.0.1",        # Cloudflare Secondary
-])
-DNS_TIMEOUT: float = getattr(settings, 'DNS_TIMEOUT', 1.5)
+DNS_SERVERS = settings.DNS_SERVERS
+DNS_TIMEOUT = settings.DNS_TIMEOUT
 # Used only when the fast lookup times out on every server/record type —
 # gives DNS one more, more patient, chance before we fall back to "unknown".
 DNS_RETRY_TIMEOUT: float = DNS_TIMEOUT * 3

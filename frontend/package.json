@@ -5,23 +5,25 @@
   "type": "module",
   "dependencies": {
     "@tanstack/react-query": "^5.40.0",
-    "axios": "^1.7.2",
+    "axios": "^1.23.0",
     "lucide-react": "^0.383.0",
     "pdf-lib": "^1.17.1",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "react-hot-toast": "^2.4.1",
-    "react-router-dom": "^6.23.0"
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
+    "@babel/parser": "^7.29.21",
+    "@babel/traverse": "^7.29.20",
     "@tanstack/react-query-devtools": "^5.101.2",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
-    "@vitejs/plugin-react": "^4.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "autoprefixer": "^10.4.19",
     "postcss": "^8.4.38",
     "tailwindcss": "^3.4.4",
-    "vite": "^5.2.12"
+    "vite": "^7.3.8"
   },
   "scripts": {
     "test": "node --test tests/*.test.cjs",

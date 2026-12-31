@@ -191,3 +191,4 @@ docker-compose.override.yaml
 compose.override.yaml
 compose.override.yml
 backend/uploads_data/
+backend/.qa-temp-*/

@@ -57,7 +57,9 @@ export function useNotifications() {
     const last = previous?.filter(item => !item.is_read).at(-1);
     for (const item of items) {
       const known = seen.current.has(item.id);
-      seen.current.add(item.id);
+      if (known) seen.current.delete(item.id)
+      seen.current.add(item.id)
+      if (seen.current.size > 200) seen.current.delete(seen.current.values().next().value)
       if (!previous || known || item.is_read) continue;
       if (previous.length === 20 && last &&
           (item.created_at < last.created_at ||

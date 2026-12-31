@@ -61,7 +61,7 @@ def scope_writes(session, *_):
 
 
 def organization_ids():
-    from models.database import sync_engine
+    from models.sync_pool import sync_engine
     from models.identity import organizations
     # Retry only directory discovery, before any worker can claim a job.
     for attempt in range(2):

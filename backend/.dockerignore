@@ -65,3 +65,4 @@ uploads_data/
 **/.aws
 **/.ssh
 .npmrc
+.qa-temp-*/

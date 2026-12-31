@@ -1,9 +1,11 @@
 import asyncio
 from models.tenant import organization_ids, organization_scope
-from models.database import analytics_engine, api_engine, bind_api_loop
+from models.database import analytics_engine, api_engine, bind_api_loop, sync_engine
 from sqlalchemy import text
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
@@ -15,7 +17,7 @@ from api.v1.router import api_router
 from api.external.v1.router import api_external_router
 from utils.config import settings
 from utils.logging import configure_logging, get_logger
-from utils.executor import get_executor, shutdown_executor, init_executor
+from utils.executor import shutdown_executor, init_executor
 from models.database import check_database_connection, ApiSession
 
 
@@ -70,78 +72,84 @@ async def lifespan(app: FastAPI):
     bind_api_loop(asyncio.get_running_loop())
     # Initialize executor
     init_executor()
-    executor = get_executor()
-    logger.info("application_startup", workers=executor._max_workers)
+    logger.info("application_startup", workers=settings.SMTP_MAX_WORKERS)
 
-    # Check database connection
-    db_connected = await check_database_connection()
-    if not db_connected:
-        logger.warning("database_connection_failed_on_startup")
-    else:
-        logger.info("database_connection_verified")
+    periodic = []
+    try:
+        # Check database connection
+        db_connected = await check_database_connection()
+        if not db_connected:
+            logger.warning("database_connection_failed_on_startup")
+        else:
+            logger.info("database_connection_verified")
 
-    # FIX: clean up any jobs left mid-flight by a previous crash/restart —
-    # closes the "stuck at Processing forever" bug at its root.
-    if db_connected:
-        for org in await asyncio.to_thread(organization_ids):
-            with organization_scope(org):
-                await _reconcile_orphaned_jobs()
+        # FIX: clean up any jobs left mid-flight by a previous crash/restart —
+        # closes the "stuck at Processing forever" bug at its root.
+        if db_connected:
+            for org in await asyncio.to_thread(organization_ids):
+                with organization_scope(org):
+                    await _reconcile_orphaned_jobs()
 
-    # Check for weak default configurations
-    warnings = []
+        # Check for weak default configurations
+        warnings = []
 
-    if settings.DEBUG:
-        warnings.append("DEBUG mode is enabled. This should be disabled in production!")
+        if settings.DEBUG:
+            warnings.append("DEBUG mode is enabled. This should be disabled in production!")
 
-    origins = settings.cors_origins_list
-    if "*" in origins or (len(origins) == 1 and origins[0] in ["*", "http://*", "https://*"]):
-        warnings.append("CORS configuration is too permissive (allows all origins). This is a security risk!")
+        origins = settings.cors_origins_list
+        if "*" in origins or (len(origins) == 1 and origins[0] in ["*", "http://*", "https://*"]):
+            warnings.append("CORS configuration is too permissive (allows all origins). This is a security risk!")
 
-    for warning in warnings:
-        logger.warning(f"weak_default_detected: {warning}")
+        for warning in warnings:
+            logger.warning(f"weak_default_detected: {warning}")
 
-    if not warnings:
-        logger.info("no_weak_defaults_detected")
+        if not warnings:
+            logger.info("no_weak_defaults_detected")
 
-    start_retry_scheduler()
+        start_retry_scheduler()
 
-    # Reconciles bulk jobs orphaned by a crash/restart mid-processing —
-    # see tasks/job_watchdog.py. Safety net for the "stuck at Processing
-    # forever" failure mode; the in-loop status flip in bulk_processor.py
-    # handles the common case, this catches whatever slips through.
-    start_job_watchdog()
-    ses_feedback.start()
-    automation = asyncio.create_task(workspace_automation.run())
+        # Reconciles bulk jobs orphaned by a crash/restart mid-processing —
+        # see tasks/job_watchdog.py. Safety net for the "stuck at Processing
+        # forever" failure mode; the in-loop status flip in bulk_processor.py
+        # handles the common case, this catches whatever slips through.
+        start_job_watchdog()
+        ses_feedback.start()
+        periodic.append(asyncio.create_task(workspace_automation.run()))
 
-    crm = asyncio.create_task(crm_sync.run())
-    yield
-    crm.cancel()
-    automation.cancel()
-    await asyncio.gather(automation, crm, return_exceptions=True)
-    await asyncio.to_thread(ses_feedback.shutdown)
-    stop_retry_scheduler(wait=True)
-    stop_job_watchdog(wait=True)
-    # A slow single check can finish after its HTTP response deadline.
-    from api.v1.endpoints.verify import _active_checks
-    if _active_checks:
-        await asyncio.gather(*tuple(_active_checks), return_exceptions=True)
-    from services.deletion import finish_deletions
-    await finish_deletions()
-    bind_api_loop(None)
-    if analytics_engine is not None:
-        await analytics_engine.dispose()
-    await api_engine.dispose()
-    logger.info("application_shutdown")
-    await asyncio.to_thread(shutdown_executor, wait=True)
-    save_cooldowns(UPLOAD_BASE_DIR)
+        periodic.append(asyncio.create_task(crm_sync.run()))
+        yield
+    finally:
+        for task in periodic:
+            task.cancel()
+        await asyncio.gather(*periodic, return_exceptions=True)
+        await asyncio.to_thread(ses_feedback.shutdown)
+        await asyncio.to_thread(stop_retry_scheduler, wait=True)
+        await asyncio.to_thread(stop_job_watchdog, wait=True)
+        if _background:
+            await asyncio.gather(*tuple(_background), return_exceptions=True)
+        # A slow single check can finish after its HTTP response deadline.
+        from api.v1.endpoints.verify import _active_checks
+        if _active_checks:
+            await asyncio.gather(*tuple(_active_checks), return_exceptions=True)
+        from services.deletion import finish_deletions
+        await finish_deletions()
+        await asyncio.to_thread(shutdown_executor, wait=True)
+        bind_api_loop(None)
+        if analytics_engine is not None:
+            await analytics_engine.dispose()
+        await api_engine.dispose()
+        await asyncio.to_thread(sync_engine.dispose)
+        logger.info("application_shutdown")
+        save_cooldowns(UPLOAD_BASE_DIR)
 
 
 app = FastAPI(
     title="Email Verification System",
     description="Production-ready email verification API with bulk processing and analytics",
     version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if settings.API_DOCS_ENABLED else None,
+    redoc_url="/redoc" if settings.API_DOCS_ENABLED else None,
+    openapi_url="/openapi.json" if settings.API_DOCS_ENABLED else None,
     lifespan=lifespan,
 )
 
@@ -149,7 +157,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
-    expose_headers=["WWW-Authenticate"],
+    expose_headers=[
+        "WWW-Authenticate", "Content-Disposition", "Retry-After",
+        "X-Original-Available", "X-Available-Results", "X-Job-Total",
+    ],
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -181,6 +192,20 @@ class RequestTiming:
 
 app.add_middleware(CapacityMiddleware)
 app.add_middleware(RequestTiming)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # A missing field can put the entire submitted object in the validation
+    # error. Redact authentication inputs even when the location is a parent.
+    errors = []
+    for item in exc.errors():
+        location = {str(part).lower() for part in item.get("loc", ())}
+        if (request.url.path.startswith("/api/v1/auth/") or
+                location.intersection({"authorization", "x-api-key", "password", "token"})):
+            item = {**item, "input": "[redacted]"}
+        errors.append(item)
+    return await request_validation_exception_handler(request, RequestValidationError(errors))
 
 
 @app.exception_handler(Exception)

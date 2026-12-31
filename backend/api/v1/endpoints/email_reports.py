@@ -2,16 +2,14 @@ import asyncio
 from validators.syntax_validator import canonical_email
 from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import Response, StreamingResponse
+from services.csv_export import _csv_export
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-import csv
-from tempfile import SpooledTemporaryFile
 from services.dashboard_cache import cached_read
 from services.delivery_history import enrich_rows, provider_for
 from services.controls import export_policy
 from models.database import get_db
-from models.models import Email, Job, EmailStatus, JobStatus
+from models.models import Email, Job, JobResult, EmailStatus, JobStatus
 from schemas.schemas import PaginatedEmailsResponse, EmailVerifyResponse
 from utils.status_buckets import email_bucket_case as bucket_case
 from .dashboard_common import _counts, IST_OFFSET
@@ -75,7 +73,7 @@ def _email_row(row):
 
 
 def _upload_addresses(key, filename):
-    from api.v1.endpoints.bulk import _original_sheet
+    from services.uploads import original_sheet as _original_sheet
     _, column, rows = _original_sheet(key, filename)
     return {canonical_email(row[column]) for row in rows
             if column < len(row) and "@" in row[column]}
@@ -96,6 +94,11 @@ async def _upload_scope(job_id, db):
     # lookup and only open the sheet when some links have moved.
     if job.total and await db.scalar(select(func.count(Email.id)).where(linked)) == job.total:
         return linked
+    if job.total and await db.scalar(select(func.count(JobResult.id)).where(JobResult.job_id == job_id)) == job.total:
+        match = Email.email.in_(select(JobResult.email).where(JobResult.job_id == job_id))
+        if job.created_at:
+            match = and_(match, Email.verified_at >= job.created_at)
+        return or_(linked, match)
     # This helper runs only in read-only report handlers. Detach the loaded
     # metadata and release the connection before slow XLSX or object storage
     # reads. The reusable session checks out a live connection on its next query.
@@ -191,7 +194,7 @@ async def _filtered_counts(db, criteria):
 
 
 def _email_order(sort_by, direction):
-    field = sort_by if sort_by in SORTABLE_EMAIL_FIELDS else "created_at"
+    field = sort_by if sort_by in SORTABLE_EMAIL_FIELDS else DEFAULT_EMAIL_SORT_BY
     column = getattr(Email, field)
     # Match the bucket displayed by the table, including role and catch-all overrides.
     if field == "status":
@@ -323,38 +326,6 @@ async def list_emails(
         size=size,
         pages=(total + size - 1) // size,
     )
-
-
-async def _csv_export(db, statement, fields, serialize, filename, scalar):
-    # FastAPI 0.111 closes request dependencies before streaming the body.
-    # Finish the cursor first and spill large exports to disk, keeping RAM bounded.
-    output = SpooledTemporaryFile(max_size=1024 * 1024, mode="w+", encoding="utf-8", newline="")
-    try:
-        writer = csv.DictWriter(output, fieldnames=fields)
-        writer.writeheader()
-        result = await db.stream(statement.execution_options(yield_per=500))
-        try:
-            async for batch in (result.scalars() if scalar else result).partitions(500):
-                writer.writerows(serialize(item) for item in batch)
-        finally:
-            await result.close()
-        small = output.tell() <= 256 * 1024
-        output.seek(0)
-    except BaseException:
-        output.close()
-        raise
-
-    headers = {"Content-Disposition": f"attachment; filename={filename}"}
-    if small:
-        with output:
-            return Response(output.read(), media_type="text/csv", headers=headers)
-
-    def chunks():
-        with output:
-            while part := output.read(65536):
-                yield part
-
-    return StreamingResponse(chunks(), media_type="text/csv", headers=headers)
 
 
 @router.get("/emails/export")

@@ -2,7 +2,8 @@ import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, List
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
+from models.operations import Suppression
 from services.job_activity import set_stage
 from services import bulk_dns
 
@@ -16,6 +17,7 @@ from validators.score_calculator import calculate_score, determine_status, deter
 from schemas.schemas import EmailVerifyResponse
 from models.database import verification_session
 from models.models import Email as EmailModel, Domain as DomainModel, SmtpRetryQueue, EmailStatus, DeliveryFeedback
+from services.job_checkpoint import _update_job_counter
 from services.domain_service import async_upsert_email, async_upsert_domain, async_upsert_email_error_terminal
 from utils.config import settings
 from utils.logging import get_logger
@@ -59,6 +61,19 @@ class PersistenceError(RuntimeError):
     pass
 
 
+async def _needs_delivery_context(session, response):
+    """Manual suppression is independent of the delivery history window."""
+    targets = [response.email]
+    if response.domain:
+        targets.append(response.domain)
+    return await session.scalar(select(or_(
+        select(DeliveryFeedback.id).where(
+            DeliveryFeedback.recorded_at >= utc_now_naive() - timedelta(days=30)
+        ).exists(),
+        select(Suppression.id).where(Suppression.target.in_(targets)).exists(),
+    )))
+
+
 async def _persist_result(response, job_id, now):
     """Retry only storage, never the SMTP probe. Each attempt uses a new session."""
     response.assessment = assess(response)
@@ -86,9 +101,7 @@ async def _persist_result(response, job_id, now):
                     needs_stored_mx = (response.mx_found and not response.smtp_diagnostics
                                        and (response.dns_reused or not response.mx_records))
                     needs_history = (response.status == EmailStatus.error or needs_stored_mx
-                                     or await session.scalar(select(DeliveryFeedback.id).where(
-                                         DeliveryFeedback.recorded_at >= utc_now_naive() - timedelta(days=30)
-                                     ).limit(1)))
+                                     or await _needs_delivery_context(session, response))
                 if response.domain:
                     await async_upsert_domain(session, response.domain, None if response.dns_reused else response.mx_records, now)
                 if job_id:
@@ -100,7 +113,6 @@ async def _persist_result(response, job_id, now):
                         response.mail_provider, response.provider_source = provider_for(
                             response.smtp_diagnostics, response.mx_records if response.mx_found else None)
                         response.delivery_history = None
-                    from tasks.bulk_processor import _update_job_counter
                     await session.run_sync(_update_job_counter, job_id, response)
                 await session.commit()
                 return
@@ -313,7 +325,6 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             smtp_outcome: Optional[str] = None
             smtp_diagnostics = None
             smtp_response_code: Optional[int] = None
-            probe_mismatch: Optional[bool] = None
             smtp_ambiguous_trusted = False  # Phase 3: true if trusted domain + ambiguous SMTP outcome
             probe_mismatch = False  # BUGFIX: default so it's always defined, even when
                                      # smtp_check_applicable=False or smtp_fresh=True

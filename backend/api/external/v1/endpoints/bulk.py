@@ -1,5 +1,3 @@
-import asyncio
-from pathlib import Path
 """
 External developer API — bulk email verification.
 Auth: X-API-Key header. Rate limit: api_key.bulk_limit_per_hour (default 5/hour).
@@ -9,7 +7,6 @@ Flow (async job pattern, same as the internal dashboard):
   2. GET  /jobs/{job_id}   -> poll status until status == "completed"
   3. GET  /jobs/{job_id}/export -> download CSV of results
 """
-import uuid
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks
@@ -22,18 +19,20 @@ from models.database import get_db
 from utils import job_metrics
 from models.models import Job, Email, JobStatus, ApiKey
 from api.external.v1.dependencies import rate_limit_bulk, rate_limit_job
-from utils.email_utils import detect_email_column, unique_upload_emails
-from utils.file_utils import upload_directory, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
+from utils.email_utils import unique_upload_emails
+from services.uploads import MAX_FILE_SIZE_MB, accept, upload_slot
+from utils.file_utils import read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 from utils.usage_logger import log_api_usage
 from utils.logging import get_logger
-from utils.timezone import utc_now_naive
 from tasks.bulk_processor import process_bulk_job_sync
 
 router = APIRouter(tags=["External API - Bulk"])
 logger = get_logger(__name__)
 
-MAX_FILE_SIZE_MB = 50
 
+
+
+_count_unique_and_duplicates = unique_upload_emails
 
 
 def _read_file(content: bytes, filename: str) -> pd.DataFrame:
@@ -45,12 +44,6 @@ def _read_file(content: bytes, filename: str) -> pd.DataFrame:
             status_code=400,
             detail={"code": "file_read_error", "message": str(e)},
         )
-
-
-def _count_unique_and_duplicates(df: pd.DataFrame, email_col: str) -> tuple[list[str], int]:
-    """Normalize + dedupe emails (mandatory bulk dedup — see internal
-    api/v1/endpoints/bulk.py for the identical logic)."""
-    return unique_upload_emails(df, email_col)
 
 
 @router.post("/bulk", status_code=status.HTTP_202_ACCEPTED)
@@ -80,67 +73,19 @@ async def external_bulk_upload(
                 detail={"code": "unsupported_format", "message": f"Only {', '.join(SUPPORTED_EXTENSIONS)} files accepted"},
             )
 
-        content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
-        if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
-            raise HTTPException(
-                status_code=413,
-                detail={"code": "file_too_large", "message": f"File too large. Max {MAX_FILE_SIZE_MB} MB"},
-            )
+        async with upload_slot():
+            content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
+            if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
+                raise HTTPException(
+                    status_code=413,
+                    detail={"code": "file_too_large", "message": f"File too large. Max {MAX_FILE_SIZE_MB} MB"},
+                )
 
-        df = await asyncio.to_thread(_read_file, content, safe_filename)
-        if df.empty:
-            raise HTTPException(status_code=400, detail={"code": "empty_file", "message": "File is empty"})
-
-        try:
-            email_col = await asyncio.to_thread(detect_email_column, df)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail={"code": "no_email_column", "message": str(e)})
-
-        unique_emails, duplicate_emails_removed = await asyncio.to_thread(_count_unique_and_duplicates, df, email_col)
-        if any(len(address) > 255 for address in unique_emails):
-            raise HTTPException(422, "Email column contains a value longer than 255 characters. Check the selected column.")
-        total = len(unique_emails)
-
-        if total == 0:
-            raise HTTPException(status_code=400, detail={"code": "no_valid_emails", "message": "No valid emails found in file"})
-
-        job_id = str(uuid.uuid4())
-        from services.controls import charge
-        await charge(db, "API key " + str(api_key.id), "upload.accepted", total, job_id)
-
-        # Sanitize filename for filesystem use (prevents path traversal)
-        s3_key = f"local:{job_id}/{safe_filename}"
-
-        try:
-            folder = upload_directory() / job_id
-            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread((folder / safe_filename).write_bytes, content)
-            s3_key = f"local:{job_id}/{safe_filename}"
-            logger.info("external_bulk_save_success", job_id=job_id, path=s3_key)
-        except OSError as e:
-            logger.error("external_bulk_save_failed", job_id=job_id, error=str(e), exc_info=True)
-            raise HTTPException(status_code=500, detail={"code": "storage_error", "message": "Failed to save uploaded file"})
-
-        job = Job(
-            job_id=job_id,
-            file_name=original_filename,  # Store original for display/download
-            s3_key=s3_key,
-            status=JobStatus.processing,
-            current_stage="uploading",
-            progress_percent=0,
-            estimated_time_remaining=None,
-            started_at=None,
-            completed_at=None,
-            error_details=None,
-            total=total,
-            duplicate_emails_removed=duplicate_emails_removed,
-            force_fresh=force_fresh,
-            created_at=utc_now_naive(),
-        )
-        db.add(job)
-        await db.commit()
-
-        background_tasks.add_task(process_bulk_job_sync, job_id, s3_key, email_col, force_fresh)
+            job_id, s3_key, prepared, _ = await accept(
+                db, content, safe_filename, original_filename, force_fresh, api_key_id=api_key.id)
+        del content
+        total, duplicate_emails_removed = len(prepared[0]), prepared[1]
+        background_tasks.add_task(process_bulk_job_sync, job_id, s3_key, None, force_fresh, prepared=prepared)
         logger.info("external_bulk_job_dispatched", job_id=job_id, api_key_id=api_key.id, total=total)
 
         return {
@@ -165,8 +110,8 @@ async def external_bulk_upload(
 @router.get("/jobs/{job_id}")
 async def external_get_job_status(
     job_id: str,
-    db: AsyncSession = Depends(get_db),
     api_key: ApiKey = Depends(rate_limit_job),
+    db: AsyncSession = Depends(get_db),
 ):
     """Poll the status of a previously submitted bulk job."""
     job = (await db.execute(select(Job).where(Job.job_id == job_id))).scalar_one_or_none()
@@ -211,8 +156,8 @@ async def external_get_job_status(
 @router.get("/jobs/{job_id}/export")
 async def external_export_job_results(
     job_id: str,
-    db: AsyncSession = Depends(get_db),
     api_key: ApiKey = Depends(rate_limit_job),
+    db: AsyncSession = Depends(get_db),
 ):
     """Download verification results for a completed job as CSV."""
     job = (await db.execute(select(Job).where(Job.job_id == job_id))).scalar_one_or_none()
@@ -228,7 +173,7 @@ async def external_export_job_results(
             },
         )
 
-    from api.v1.endpoints.dashboard import _csv_export
+    from services.csv_export import _csv_export
 
     fields = ["email","domain","status","score","disposable","role_based","catch_all","mx_found","smtp_valid","verified_at","syntax_valid","domain_exists","spf_valid","dmarc_valid","smtp_outcome","smtp_response_code","sub_status","confidence","reason_code","result","provider","delivery_score","sending_action"]
     from models.models import JobResult

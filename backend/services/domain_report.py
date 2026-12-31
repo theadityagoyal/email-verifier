@@ -12,6 +12,7 @@ from sqlalchemy import event, inspect
 from sqlalchemy.orm import Session
 
 from models.tenant import current_org
+from services.csv_export import safe_record
 from models.models import Domain, Email
 from validators.score_calculator import TRUSTED_DOMAINS
 
@@ -200,8 +201,7 @@ def csv_rows(rows, fields=None):
     writer = csv.DictWriter(output, fieldnames=fields, extrasaction='ignore')
     writer.writeheader()
     for row in rows:
-        name = row['domain']
-        writer.writerow({**row, 'domain': "'" + name if name.lstrip().startswith(('=', '+', '-', '@')) else name})
+        writer.writerow(safe_record(row))
         if output.tell() >= 65536:
             yield output.getvalue()
             output.seek(0)

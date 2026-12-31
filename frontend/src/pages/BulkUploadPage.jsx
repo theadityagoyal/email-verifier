@@ -6,11 +6,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Upload as UploadIcon } from 'lucide-react';
 
-import { previewBulk, bulkUpload, getJobStatus, listJobs, deleteJob, cancelJob, retryJob } from '@/services/api';
+import { previewBulk, bulkUpload, listJobs, deleteJob, cancelJob, retryJob } from '@/services/api';
 import { reportError } from '@/utils/errorReporter';
 
 import { previewUploadFile } from '@/utils/csvPreview';
 import { compareUploadNames, getStatusOrder, matchesDateFilter } from '@/utils/jobUtils';
+import { useJobPolling } from '@/hooks/useJobPolling'
+import { HISTORY_BATCH, normalizeJobsList } from '@/utils/jobPolling'
 import { useIsTabVisible } from '@/hooks/useIsTabVisible';
 
 import UploadZone from '@/components/bulk/UploadZone';
@@ -22,29 +24,10 @@ import JobCard from '@/components/bulk/JobCard';
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024; // 50MB
 
-// FIX (audit #11, preserved from original): a single failed poll (transient
-// wifi blip, one-off 502) used to immediately flip the job to status:
-// 'failed' on the client, even though the job was still healthy
-// server-side. We tolerate a few consecutive poll failures before giving up.
-const MAX_CONSECUTIVE_POLL_FAILURES = 3;
-const HISTORY_BATCH = 50;
 const PAGE_SIZE_OPTIONS = [10, 20, 50];
 
 const isValidUploadFile = (file) =>
   file && (/\.(csv|xlsx|xls)$/i.test(file.name));
-
-const normalizeJobsList = (data) => {
-  if (Array.isArray(data)) return data;
-  if (data && Array.isArray(data.jobs)) return data.jobs;
-  if (data && Array.isArray(data.results)) return data.results;
-  if (data && Array.isArray(data.items)) return data.items;
-  console.warn('listJobs() returned an unexpected shape, defaulting to empty list:', data);
-  return [];
-};
-
-const isValidStatus = (status) => {
-  return ['pending', 'processing', 'completed', 'failed', 'cancelled'].includes(status);
-};
 
 export default function BulkUploadPage() {
   const [dragActive, setDragActive] = useState(false);
@@ -79,7 +62,6 @@ export default function BulkUploadPage() {
 
   const [hasOlder, setHasOlder] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
-  const pendingPolls = useRef(new Set());
   const loadOlder = async () => {
     setLoadingOlder(true);
     try {
@@ -98,13 +80,9 @@ export default function BulkUploadPage() {
     }
   };
 
-  const jobsRef = useRef(jobs);
-  const pollingRef = useRef(polling);
-  // FIX (audit #11): tracks consecutive poll failures per job_id, reset on
-  // any successful poll.
-  const pollFailuresRef = useRef({});
-  useEffect(() => { jobsRef.current = jobs; }, [jobs]);
-  useEffect(() => { pollingRef.current = polling; }, [polling]);
+  const {pollJob, pollFailuresRef} = useJobPolling({
+    jobs, polling, trackedId, isTabVisible, setJobs, setPolling, setCancellingIds
+  })
 
   useEffect(() => {
     let cancelled = false;
@@ -120,7 +98,8 @@ export default function BulkUploadPage() {
         if (cancelled) return;
         const jobsArray = normalizeJobsList(data);
         setHasOlder(jobsArray.length === HISTORY_BATCH);
-        setJobs(prev=>[...prev.filter(row=>!jobsArray.some(j=>j.job_id===row.job_id)),...jobsArray]);
+        const loaded = new Set(jobsArray.map(job => job.job_id))
+        setJobs(prev=>[...prev.filter(row=>!loaded.has(row.job_id)),...jobsArray]);
         const pollingMap = {};
         jobsArray.forEach((job) => {
           if (job.status === 'pending' || job.status === 'processing') {
@@ -209,94 +188,6 @@ export default function BulkUploadPage() {
       toast.error(`Upload failed: ${error.message}`);
     },
   });
-
-  // FIX (audit #11, preserved): retry-with-backoff. A single failed poll no
-  // longer immediately marks the job as failed — only after
-  // MAX_CONSECUTIVE_POLL_FAILURES consecutive failures do we give up, and
-  // even then we do one last direct getJobStatus() confirmation attempt
-  // first in case the job actually did finish/fail server-side.
-  const pollJob = useCallback(async (jobId, snapshot) => {
-    if (pendingPolls.current.has(jobId)) return;
-    pendingPolls.current.add(jobId);
-    try {
-      const data = snapshot || await getJobStatus(jobId);
-      pollFailuresRef.current[jobId] = 0;
-
-      setJobs(prev =>
-        prev.map(job => {
-          if (job.job_id !== jobId) return job;
-
-          if(!isValidStatus(data.status)) return job
-          return {...job,...data,disconnected:false};
-        })
-      );
-
-      if (data.status === 'completed' || data.status === 'failed' || data.status === 'cancelled') {
-        setPolling(prev => ({ ...prev, [jobId]: false }));
-        setCancellingIds(prev => {
-          if (!prev[jobId]) return prev;
-          const next = { ...prev };
-          delete next[jobId];
-          return next;
-        });
-        for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
-      }
-    } catch (err) {
-      const failures = (pollFailuresRef.current[jobId] || 0) + 1;
-      pollFailuresRef.current[jobId] = failures;
-      reportError('BulkUploadPage.pollJob', err, { jobId, consecutiveFailures: failures });
-
-      if (failures < MAX_CONSECUTIVE_POLL_FAILURES) {
-        // Transient — keep polling, don't touch job status yet.
-        return;
-      }
-
-      if (err.status === 404) {
-        setPolling(prev => ({ ...prev, [jobId]: false }));
-        setJobs(prev => prev.filter(job => job.job_id !== jobId));
-      } else {
-        setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, disconnected: true } : job));
-      }
-    } finally {
-      pendingPolls.current.delete(jobId);
-    }
-  }, [queryClient]);
-
-  useEffect(() => {
-    if (!isTabVisible) return;
-    const interval = setInterval(() => {
-      jobsRef.current.forEach((job) => {
-        if (job.job_id !== trackedId && pollingRef.current[job.job_id] && (job.status === 'pending' || job.status === 'processing')) {
-          pollJob(job.job_id);
-        }
-      });
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [pollJob, isTabVisible, trackedId]);
-
-  useEffect(() => {
-    if (!isTabVisible) return
-    let stopped = false, running = false
-    const timer = setInterval(async () => {
-      if (running) return
-      const pending = jobsRef.current.filter(job=>job.status==='completed' && job.retry_pending>0 && job.job_id!==trackedId)
-      if (!pending.length) return
-      try {
-        running = true
-        const latest = []
-        for (let i=0; i<pending.length && !stopped; i+=40) {
-          const batch=pending.slice(i,i+40)
-          const ids=batch.map(job=>job.job_id).join(',')
-          latest.push(...normalizeJobsList(await listJobs({ids,size:batch.length})))
-        }
-        if (stopped) return
-        const updates = new Map(latest.filter(j=>j.status==='completed').map(j=>[j.job_id,j]))
-        setJobs(prev=>prev.map(j=>j.status==='completed' && j.retry_pending && updates.has(j.job_id)?updates.get(j.job_id):j))
-      } catch(err){ reportError('BulkUploadPage.retryProgress',err) }
-      finally { running = false }
-    },60000)
-    return ()=>{ stopped = true; clearInterval(timer) }
-  },[isTabVisible,trackedId])
 
   const validateAndSetFile = useCallback((file) => {
     if (!file) return;

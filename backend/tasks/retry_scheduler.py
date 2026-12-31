@@ -68,7 +68,7 @@ from utils.config import settings
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
 from utils.verification_lock import email_lock_manager
-from utils.executor import get_executor
+from utils.executor import get_executor, worker_loop
 
 logger = get_logger(__name__)
 
@@ -116,7 +116,7 @@ _recovery_after = {}
 def _provider_order(routes, previous):
     """One turn per eligible provider, oldest due route first within each turn."""
     lanes = {}
-    for host, oldest in routes:
+    for host, _ in routes:
         if budget_for(host).pause_seconds():
             continue
         lane = retry_lane(host)
@@ -238,6 +238,7 @@ async def _update_queue_entry(
     last_outcome: Optional[str] = None,
     last_smtp_code: Optional[int] = None,
     last_response: Optional[str] = None,
+    *, lease_until=None,
 ) -> None:
     """Update a single smtp_retry_queue row."""
     values = {
@@ -259,6 +260,8 @@ async def _update_queue_entry(
     statement = update(SmtpRetryQueue).where(
         SmtpRetryQueue.id == queue_id, SmtpRetryQueue.status == "pending"
     ).values(**values)
+    if lease_until is not None:
+        statement = statement.where(SmtpRetryQueue.next_retry_at == lease_until)
     for retry in range(3):
         try:
             await db.execute(statement)
@@ -278,6 +281,7 @@ async def _persist_final_result(
     mx_records: List[str],
     job_id: Optional[str],
     queue_id: Optional[int] = None,
+    *, entry=None, terminal=None,
 ) -> None:
     """
     Upsert the final verification result to the emails table.
@@ -429,14 +433,25 @@ async def _persist_final_result(
                 or (current.smtp_diagnostics or {}).get("mx_route", mx_route(mx_records)) != mx_route(mx_records)):
             return
         if queue_id is not None:
-            active = await session.scalar(select(SmtpRetryQueue.id).where(
-                SmtpRetryQueue.id == queue_id, SmtpRetryQueue.status == "pending"
-            ).with_for_update())
+            query = select(SmtpRetryQueue).where(
+                SmtpRetryQueue.id == queue_id, SmtpRetryQueue.status == "pending")
+            if entry is not None:
+                query = query.where(SmtpRetryQueue.attempt == entry.attempt)
+                if hasattr(entry, "lease_until"):
+                    query = query.where(SmtpRetryQueue.next_retry_at == entry.lease_until)
+            active = await session.scalar(query.with_for_update())
             if not active:
                 return
         await async_upsert_email(session, response, current.job_id, utc_now_naive())
         if domain:
             await async_upsert_domain(session, domain, mx_records, utc_now_naive())
+        if terminal is not None:
+            # The verdict and queue completion must survive a restart together.
+            active.status = terminal
+            active.updated_at = utc_now_naive()
+            active.last_outcome = smtp_result.outcome.value
+            active.last_smtp_code = smtp_result.smtp_code
+            active.last_response = smtp_result.raw_response
         await session.commit()
 
 
@@ -461,8 +476,14 @@ async def _still_unresolved(entry):
                 and (current.smtp_diagnostics or {}).get("mx_route", mx_route(entry.mx_records))
                     == mx_route(entry.mx_records)):
             return True
-        await _update_queue_entry(db, entry.id, entry.attempt, None, "superseded")
+        await _update_queue_entry(db, entry.id, entry.attempt, None, "superseded",
+                                  lease_until=getattr(entry, "lease_until", None))
         return False
+
+
+def _retry_delay(attempt):
+    return min(settings.SMTP_RETRY_INITIAL_DELAY * settings.SMTP_RETRY_MULTIPLIER ** attempt,
+               settings.SMTP_RETRY_MAX_DELAY)
 
 
 async def _retry_one(queue_entry) -> None:
@@ -476,6 +497,7 @@ async def _retry_one(queue_entry) -> None:
     email = queue_entry.email
     mx_host = queue_entry.mx_host
     mx_records = queue_entry.mx_records or [mx_host]
+    lease_until = getattr(queue_entry, "lease_until", None)
     attempt = queue_entry.attempt
     max_attempts = queue_entry.max_attempts
     job_id = queue_entry.job_id
@@ -493,7 +515,7 @@ async def _retry_one(queue_entry) -> None:
         if settings.SMTP_CHECKS_PAUSED or pause:
             async with AsyncSessionLocal() as db:
                 await _update_queue_entry(db, queue_entry.id, attempt,
-                    utc_now_naive() + timedelta(seconds=max(pause, 60)), "pending")
+                    utc_now_naive() + timedelta(seconds=max(pause, 60)), "pending", lease_until=lease_until)
             return
 
         if not await _still_unresolved(queue_entry):
@@ -512,78 +534,23 @@ async def _retry_one(queue_entry) -> None:
             delay = max(60, smtp_result.diagnostics.get("remaining_seconds", 0))
             async with AsyncSessionLocal() as db:
                 await _update_queue_entry(db, queue_entry.id, attempt,
-                    utc_now_naive() + timedelta(seconds=delay), "pending")
+                    utc_now_naive() + timedelta(seconds=delay), "pending", lease_until=lease_until)
             return
 
-        # Determine next action based on outcome
-        if needs_retry(smtp_result.outcome.value, smtp_result.diagnostics):
-            if attempt < max_attempts:
-                # Schedule another retry with exponential backoff
-                initial_delay = settings.SMTP_RETRY_INITIAL_DELAY
-                multiplier = settings.SMTP_RETRY_MULTIPLIER
-                max_delay = settings.SMTP_RETRY_MAX_DELAY
-                delay = max(smtp_result.diagnostics.get("remaining_seconds", 0),
-                            min(initial_delay * (multiplier ** attempt), max_delay))
-                next_retry_at = utc_now_naive() + timedelta(seconds=delay)
-                new_attempt = attempt + 1
-
-                async with AsyncSessionLocal() as db:
-                    await _update_queue_entry(
-                        db=db,
-                        queue_id=queue_entry.id,
-                        attempt=new_attempt,
-                        next_retry_at=next_retry_at,
-                        status="pending",
-                        last_outcome=smtp_result.outcome.value,
-                        last_smtp_code=smtp_result.smtp_code,
-                        last_response=smtp_result.raw_response,
-                    )
-                logger.info("greylist_retry_rescheduled",
-                            email=email, attempt=new_attempt, next_retry_at=next_retry_at.isoformat())
-            else:
-                # Max attempts exhausted — persist final 'greylisted_unconfirmed'
-                async with AsyncSessionLocal() as db:
-                    await _persist_final_result(
-                        email=email,
-                        domain=queue_entry.domain,
-                        smtp_result=smtp_result,
-                        mx_records=mx_records,
-                        job_id=job_id, queue_id=queue_entry.id,
-                    )
-                    await _update_queue_entry(
-                        db=db,
-                        queue_id=queue_entry.id,
-                        attempt=attempt,
-                        next_retry_at=None,
-                        status="failed",
-                        last_outcome=smtp_result.outcome.value,
-                        last_smtp_code=smtp_result.smtp_code,
-                        last_response=smtp_result.raw_response,
-                    )
-                logger.info("greylist_retry_max_attempts_reached",
-                            email=email, attempts=attempt)
-        else:
-            # Final outcome (VALID, INVALID, CATCH_ALL, TIMEOUT, BLOCKED, etc.)
+        retry = needs_retry(smtp_result.outcome.value, smtp_result.diagnostics)
+        if retry and attempt < max_attempts:
+            delay = max(smtp_result.diagnostics.get("remaining_seconds", 0), _retry_delay(attempt))
+            next_retry_at = utc_now_naive() + timedelta(seconds=delay)
             async with AsyncSessionLocal() as db:
-                await _persist_final_result(
-                    email=email,
-                    domain=queue_entry.domain,
-                    smtp_result=smtp_result,
-                    mx_records=mx_records,
-                    job_id=job_id, queue_id=queue_entry.id,
-                )
                 await _update_queue_entry(
-                    db=db,
-                    queue_id=queue_entry.id,
-                    attempt=attempt,
-                    next_retry_at=None,
-                    status="completed",
-                    last_outcome=smtp_result.outcome.value,
-                    last_smtp_code=smtp_result.smtp_code,
-                    last_response=smtp_result.raw_response,
-                )
-            logger.info("greylist_retry_completed",
-                        email=email, outcome=smtp_result.outcome.value, attempt=attempt)
+                    db, queue_entry.id, attempt + 1, next_retry_at, "pending",
+                    smtp_result.outcome.value, smtp_result.smtp_code, smtp_result.raw_response,
+                    lease_until=lease_until)
+            logger.info("greylist_retry_rescheduled", attempt=attempt + 1, next_retry_at=next_retry_at.isoformat())
+        else:
+            await _persist_final_result(
+                email, queue_entry.domain, smtp_result, mx_records, job_id,
+                queue_id=queue_entry.id, entry=queue_entry, terminal="failed" if retry else "completed")
 
     except Exception as exc:
         logger.error("greylist_retry_failed", email=email, attempt=attempt,
@@ -594,10 +561,7 @@ async def _retry_one(queue_entry) -> None:
         try:
             async with AsyncSessionLocal() as db:
                 if attempt < max_attempts:
-                    initial_delay = settings.SMTP_RETRY_INITIAL_DELAY
-                    multiplier = settings.SMTP_RETRY_MULTIPLIER
-                    max_delay = settings.SMTP_RETRY_MAX_DELAY
-                    delay = min(initial_delay * (multiplier ** attempt), max_delay)
+                    delay = _retry_delay(attempt)
                     next_retry_at = utc_now_naive() + timedelta(seconds=delay)
                     await _update_queue_entry(
                         db=db,
@@ -606,7 +570,7 @@ async def _retry_one(queue_entry) -> None:
                         next_retry_at=next_retry_at,
                         status="pending",
                         last_outcome="ERROR",
-                        last_response=str(exc),
+                        last_response=type(exc).__name__, lease_until=lease_until,
                     )
                     logger.info("greylist_retry_error_requeued",
                                 email=email, attempt=attempt + 1,
@@ -619,7 +583,7 @@ async def _retry_one(queue_entry) -> None:
                         next_retry_at=None,
                         status="failed",
                         last_outcome="ERROR",
-                        last_response=str(exc),
+                        last_response=type(exc).__name__, lease_until=lease_until,
                     )
                     logger.info("greylist_retry_error_exhausted",
                                 email=email, attempts=attempt)
@@ -632,23 +596,13 @@ async def _retry_one(queue_entry) -> None:
             await email_lock_manager.release(email, lock_entry)
 
 
-def _run_on_thread_loop(coro):
-    """Run an async coroutine on this thread's event loop (created lazily)."""
-    # Each thread has its own event loop (reused via bulk_processor pattern)
-    loop = getattr(threading.current_thread(), "_retry_loop", None)
-    if loop is None or loop.is_closed():
-        loop = asyncio.new_event_loop()
-        threading.current_thread()._retry_loop = loop
-    return loop.run_until_complete(coro)
-
-
 def _run_limited(entry) -> None:
     """
     Executor-thread entry point: gate on the module-level threading semaphore
     (cross-thread safe), then run _retry_one on this thread's own event loop.
     """
     with _retry_sem:
-        _run_on_thread_loop(_retry_one(entry))
+        worker_loop().run_until_complete(_retry_one(entry))
 
 
 def _make_done_callback(entry):
@@ -765,17 +719,12 @@ def stop_retry_scheduler(wait: bool = True) -> None:
     global _retry_scheduler_thread, _retry_scheduler_stop
     _retry_scheduler_stop.set()
     if _retry_scheduler_thread is not None:
-        _retry_scheduler_thread.join(timeout=5 if wait else 0)
-        _retry_scheduler_thread = None
+        _retry_scheduler_thread.join(timeout=None if wait else 0)
+        if not _retry_scheduler_thread.is_alive():
+            _retry_scheduler_thread = None
     logger.info("greylist_retry_scheduler_stopped")
 
 
 def _run_scheduler_thread() -> None:
     """Thread entry point — creates event loop and runs _poll_loop."""
-    loop = asyncio.new_event_loop()
-    threading.current_thread()._retry_loop = loop
-    asyncio.set_event_loop(loop)
-    try:
-        loop.run_until_complete(_poll_loop())
-    finally:
-        loop.close()
+    asyncio.run(_poll_loop())

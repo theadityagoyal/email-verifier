@@ -1,14 +1,13 @@
 import asyncio
 from validators.syntax_validator import canonical_email
 from pathlib import Path
-import uuid
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status, BackgroundTasks, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, func, case
 import io
 import csv
-from urllib.parse import quote
+from services.csv_export import csv_attachment, spreadsheet_cell
 import pandas as pd
 
 from models.database import get_db
@@ -20,17 +19,15 @@ from utils.logging import get_logger
 from utils.status_buckets import classify_email_bucket
 from services.job_counts import job_bucket_counts
 from utils.timezone import utc_now_naive
-from services.job_activity import running_checks
+from services.job_activity import coordinating, running_checks
 from services.dashboard_cache import cached_read
-from utils.email_utils import detect_email_column, email_column_index, unique_upload_emails
-from utils.file_utils import sheet_rows, upload_directory, local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
+from utils.email_utils import detect_email_column, unique_upload_emails
+from services.uploads import (MAX_FILE_SIZE_MB, accept, indexed_sheet as _sheet_rows,
+                              original_sheet as _original_sheet, prepare, upload_slot)
+from utils.file_utils import local_upload_path, read_upload_file, FileReadError, SUPPORTED_EXTENSIONS, is_supported_filename, sanitize_filename
 
 
-# Constants
-MAX_FILE_SIZE_MB = 50
-
-
-
+_count_unique_and_duplicates = unique_upload_emails
 VALID_EXPORT_FILTERS = {"all", "safe", "risky", "unsafe", "unknown"}
 
 
@@ -95,18 +92,6 @@ def _detect_email_column(df: pd.DataFrame) -> str:
     except ValueError as exc:
         logger.warning(f"Email column detection failed: {str(exc)}")
         raise HTTPException(status_code=400, detail=str(exc))
-
-
-def _count_unique_and_duplicates(df: pd.DataFrame, email_col: str) -> tuple[list[str], int]:
-    """Normalize + dedupe emails in a DataFrame column.
-
-    Returns (unique_emails, duplicate_emails_removed). Shared logic between
-    this endpoint's upfront count (for the immediate upload response) and
-    tasks/bulk_processor.py's own recomputation when the background job
-    actually runs (kept as two separate computations rather than one shared
-    call across the process boundary — background task re-reads the file
-    from disk/S3 independently, same as before this change)."""
-    return unique_upload_emails(df, email_col)
 
 
 def _split_preview(content, filename, expand=False):
@@ -176,17 +161,18 @@ async def preview_bulk(file: UploadFile = File(...)):
     name = sanitize_filename(file.filename or "")
     if not is_supported_filename(name):
         raise HTTPException(400, "Choose a CSV or Excel file.")
-    content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
-    if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
-        raise HTTPException(413, "File too large.")
-    try:
-        return await asyncio.to_thread(_split_preview, content, name)
-    except HTTPException:
-        raise
-    except FileReadError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(422, "Could not read the spreadsheet.") from exc
+    async with upload_slot():
+        content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
+        if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
+            raise HTTPException(413, "File too large.")
+        try:
+            return await asyncio.to_thread(_split_preview, content, name)
+        except HTTPException:
+            raise
+        except FileReadError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(422, "Could not read the spreadsheet.") from exc
 
 
 @router.post("/bulk-upload", response_model=BulkUploadResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -209,72 +195,23 @@ async def bulk_upload(
         if not is_supported_filename(filename_lower):
             raise HTTPException(status_code=400, detail=f"Only {', '.join(SUPPORTED_EXTENSIONS)} files accepted.")
 
-        content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
-        if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
-            raise HTTPException(status_code=413, detail=f"File too large. Max {MAX_FILE_SIZE_MB} MB.")
+        async with upload_slot():
+            content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
+            if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
+                raise HTTPException(status_code=413, detail=f"File too large. Max {MAX_FILE_SIZE_MB} MB.")
 
-        if split_multiple:
-            try:
-                content = await asyncio.to_thread(_split_preview, content, safe_filename, True)
-            except FileReadError as exc:
-                raise HTTPException(422, str(exc)) from exc
-            safe_filename = sanitize_filename(Path(safe_filename).stem[:120] + "-split.csv")
-            original_filename = safe_filename
+            if split_multiple:
+                try:
+                    content = await asyncio.to_thread(_split_preview, content, safe_filename, True)
+                except FileReadError as exc:
+                    raise HTTPException(422, str(exc)) from exc
+                safe_filename = sanitize_filename(Path(safe_filename).stem[:120] + "-split.csv")
+                original_filename = safe_filename
 
-        # Read file
-        df = await asyncio.to_thread(_read_file, content, safe_filename)
-
-        if df.empty:
-            raise HTTPException(status_code=400, detail="File is empty.")
-
-        # Detect email column
-        email_col = await asyncio.to_thread(_detect_email_column, df)
-
-        # Count valid emails (normalise & deduplicate — mandatory bulk dedup)
-        unique_emails, duplicate_emails_removed = await asyncio.to_thread(_count_unique_and_duplicates, df, email_col)
-        if any(len(address) > 255 for address in unique_emails):
-            raise HTTPException(422, "Email column contains a value longer than 255 characters. Check the selected column.")
-        total = len(unique_emails)
-
-        if total == 0:
-            raise HTTPException(status_code=400, detail="No valid emails found in file.")
-
-        job_id = str(uuid.uuid4())
-        from services.controls import charge, suppressed_count
-        exclusions = await suppressed_count(db, unique_emails)
-        await charge(db, "Workspace", "upload.accepted", total, job_id)
-        s3_key = f"local:{job_id}/{safe_filename}"
-
-        # Upload to local storage (S3 optional)
-        try:
-            folder = upload_directory() / job_id
-            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread((folder / safe_filename).write_bytes, content)
-            s3_key = f"local:{job_id}/{safe_filename}"
-            logger.info("file_saved_local", path=s3_key)
-        except OSError as e:
-            logger.error(f"Failed to save file for job {job_id}: {str(e)}")
-            raise HTTPException(status_code=500, detail=f"Failed to save uploaded file: {str(e)}")
-
-        # Save job
-        job = Job(
-            job_id=job_id,
-            file_name=original_filename,  # Store original for display/download
-            s3_key=s3_key,
-            status=JobStatus.processing,
-            current_stage='uploading',
-            progress_percent=0,
-            estimated_time_remaining=None,
-            started_at=None,
-            completed_at=None,
-            error_details=None,
-            total=total,
-            duplicate_emails_removed=duplicate_emails_removed,
-            force_fresh=force_fresh,
-            created_at=utc_now_naive(),
-        )
-        db.add(job)
-        await db.commit()
+            job_id, s3_key, prepared, exclusions = await accept(
+                db, content, safe_filename, original_filename, force_fresh)
+        del content
+        total, duplicate_emails_removed = len(prepared[0]), prepared[1]
 
         # Bulk Upload Started notification — fired here (not inside the
         # background worker) so it fires exactly once per upload, right when
@@ -295,8 +232,7 @@ async def bulk_upload(
         )
 
         # Start processing the job in background using FastAPI BackgroundTasks
-        logger.info("about_to_dispatch_bulk_job", job_id=job_id, email_col=email_col, force_fresh=force_fresh)
-        background_tasks.add_task(process_bulk_job_sync, job_id, s3_key, email_col, force_fresh)
+        background_tasks.add_task(process_bulk_job_sync, job_id, s3_key, None, force_fresh, prepared=prepared)
         logger.info("bulk_job_dispatched", job_id=job_id)
 
         return BulkUploadResponse(
@@ -310,7 +246,16 @@ async def bulk_upload(
         raise
     except Exception as e:
         logger.error(f"Unexpected error in bulk_upload: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not queue the upload.")
+
+
+def _job_status(job):
+    response = JobStatusResponse.model_validate(job)
+    response.progress_percent = job_metrics.progress_percent(job.processed, job.total)
+    response.unique_emails = job.total
+    response.total_emails_seen = job.total + (job.duplicate_emails_removed or 0)
+    response.cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
+    return response
 
 
 @router.get("/jobs", response_model=list[JobStatusResponse])
@@ -340,20 +285,12 @@ async def list_jobs(offset: int = Query(0, ge=0), size: int = Query(500, ge=1, l
 
         # Validate each job through JobStatusResponse and compute derived fields
         # (unique_emails, total_emails_seen, cache_hit_rate) same as get_job_status()
-        validated_jobs = []
-        for job in jobs:
-            response = JobStatusResponse.model_validate(job)
-            response.progress_percent = job_metrics.progress_percent(job.processed, job.total)
-            response.unique_emails = job.total
-            response.total_emails_seen = job.total + (job.duplicate_emails_removed or 0)
-            response.cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
-            validated_jobs.append(response)
-
+        validated_jobs = [_job_status(job) for job in jobs]
         await _apply_live_job_bucket_counts(db, validated_jobs)
         return validated_jobs
     except Exception as e:
         logger.error(f"Error retrieving jobs: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve jobs: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not retrieve jobs.")
 
 
 @router.get("/jobs/{job_id}", response_model=JobStatusResponse)
@@ -363,20 +300,14 @@ async def get_job_status(job_id: str, db: AsyncSession = Depends(get_db)):
         if not job:
             raise HTTPException(status_code=404, detail="Job not found.")
 
-        response = JobStatusResponse.model_validate(job)
-        # unique_emails/total_emails_seen/cache_hit_rate are derived, not
-        # stored columns — computed here from the stored counters.
-        response.progress_percent = job_metrics.progress_percent(job.processed, job.total)
-        response.unique_emails = job.total
-        response.total_emails_seen = job.total + (job.duplicate_emails_removed or 0)
-        response.cache_hit_rate = job_metrics.cache_hit_rate(job.reused_results, job.processed)
+        response = _job_status(job)
         await _apply_live_job_bucket_counts(db, [response])
         return response
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error retrieving job {job_id}: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve job: {str(e)}")
+        raise HTTPException(status_code=500, detail="Could not retrieve job.")
 
 
 @router.get("/jobs/{job_id}/retries")
@@ -391,7 +322,7 @@ async def retry_progress(job_id: str, db: AsyncSession = Depends(get_db)):
 async def job_activity(job_id: str, offset: int = Query(0, ge=0),
                        search: str = Query("", max_length=320),
                        db: AsyncSession = Depends(get_db), snapshot_id: int | None = None):
-    from api.v1.endpoints.dashboard import _email_row
+    from api.v1.endpoints.email_reports import _email_row
 
     job = await get_job_status(job_id, db)
     active = job.status in (JobStatus.pending, JobStatus.processing)
@@ -494,6 +425,8 @@ async def retry_job(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found.")
 
+    if coordinating(job_id):
+        raise HTTPException(409, "Wait for the previous worker to finish.")
     if job.status not in (JobStatus.failed, JobStatus.pending):
         raise HTTPException(
             status_code=409,
@@ -552,7 +485,7 @@ async def delete_job(
     allow_pending: bool = False,
 ):
     from services.deletion import deletion_status, remove_upload
-    from api.v1.endpoints.dashboard import _upload_addresses
+    from api.v1.endpoints.email_reports import _upload_addresses
     if allow_pending:
         return await deletion_status(job_id, _upload_addresses)
     return await remove_upload(db, job_id, _upload_addresses)
@@ -564,20 +497,6 @@ async def get_deletion_status(job_id: str):
     return await deletion_status(job_id)
 
 
-def _original_sheet(s3_key, filename):
-    if s3_key.startswith("local:"):
-        folder, name = s3_key[len("local:"):].split("/", 1)
-        content = local_upload_path(folder, name).read_bytes()
-        filename = name
-    else:
-        from services.s3_service import download_file_from_s3
-        content = download_file_from_s3(s3_key)
-    return _sheet_rows(content, filename)
-
-
-def _sheet_rows(content, filename):
-    rows = sheet_rows(content, filename)
-    return rows.header, email_column_index(rows.header, rows), rows
 
 
 # Only strip fields generated by previous verifier exports. A user's own
@@ -593,30 +512,38 @@ _LEGACY_RESULT_FIELDS = {
 def _source_columns(header, rows, column):
     names = [str(label).strip().lower() for label in header]
     keep = [i for i, name in enumerate(names) if name not in _LEGACY_RESULT_FIELDS]
-    # Recognize a re-upload of the two-column export without removing business
-    # fields such as a sales Status or a lead Score.
-    while len(keep) >= 2:
-        a, b = keep[-2:]
+    # Inspect every trailing result pair in one pass. A business field
+    # invalidates that pair and all pairs to its left, even on the last row.
+    pairs = []
+    for end in range(len(keep), 1, -2):
+        a, b = keep[end-2:end]
         if names[a] not in {"score", "verification score"} or names[b] not in {"status", "verification status"}:
             break
-        # Inspect the whole candidate pair, including late business data.
-        # All-blank columns are not evidence of a previous verification.
-        found = False
-        for row in rows:
+        pairs.append((a, b))
+    if not pairs:
+        return keep
+
+    found = [False] * len(pairs)
+    valid = len(pairs)
+    for row in rows:
+        for i in range(valid):
+            a, b = pairs[i]
             score = str(row[a]).strip() if a < len(row) else ""
             status = str(row[b]).strip().lower() if b < len(row) else ""
-            if not score and not status:
-                if column < len(row) and "@" in str(row[column]):
-                    return keep
+            if not score and not status and (column >= len(row) or "@" not in str(row[column])):
                 continue
             if (status not in {"safe", "unsafe", "risky", "unknown", "error"} or
                     (score and not (score.isdecimal() and len(score) <= 3 and int(score) <= 100))):
-                return keep
-            found = True
-        if not found:
+                valid = i
+                break
+            found[i] = True
+        if not valid:
+            return keep
+    for i in range(valid):
+        if not found[i]:
+            valid = i
             break
-        keep = keep[:-2]
-    return keep
+    return keep[:len(keep) - valid * 2]
 
 
 def _scored_csv(sheet, results, selected):
@@ -635,13 +562,13 @@ def _scored_csv(sheet, results, selected):
 
     output = io.StringIO(newline="")
     writer = csv.writer(output)
-    writer.writerow([*(header[i] for i in keep), extra("Score"), extra("Status")])
+    writer.writerow([*(spreadsheet_cell(header[i]) for i in keep), extra("Score"), extra("Status")])
     for row in rows:
         address = canonical_email(row[column]) if column < len(row) else ""
         score, bucket = results.get(address, ("", ""))
         if selected != "all" and bucket != selected:
             continue
-        writer.writerow([*(row[i] if i < len(row) else "" for i in keep), score, bucket.title()])
+        writer.writerow([*(spreadsheet_cell(row[i]) if i < len(row) else "" for i in keep), score, bucket.title()])
         if output.tell() >= 65536:
             yield output.getvalue()
             output.seek(0)
@@ -652,18 +579,19 @@ def _scored_csv(sheet, results, selected):
 
 def _restore_original(job_id, stored_name, content, known, total, duplicates):
     target = local_upload_path(job_id, stored_name)
-    if target.exists():
+    if target.parent.is_symlink() or target.is_symlink() or target.exists():
         raise HTTPException(409, "Original file already exists.")
-    frame = _read_file(content, stored_name)
-    unique, skipped = _count_unique_and_duplicates(frame, _detect_email_column(frame))
+    unique, skipped = prepare(content, stored_name)
     if len(unique) != total or skipped != duplicates or not set(map(canonical_email, known)).issubset(unique):
         raise HTTPException(422, "Addresses or duplicate counts do not match this upload.")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with target.open("xb") as stream:
-            stream.write(content)
-    except FileExistsError:
-        raise HTTPException(409, "Original file already exists.")
+        output = target.open("xb")
+    except FileExistsError as exc:
+        raise HTTPException(409, "Original file already exists.") from exc
+    try:
+        with output:
+            output.write(content)
     except OSError:
         target.unlink(missing_ok=True)
         raise
@@ -672,23 +600,27 @@ def _restore_original(job_id, stored_name, content, known, total, duplicates):
 @router.post("/jobs/{job_id}/original")
 async def restore_original(job_id: str, file: UploadFile = File(...), db: AsyncSession = Depends(get_db)):
     """Reconnect the user's source sheet without creating a verification job."""
-    job = await db.scalar(select(Job).where(Job.job_id == job_id))
-    if not job:
-        raise HTTPException(404, "Upload not found.")
-    if job.status != JobStatus.completed or not (job.s3_key or "").startswith(f"local:{job_id}/"):
-        raise HTTPException(409, "Only completed local uploads can be restored.")
-    name = job.s3_key.split("/", 1)[1]
-    if sanitize_filename(file.filename or "") != name or not is_supported_filename(name.lower()):
-        raise HTTPException(422, "Select the original file with the same filename.")
-    content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
-    if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
-        raise HTTPException(413, "File exceeds 50 MB.")
-    known = set(await db.scalars(select(JobResult.email).where(JobResult.job_id == job_id)))
-    if not known:
-        known = set(await db.scalars(select(Email.email).where(Email.job_id == job_id)))
-    await asyncio.to_thread(_restore_original, job_id, name, content, known, job.total,
-                            job.duplicate_emails_removed or 0)
-    return {"restored": True, "matched": len(known)}
+    from services.deletion import source_operation
+    async with upload_slot(), source_operation():
+        job = await db.scalar(select(Job).where(Job.job_id == job_id))
+        if not job:
+            raise HTTPException(404, "Upload not found.")
+        if job.status != JobStatus.completed or not (job.s3_key or "").startswith(f"local:{job_id}/"):
+            raise HTTPException(409, "Only completed local uploads can be restored.")
+        name = job.s3_key.split("/", 1)[1]
+        if sanitize_filename(file.filename or "") != name or not is_supported_filename(name.lower()):
+            raise HTTPException(422, "Select the original file with the same filename.")
+        await db.close()
+        content = await file.read(MAX_FILE_SIZE_MB * 1024 * 1024 + 1)
+        if len(content) > MAX_FILE_SIZE_MB * 1024 * 1024:
+            raise HTTPException(413, "File exceeds 50 MB.")
+        known = set(await db.scalars(select(JobResult.email).where(JobResult.job_id == job_id)))
+        if not known:
+            known = set(await db.scalars(select(Email.email).where(Email.job_id == job_id)))
+        await db.close()
+        await asyncio.to_thread(_restore_original, job_id, name, content, known, job.total,
+                                job.duplicate_emails_removed or 0)
+        return {"restored": True, "matched": len(known)}
 
 
 def _available_sheet(results):
@@ -709,6 +641,7 @@ async def export_job_results(
     if not job:
         raise HTTPException(404, "Job not found.")
     try:
+        await db.close()
         sheet = await asyncio.to_thread(_original_sheet, job.s3_key, job.file_name)
     except FileNotFoundError:
         sheet = None
@@ -726,13 +659,17 @@ async def export_job_results(
             if bucket in {"safe", "risky", "unsafe", "unknown"}:
                 results[canonical_email(row.email)] = (None if bucket == "unknown" else row.score, bucket)
 
-    snapshots = (await db.execute(select(JobResult.email, JobResult.bucket,
-                                           JobResult.payload["score"].as_integer())
-                                  .where(JobResult.job_id == job_id))).all()
-    if snapshots:
-        for address, bucket, score in snapshots:
-            results[address] = (score if bucket in {"safe", "risky", "unsafe"} else None, bucket)
-    else:
+    statement = select(JobResult.email, JobResult.bucket, JobResult.payload["score"].as_integer()).where(
+        JobResult.job_id == job_id)
+    stream = await db.stream(statement.execution_options(yield_per=1000))
+    try:
+        async for batch in stream.partitions(1000):
+            for address, bucket, score in batch:
+                results[address] = (score if bucket in {"safe", "risky", "unsafe"} else None, bucket)
+    finally:
+        await stream.close()
+    snapshots = bool(results)
+    if not snapshots:
         collect(await db.execute(fields.where(Email.job_id == job_id)))
     if latest and snapshots:
         # Membership always comes from this upload. Keep the saved result if a
@@ -754,11 +691,14 @@ async def export_job_results(
     # Email is unique across jobs. Later checks can move a result to a different
     # job. Only look up addresses present in this completed upload, in batches.
     if not snapshots and not missing_file and job.status == JobStatus.completed and len(results) < job.total:
-        header, column, rows = sheet
-        original = await asyncio.to_thread(list, rows)
-        sheet = header, column, original
-        missing = list({canonical_email(r[column]) for r in original
-                        if column < len(r) and "@" in r[column]} - results.keys())
+        _, column, rows = sheet
+
+        def missing_addresses():
+            return list({canonical_email(r[column]) for r in rows
+                         if column < len(r) and "@" in r[column]} - results.keys())
+
+        await db.close()
+        missing = await asyncio.to_thread(missing_addresses)
         for start in range(0, len(missing), 1000):
             stmt = fields.where(Email.email.in_(missing[start:start+1000]))
             if job.created_at:
@@ -777,11 +717,12 @@ async def export_job_results(
     kind = "results_only" if missing_file else "verified"
     if latest:
         prefix = "latest_" + prefix
-    filename = quote(f"{prefix}{kind}_{stem}.csv", safe="")
+    await db.close()
+    filename = f"{prefix}{kind}_{stem}.csv"
     return StreamingResponse(
         _scored_csv(sheet, results, filter_status),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+        headers={"Content-Disposition": csv_attachment(filename),
                  "X-Original-Available": "no" if missing_file else "yes",
                  "X-Available-Results": str(len(results)), "X-Job-Total": str(job.total),
                  "Cache-Control": "no-store"},

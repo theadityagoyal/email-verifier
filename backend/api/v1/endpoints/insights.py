@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select, union_all
 
 from api.v1.endpoints.auth import require_admin
-from api.v1.endpoints.dashboard import _csv_export
+from services.csv_export import _csv_export
 from models.database import get_db, get_analytics_db
 from models.models import Email, JobResult, Job, DeliveryFeedback
 from models.operations import Suppression
@@ -101,7 +101,7 @@ async def snapshot(db, job_id):
         raise HTTPException(409, "Choose a completed upload.")
     from .email_reports import _upload_scope
     saved = await db.scalar(select(func.count(JobResult.id)).where(JobResult.job_id == job_id))
-    scope = None if saved and saved == job.total else await _upload_scope(job_id=job_id, db=db)
+    scope = None if saved and (not job.total or saved == job.total) else await _upload_scope(job_id=job_id, db=db)
     return job, scope
 
 
@@ -138,8 +138,6 @@ async def compare(before: str, after: str, download: bool = False, db=Depends(ge
     if download:
         def serialize(row):
             data = dict(row._mapping)
-            if data["email"].lstrip().startswith(("=", "+", "-", "@")):
-                data["email"] = "'" + data["email"]
             data["previous_source"], data["current_source"] = sources
             return data
         return await _csv_export(db, stmt, ["email", "previous", "current", "change", "previous_source", "current_source"],

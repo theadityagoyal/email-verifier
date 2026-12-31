@@ -29,7 +29,7 @@ jobs:
           TEST_TENANTS: "1"
           SMTP_CHECKS_PAUSED: "true"
         run: |
-          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
           python -m alembic upgrade head
           python -m pytest -q
       - uses: actions/setup-node@v4

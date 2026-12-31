@@ -28,6 +28,7 @@ async def test_independent_job_quotas_and_revocation(monkeypatch):
                                  base_url="http://test", headers={"X-API-Key":"test"}) as client:
         for path, name in [("/jobs/bulk", "job_status"), ("/jobs/bulk/export", "job_export")]:
             assert (await client.get(path)).status_code == 404
+            log.assert_awaited_with(1, name, 404)
             denied = await client.get(path)
             assert denied.status_code == 429 and int(denied.headers["Retry-After"]) > 0
             log.assert_awaited_with(1, name, 429)

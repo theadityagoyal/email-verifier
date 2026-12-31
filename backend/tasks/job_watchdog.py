@@ -64,6 +64,9 @@ _watchdog_stop = threading.Event()
 _progress_watermarks: dict[int, dict[str, tuple[int, float]]] = {}
 
 
+from services.job_activity import coordinating
+
+
 def _reconcile_once() -> None:
     watermarks = _progress_watermarks.setdefault(organization_id(), {})
     db = SyncSessionLocal()
@@ -79,7 +82,7 @@ def _reconcile_once() -> None:
             seen_job_ids.add(job.job_id)
             watermark = watermarks.get(job.job_id)
 
-            if watermark is None or watermark[0] != job.processed:
+            if coordinating(job.job_id) or watermark is None or watermark[0] != job.processed:
                 # First time we've seen this job, or it made progress since
                 # the last sweep — reset the clock.
                 watermarks[job.job_id] = (job.processed, now_ts)
@@ -93,10 +96,20 @@ def _reconcile_once() -> None:
             # "processing" → orphaned by a crash/restart.
             watermarks.pop(job.job_id, None)
 
+            guard = update(Job).where(
+                Job.job_id == job.job_id, Job.status == JobStatus.processing,
+                Job.processed == job.processed, Job.started_at == job.started_at,
+                Job.cancel_requested == job.cancel_requested)
+            if job.cancel_requested:
+                transition = db.execute(guard.values(
+                    status=JobStatus.cancelled, current_stage="cancelled",
+                    estimated_time_remaining=None, completed_at=utc_now_naive()))
+                db.commit()
+                if transition.rowcount:
+                    logger.info("orphaned_job_cancelled", job_id=job.job_id)
+                continue
             if job.total > 0 and job.processed >= job.total:
-                db.execute(
-                    update(Job)
-                    .where(Job.job_id == job.job_id, Job.status == JobStatus.processing)
+                transition = db.execute(guard
                     .values(
                         status=JobStatus.completed,
                         current_stage='completed',
@@ -105,6 +118,8 @@ def _reconcile_once() -> None:
                     )
                 )
                 db.commit()
+                if not transition.rowcount:
+                    continue
                 logger.warning(
                     "orphaned_job_reconciled_completed",
                     job_id=job.job_id,
@@ -124,11 +139,10 @@ def _reconcile_once() -> None:
                     metadata={"job_id": job.job_id, "file_name": job.file_name, "reconciled": True},
                 )
             else:
-                db.execute(
-                    update(Job)
-                    .where(Job.job_id == job.job_id, Job.status == JobStatus.processing)
+                transition = db.execute(guard
                     .values(
                         status=JobStatus.failed,
+                        current_stage="failed",
                         error_message=(
                             f"Interrupted after processing {job.processed}/{job.total} emails "
                             f"(server restarted or crashed mid-job). Please retry the upload."
@@ -138,6 +152,8 @@ def _reconcile_once() -> None:
                     )
                 )
                 db.commit()
+                if not transition.rowcount:
+                    continue
                 logger.warning(
                     "orphaned_job_reconciled_failed",
                     job_id=job.job_id,
@@ -201,5 +217,6 @@ def stop_job_watchdog(wait: bool = True) -> None:
     global _watchdog_thread
     _watchdog_stop.set()
     if _watchdog_thread is not None:
-        _watchdog_thread.join(timeout=5 if wait else 0)
-        _watchdog_thread = None
+        _watchdog_thread.join(timeout=None if wait else 0)
+        if not _watchdog_thread.is_alive():
+            _watchdog_thread = None
