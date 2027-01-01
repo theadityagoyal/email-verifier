@@ -11,6 +11,7 @@ from validators.syntax_validator import validate_syntax, is_role_based, wire_dom
 from validators.dns_validator import optional_record, LookupUnavailable, async_check_domain_exists, async_get_mx_records, async_get_spf_record, async_get_dmarc_record
 from validators.smtp_providers import SMTP_EVIDENCE_VERSION, mx_route
 from validators.smtp_policy import needs_retry
+from validators.smtp_attempts import before_recipient, transport_record
 from validators.smtp_validator import async_verify_smtp, SmtpResult, SmtpOutcome
 from validators.disposable_checker import is_disposable
 from validators.score_calculator import calculate_score, determine_status, determine_sub_status, determine_confidence, determine_reason_code, TRUSTED_DOMAINS
@@ -147,32 +148,38 @@ async def _schedule_smtp_retry(session, response, job_id, now):
         SmtpRetryQueue.id.in_(ids), SmtpRetryQueue.status == "pending"
     ).order_by(SmtpRetryQueue.id).with_for_update())).all() if ids else []
     retryable = response.result == "unknown" and needs_retry(response.smtp_outcome, response.smtp_diagnostics)
-    if (not settings.SMTP_RETRY_ENABLED or not retryable or not response.mx_records
+    transport = before_recipient(response.smtp_diagnostics)
+    routes = response.mx_records or []
+    dns_pending = response.reason_code == "DNS_UNAVAILABLE" and not response.disposable
+    if (not settings.SMTP_RETRY_ENABLED or not retryable or (not routes and not dns_pending)
             or settings.SMTP_RETRY_MAX_ATTEMPTS < 1):
         for entry in pending:
             entry.status = "completed"
         return
-    if pending and (pending[0].job_id != job_id or pending[0].mx_records != response.mx_records):
+    if pending and (pending[0].job_id != job_id or pending[0].mx_records != routes):
         # Retire an obsolete route so its leased worker cannot close the new retry.
         for entry in pending:
             entry.status = "superseded"
         pending = []
-    deferred = (response.smtp_diagnostics or {}).get("stage") == "queue"
+    deferred = transport or (response.smtp_diagnostics or {}).get("stage") == "queue"
+    host = routes[0] if routes else ""
     if pending:
         # A manual check must not restart the backoff or create parallel retries.
         if not deferred:
             pending[0].last_outcome = response.smtp_outcome
             pending[0].attempt = max(1, pending[0].attempt)
         pending[0].job_id = job_id
-        pending[0].mx_host = response.mx_records[0]
-        pending[0].mx_records = response.mx_records
+        pending[0].mx_host = host
+        pending[0].mx_records = routes
         for duplicate in pending[1:]:
             duplicate.status = "superseded"
         return
     delay = _first_retry_delay(response.smtp_diagnostics)
     session.add(SmtpRetryQueue(
-        email=response.email, domain=response.domain, mx_host=response.mx_records[0],
-        mx_records=response.mx_records, attempt=0 if deferred else 1, max_attempts=settings.SMTP_RETRY_MAX_ATTEMPTS,
+        email=response.email, domain=response.domain, mx_host=host,
+        last_response=transport_record(response.smtp_diagnostics, 1) if transport else None,
+        last_smtp_code=response.smtp_response_code if transport else None,
+        mx_records=routes, attempt=0 if deferred else 1, max_attempts=settings.SMTP_RETRY_MAX_ATTEMPTS,
         next_retry_at=now + timedelta(seconds=delay), last_outcome=response.smtp_outcome,
         job_id=job_id, status="pending",
     ))
@@ -314,6 +321,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                         email=email, domain=domain, syntax_valid=True, domain_exists=domain_exists,
                         status=EmailStatus.uncertain, score=None, role_based=role, disposable=disposable,
                         verified_at=now, record_existed=record_existed, smtp_check_applicable=False,
+                        smtp_outcome="unknown", smtp_diagnostics={"stage": "mx", "reason": "mx_resolution_failed"},
                         sub_status="dns_unavailable", reason_code="DNS_UNAVAILABLE", confidence="low")
                     await _persist_result(response, job_id, now)
                     return response
@@ -363,7 +371,7 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
                 smtp_diagnostics = smtp_result.diagnostics
                 smtp_response_code = smtp_result.smtp_code
                 probe_mismatch = smtp_result.probe_mismatch
-                smtp_checked_at = None if smtp_diagnostics.get("stage") == "queue" else now
+                smtp_checked_at = None if smtp_diagnostics.get("stage") == "queue" or before_recipient(smtp_diagnostics) else now
 
                 # Phase 3: Handle ambiguous outcomes for trusted domains
                 # (TIMEOUT, GREYLISTED, TEMP_FAILURE, BLOCKED) — treat as "ambiguous" not "invalid"

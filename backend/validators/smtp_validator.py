@@ -375,7 +375,7 @@ def _session(email, target_ip, timeout, provider, execute, mx_host, trace) -> Sm
 
 def _limited_check(email, mx, timeout):
     budget = budget_for(mx)
-    if not budget.acquire():
+    if not budget.acquire(email):
         remaining = budget.pause_seconds()
         if settings.SMTP_CHECKS_PAUSED or remaining:
             reason = "checks_paused" if settings.SMTP_CHECKS_PAUSED else "provider_paused"
@@ -391,19 +391,19 @@ def _limited_check(email, mx, timeout):
         return SmtpResult(SmtpOutcome.RATE_LIMITED, 0, "", False, False, {
             "provider": detect_provider(mx), "version": SMTP_EVIDENCE_VERSION,
             "replies": [], "stage": "queue", "reason": "local_capacity", "outcome": "rate_limited",
-            "remaining_seconds": budget.recovery_wait(),
+            "remaining_seconds": budget.recovery_wait(email),
         })
     result = None
     effective = timeout if timeout is not None else budget.timeout(SMTP_TIMEOUT)
     try:
         result = _smtp_check(email, mx, effective)
         if result.diagnostics.get("policy_detail"):
-            budget.observe_block(result.diagnostics["policy_detail"])
+            budget.observe_block(result.diagnostics["policy_detail"], result.diagnostics)
             result.diagnostics["remaining_seconds"] = budget.pause_seconds()
         result.diagnostics["timeout_seconds"] = effective
         return result
     finally:
-        budget.release(result, effective)
+        budget.release(result, effective, email)
         if result and result.smtp_code == 421:
             result.diagnostics["remaining_seconds"] = budget.pause_seconds()
 
@@ -431,6 +431,7 @@ def verify_smtp(email: str, mx_records: List[str], timeout: Optional[int] = None
 
     attempts = []
     last_result = None
+    recipient_attempted = False
     for index, mx in enumerate(mx_records[:SMTP_MAX_MX_TO_TRY]):
         # With delayed retries enabled, try the next MX instead of hammering the same host.
         retries = 0 if settings.SMTP_RETRY_ENABLED and settings.SMTP_RETRY_MAX_ATTEMPTS > 0 else SMTP_RETRIES
@@ -444,6 +445,16 @@ def verify_smtp(email: str, mx_records: List[str], timeout: Optional[int] = None
                     "replies": [], "reason": "internal_error", "outcome": "unknown",
                 })
             trace = result.diagnostics
+            if trace.get("stage") == "queue" and last_result is not None:
+                # A local fallback deferral must not erase the first MX failure.
+                previous = last_result.diagnostics
+                previous["remaining_seconds"] = max(previous.get("remaining_seconds", 0),
+                                                    trace.get("remaining_seconds", 0))
+                return last_result
+            recipient_attempted |= trace.get("stage") == "target" or any(
+                r["stage"] == "target" for r in trace.get("replies", []))
+            if recipient_attempted:
+                trace["recipient_attempted"] = True
             if trace.get("remaining_seconds"):
                 trace["retry_after_epoch"] = int(time.time()) + trace["remaining_seconds"]
             attempts.append({

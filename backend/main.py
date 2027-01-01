@@ -67,8 +67,8 @@ _background = set()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from utils.file_utils import UPLOAD_BASE_DIR
-    from validators.smtp_policy import restore_cooldowns, save_cooldowns
-    restore_cooldowns(UPLOAD_BASE_DIR)
+    from validators.smtp_policy import start_cooldowns, save_cooldowns
+    start_cooldowns(UPLOAD_BASE_DIR)
     bind_api_loop(asyncio.get_running_loop())
     # Initialize executor
     init_executor()

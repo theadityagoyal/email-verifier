@@ -49,6 +49,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.database import AsyncSessionLocal
 from models.models import SmtpRetryQueue, Email
 from validators.smtp_policy import needs_retry, budget_for, retry_lane
+from validators.smtp_attempts import (
+    MAX_TRANSPORT_FAILURES, before_recipient, transport_count, transport_record,
+)
 from validators.smtp_providers import mx_route
 from validators.smtp_validator import async_verify_smtp, SmtpOutcome, SmtpResult
 from validators.dns_validator import optional_record, async_get_spf_record, async_get_dmarc_record
@@ -155,10 +158,17 @@ async def _fetch_due_retries(db: AsyncSession, limit: int = MAX_INFLIGHT_RETRIES
         key = (org, name)
         single = q.job_id.is_(None)
         preference = single.asc() if key in _last_single else single.desc()
+        # Prefer a different pending address after a failed recovery check.
+        recovering_budget = budget_for(hosts[0]) if recovering else None
+        avoid = getattr(recovering_budget, "avoid", None)
         records = (await db.scalars(select(q).where(*due, q.mx_host.in_(hosts))
-            .order_by(preference, q.next_retry_at, q.id).limit(quota)
+            .order_by(preference, q.next_retry_at, q.id).limit(quota + int(bool(avoid)))
             .with_for_update(skip_locked=True))).all()
+        if avoid:
+            records = sorted(records, key=lambda r: recovering_budget.avoids(r.email))[:quota]
         if records:
+            if avoid and recovering_budget.recovery_wait(records[0].email):
+                continue
             # Integer cooldown rounding can make a whole batch due one second
             # before its interactive neighbour. Reserve the first recovery
             # turn for up to one poll, without contacting the provider early.
@@ -227,6 +237,7 @@ async def _claim_due_retries(limit: int) -> List[SimpleNamespace]:
                 max_attempts=r.max_attempts,
                 last_smtp_code=getattr(r, "last_smtp_code", None),
                 last_outcome=getattr(r, "last_outcome", None),
+                last_response=getattr(r, "last_response", None),
                 job_id=r.job_id,
             )
             for r in ready
@@ -253,7 +264,7 @@ async def _update_queue_entry(
     last_outcome: Optional[str] = None,
     last_smtp_code: Optional[int] = None,
     last_response: Optional[str] = None,
-    *, lease_until=None,
+    *, lease_until=None, routes=None,
 ) -> None:
     """Update a single smtp_retry_queue row."""
     values = {
@@ -269,6 +280,8 @@ async def _update_queue_entry(
         values["last_smtp_code"] = last_smtp_code
     if last_response is not None:
         values["last_response"] = last_response
+    if routes:
+        values.update(mx_host=routes[0], mx_records=routes)
 
     from sqlalchemy.exc import OperationalError
 
@@ -314,8 +327,8 @@ async def _persist_final_result(
 
     # These were already validated on the initial check (they're true for retries)
     syntax_valid = True
-    domain_exists = True
-    mx_found = True
+    domain_exists = smtp_result.diagnostics.get("domain_exists", True)
+    mx_found = bool(mx_records)
     disposable = is_disposable(domain)
     role = is_role_based(email)
 
@@ -420,12 +433,12 @@ async def _persist_final_result(
         verified_at=utc_now_naive(),
         mx_records=mx_records,
         dns_checked_at=utc_now_naive(),
-        smtp_checked_at=utc_now_naive(),
+        smtp_checked_at=None if before_recipient(smtp_result.diagnostics) else utc_now_naive(),
         record_existed=True,
         dns_reused=False,
         smtp_reused=False,
         dns_check_applicable=True,
-        smtp_check_applicable=True,
+        smtp_check_applicable=mx_found,
         smtp_outcome=outcome.value,
         smtp_response_code=smtp_result.smtp_code,
         smtp_diagnostics=smtp_result.diagnostics,
@@ -516,7 +529,7 @@ async def _retry_one(queue_entry) -> None:
     """
     email = queue_entry.email
     mx_host = queue_entry.mx_host
-    mx_records = queue_entry.mx_records or [mx_host]
+    mx_records = queue_entry.mx_records or ([mx_host] if mx_host else [])
     lease_until = getattr(queue_entry, "lease_until", None)
     attempt = queue_entry.attempt
     max_attempts = queue_entry.max_attempts
@@ -543,11 +556,22 @@ async def _retry_one(queue_entry) -> None:
         if getattr(queue_entry, "deferred", False):
             attempt = 0
 
-        # Try the stored MX host first, then fall back to the rest
-        smtp_result: SmtpResult = await async_verify_smtp(
-            email=email,
-            mx_records=[mx_host] + [h for h in mx_records if h != mx_host],
-        )
+        if not mx_records:
+            # Never open an SMTP connection to a placeholder. Once DNS returns,
+            # hand off to the real provider's paced queue under the same lease.
+            from services.email_service import _lookup_dns
+            dns = await _lookup_dns(wire_domain(queue_entry.domain))
+            if dns.mx:
+                async with AsyncSessionLocal() as db:
+                    await _update_queue_entry(db, queue_entry.id, attempt, utc_now_naive(),
+                                              "pending", lease_until=lease_until, routes=list(dns.mx))
+                return
+            reason = "mx_resolution_failed" if dns.mx is None else "no_mx"
+            smtp_result = SmtpResult(SmtpOutcome.UNKNOWN, 0, "", False, False,
+                                     {"stage": "mx", "reason": reason, "domain_exists": dns.exists})
+        else:
+            smtp_result = await async_verify_smtp(
+                email=email, mx_records=[mx_host] + [h for h in mx_records if h != mx_host])
 
         logger.debug("greylist_retry_smtp_result", email=email,
                      outcome=smtp_result.outcome.value, code=smtp_result.smtp_code)
@@ -561,6 +585,19 @@ async def _retry_one(queue_entry) -> None:
             return
 
         retry = needs_retry(smtp_result.outcome.value, smtp_result.diagnostics)
+        if retry and before_recipient(smtp_result.diagnostics):
+            failures = transport_count(getattr(queue_entry, "last_response", None)) + 1
+            exhausted = failures >= MAX_TRANSPORT_FAILURES
+            delay = max(smtp_result.diagnostics.get("remaining_seconds", 0), _retry_delay(failures - 1))
+            async with AsyncSessionLocal() as db:
+                await _update_queue_entry(
+                    db, queue_entry.id, attempt,
+                    None if exhausted else utc_now_naive() + timedelta(seconds=delay),
+                    "failed" if exhausted else "pending", smtp_result.outcome.value, smtp_result.smtp_code,
+                    transport_record(smtp_result.diagnostics, failures), lease_until=lease_until)
+            logger.info("smtp_transport_failure", stage=smtp_result.diagnostics["stage"],
+                        failures=failures, exhausted=exhausted, mailbox_attempt=attempt)
+            return
         if retry and attempt < max_attempts:
             delay = max(smtp_result.diagnostics.get("remaining_seconds", 0), _retry_delay(attempt))
             next_retry_at = utc_now_naive() + timedelta(seconds=delay)
