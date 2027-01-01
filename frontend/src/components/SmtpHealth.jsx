@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { getSmtpHealth } from '@/services/api'
+import { useElapsed } from '@/hooks/useElapsed'
 
 const reasons = {
   rate_limited:'Provider rate limit', spamhaus:'Spamhaus reported by mail server', ip_reputation:'IP reputation',
@@ -7,8 +8,13 @@ const reasons = {
 }
 
 export function useSmtpHealth(enabled=true){
-  return useQuery({enabled,queryKey:['smtp-health'],queryFn:({signal})=>getSmtpHealth(signal),
-    staleTime:15000, refetchInterval:q=>q.state.data?.providers?.some(p=>p.remaining_seconds>0)?30000:60000, retry:1})
+  const query = useQuery({enabled,queryKey:['smtp-health'],queryFn:({signal})=>getSmtpHealth(signal),
+    staleTime:15000, retry:1})
+  const data = query.data
+  const elapsed = useElapsed(query.dataUpdatedAt, !!data?.providers?.some(p=>p.remaining_seconds>0))
+  if (!elapsed) return query
+  return {...query, data:{...data,providers:data.providers.map(p=>({...p,
+    remaining_seconds:Math.max(0,p.remaining_seconds-elapsed)}))}}
 }
 
 export default function SmtpHealth(){
@@ -16,7 +22,7 @@ export default function SmtpHealth(){
   const data = query.data
   return <section className="card space-y-3 text-sm">
     <h2 className="font-semibold">SMTP health</h2>
-    {query.isError ? <button onClick={()=>query.refetch()}>Status unavailable. Retry</button> :
+    {query.isError && !query.data ? <button onClick={()=>query.refetch()}>Status unavailable. Retry</button> :
       !data ? <p>Checking SMTP status...</p> : <>
         <p className="font-medium">{data.paused
           ? 'Fresh mailbox checks are paused. DNS checks still run.'

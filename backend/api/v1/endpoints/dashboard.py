@@ -1,12 +1,14 @@
 import asyncio
 from services import domain_report as report
 from datetime import timedelta
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from services.dashboard_cache import cached_read
+from services.dashboard_cache import cached_read, live_revisions, report_day
+from models.tenant import organization_id
+from . import auth
 from models.database import get_db
-from models.models import Email, Job, JobStatus
+from models.models import Email, Job, JobStatus, SmtpRetryQueue
 from schemas.schemas import DashboardStats, FlaggedOverview, DomainSummary
 from utils.status_buckets import email_bucket_case as bucket_case
 from utils.timezone import utc_now_naive
@@ -34,6 +36,45 @@ __all__ = [
 ]
 
 router = APIRouter(tags=["Dashboard"])
+
+
+@router.get("/dashboard/live")
+async def live_status(response: Response, db: AsyncSession = Depends(get_db), key=Depends(auth.require_session)):
+    """One tenant-scoped read. No report aggregation, job payloads or address scans."""
+    from validators.smtp_policy import provider_health
+    org = organization_id()
+    profile = auth.sessions.get(key, ({},))[0]
+    response.headers["Cache-Control"] = "private, no-store"
+    # Read tokens first so a concurrent commit is always visible by the next poll.
+    versions = live_revisions(org)
+    admin = profile.get("role") == "admin"
+    if not admin:
+        for scope in ("usage", "keys", "activity", "members", "plan"):
+            versions.pop(scope, None)
+    running = select(Job.id).where(Job.organization_id == org,
+                                   Job.status.in_([JobStatus.pending, JobStatus.processing])).exists()
+    queue = SmtpRetryQueue
+    earliest = (select(queue.next_retry_at)
+                .where(queue.organization_id == org, queue.status == "pending")
+                .order_by(queue.next_retry_at).limit(1).scalar_subquery())
+    active, due = (await db.execute(select(running, earliest))).one()
+    versions["day"] = report_day()
+    versions["due"] = due is not None and due <= utc_now_naive()
+    cooling = False
+    if admin and auth.is_platform_admin(profile):
+        from services.monitoring import monitor
+        from models.database import api_engine
+        metrics = monitor.snapshot()
+        versions["operations"] = [
+            metrics["uptime_seconds"] // 60, metrics["active"], api_engine.pool.checkedout(),
+            metrics["running_reports"], metrics["waiting_reports"],
+            metrics["counters"].get("http_5xx", 0), metrics["counters"].get("slow_requests", 0)]
+        # A changing countdown is not a new revision. Clients tick it locally.
+        signals = provider_health()
+        versions["health"] = [[p["provider"], p["blocked"], p["rate_limits"], p["slowdown"],
+                               p["reason"], p["remaining_seconds"] > 0] for p in signals]
+        cooling = any(p["remaining_seconds"] for p in signals)
+    return {"active": bool(active), "pending": due is not None, "cooling": cooling, "versions": versions}
 
 
 async def _compute_dashboard_trends(db: AsyncSession):

@@ -1,6 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, Clock3, RefreshCw } from 'lucide-react'
 import { getJobRetries } from '@/services/api'
+import { useElapsed } from '@/hooks/useElapsed'
+import { remaining } from '@/utils/liveRefresh'
 
 function duration(seconds) {
   const mins=Math.max(1,Math.ceil(seconds/60))
@@ -10,13 +12,15 @@ function duration(seconds) {
   return hours+'h '+mins%60+'m'
 }
 
-export function RetrySummary({data,oldest=0}) {
+export function RetrySummary({data,oldest=0,updatedAt}) {
+  const elapsed = useElapsed(updatedAt, data.pending > 0)
+  const eta = remaining(data.eta_seconds, elapsed)
   const total=data.pending+data.finished
   if(!total && !data.superseded) return null
   const cooling=data.providers.some(x=>x.cooling)
   const progress=total ? 100*data.finished/total : 0
   const estimate=data.paused ? 'Retries paused' :
-    data.eta_seconds!=null ? 'About '+duration(data.eta_seconds)+' left' :
+    eta > 0 ? 'About '+duration(eta)+' left' :
     cooling ? 'Provider cooldown' : data.recovering ? 'Gradually resuming checks' : 'Estimating time'
   return <section aria-label="Retry progress" className="py-4 text-sm">
     <div className="flex items-center justify-between flex-wrap gap-2">
@@ -62,7 +66,8 @@ export function RetrySummary({data,oldest=0}) {
               </div>
             </th>
             {[p.pending,p.due,p.eligible,p.cooling].map((value,i)=><td key={i} className={i?'hidden md:table-cell':'pl-2 font-semibold'}>{value.toLocaleString()}</td>)}
-            <td className="pl-2"><span className={p.next_seconds===0?'text-emerald-700 dark:text-emerald-400':''}>{p.next_seconds==null?'Paused':p.next_seconds?duration(p.next_seconds):'Now'}</span></td>
+            <td className="pl-2"><span className="tabular-nums">{p.next_seconds==null?'Paused':
+              p.next_seconds>elapsed ? duration(p.next_seconds-elapsed) : p.next_seconds?'Due':'Now'}</span></td>
           </tr>)}</tbody>
         </table>}
         <div className="border-t first:border-t-0 pt-3 text-xs text-[var(--foreground-muted)] space-y-2">
@@ -71,7 +76,7 @@ export function RetrySummary({data,oldest=0}) {
           </p>
           {data.pending>0 && !data.paused && <p>
             {cooling || data.recovering ? 'Finish time uncertain while providers limit checks. ' :
-              data.eta_seconds!=null ? 'Estimated time at the current pace is '+duration(data.eta_seconds)+'. ' : 'Waiting for more completed retries. '}
+            eta>0 ? 'Estimated time at the current pace is '+duration(eta)+'. ' : 'Waiting for more completed retries. '}
           </p>}
           <p>Keep unknown addresses out of campaigns. A finished check can still be inconclusive.</p>
         </div>
@@ -82,7 +87,7 @@ export function RetrySummary({data,oldest=0}) {
 
 export default function RetryProgress({id,oldest}) {
   const query=useQuery({queryKey:['jobs','retries',id],queryFn:({signal})=>getJobRetries(id,signal),
-    refetchInterval:30000,staleTime:10000,retry:1})
-  if(query.isError) return <button className="underline" onClick={()=>query.refetch()}>Retry progress unavailable. Refresh</button>
-  return query.data ? <RetrySummary data={query.data} oldest={oldest}/> : <p>Loading retry progress...</p>
+    staleTime:10000,retry:1})
+  if(query.isError && !query.data) return <button className="underline" onClick={()=>query.refetch()}>Retry progress unavailable. Refresh</button>
+  return query.data ? <RetrySummary data={query.data} oldest={oldest} updatedAt={query.dataUpdatedAt}/> : <p>Loading retry progress...</p>
 }

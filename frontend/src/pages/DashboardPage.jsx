@@ -32,13 +32,11 @@ export default function DashboardPage() {
     queryKey: ['dashboard-stats', 'overview'],
     queryFn: ({signal})=>getOverview(signal),
     staleTime: 10000,
-    refetchInterval: query => query.state.data?.active_job ? 15000 : 60000,
   })
   const chart = useQuery({
     queryKey: ['dashboard-stats', 'activity', days],
     queryFn: ({signal})=>getActivity(days,signal),
     staleTime: 60000,
-    refetchInterval: 120000,
   })
   const data = summary.data
   const job = data?.active_job

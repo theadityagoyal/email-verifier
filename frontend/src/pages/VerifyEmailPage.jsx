@@ -143,7 +143,6 @@ export default function VerifyEmailPage(){
     queryKey:['recent-verifications'],
     queryFn:({signal})=>getEmailRows({page:1,size:5,sort_by:'verified_at',sort_order:'desc'},signal),
     staleTime:30000,
-    refetchInterval:visible?60000:false,
   })
   const busy=verification.isPending
   const original=saved || (verification.isError ? {email:verification.variables.address,status:'error',request_failed:true,
@@ -156,7 +155,6 @@ export default function VerifyEmailPage(){
     enabled:!!watch && visible && !busy,
     retry:false,
     gcTime:0,
-    refetchInterval:q=>q.state.data?.pending===false || q.state.error?.status===404 ? false : 15000,
   })
   const live=watch && status.data ? {...status.data,receivedAt:status.dataUpdatedAt} : null
   const result=live?.row || original

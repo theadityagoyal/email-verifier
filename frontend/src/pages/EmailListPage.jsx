@@ -13,7 +13,7 @@ import EmailResults from '@/components/pages/EmailResults'
 import EmailInsights, { statuses, reasons, totalOf } from '@/components/pages/EmailInsights'
 import EmailFilters, { flags, scores, fields, presets, compatibleResult } from '@/components/pages/EmailFilters'
 
-const refresh = { staleTime:15000, refetchInterval:60000, retry:1 }
+const refresh = { staleTime:15000, retry:1 }
 const known = (values,key)=>Object.hasOwn(values,key)?key:''
 const clean = obj=>Object.fromEntries(Object.entries(obj).filter(([,value])=>value!=null && value!==''))
 
@@ -160,7 +160,7 @@ export default function EmailListPage(){
       <EmailFilters {...{filters,sort,change,search,setSearch,domain,setDomain,reset,invalid}}/>
       {!invalid && <>
 
-        {list.error && <p role="alert" className="p-4">Could not load results. <button className="underline" onClick={()=>list.refetch()}>Retry</button></p>}
+        {list.error && <p role="alert" className="p-4">{list.data ? "Refresh failed. Showing previous results." : "Could not load results."} <button className="underline" onClick={()=>list.refetch()}>Retry</button></p>}
         {list.isLoading ? <div className="p-4 space-y-3" aria-hidden="true">
           {Array.from({length:6},(_,i)=><div key={i} className="h-10 rounded bg-[var(--muted)] motion-safe:animate-pulse"/>)}
         </div> : rows.length ? <div aria-busy={updating} inert={busy?'':undefined} className={busy?'opacity-50 pointer-events-none':''}>

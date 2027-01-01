@@ -4,7 +4,7 @@ import { ArrowRight, Building2, Eye, EyeOff, LockKeyhole, Mail, MailCheck } from
 import { QueryClientProvider } from '@tanstack/react-query'
 import { workspaceQueries } from './services/workspaceQueries'
 import { auth, forgetSession } from './services/session'
-import { HISTORY_BATCH } from './utils/jobPolling'
+import { HISTORY_BATCH, normalizeJobsList } from './utils/jobPolling'
 import RouteFallback from './components/ui/RouteFallback'
 import PasswordRecovery from './components/PasswordRecovery'
 
@@ -30,9 +30,9 @@ function SessionQueries({ user, signOut, children }) {
         return getOverview(signal)
       }})
     } else if (pathname === '/bulk') {
-      client.prefetchQuery({queryKey:['jobs','initial'], queryFn:async ({signal}) => {
+      client.prefetchInfiniteQuery({queryKey:['jobs','initial'], initialPageParam:0, queryFn:async ({signal,pageParam}) => {
         const {listJobs} = await import('./services/api')
-        return listJobs({size:HISTORY_BATCH}, signal)
+        return normalizeJobsList(await listJobs({offset:pageParam,size:HISTORY_BATCH}, signal))
       }, staleTime:1000})
     }
   }, [client, pathname])

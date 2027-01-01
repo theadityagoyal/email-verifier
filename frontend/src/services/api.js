@@ -167,6 +167,9 @@ export const bulkUpload = (file, forceFresh = false, splitMultiple = false) => {
 
 // ── Jobs ───────────────────────────────────────────────────────────────────
 
+export const liveStatus = signal =>
+  apiEnhanced.get('/dashboard/live', {signal, timeout:10000}).then(r=>r.data)
+
 export const getJobRetries = (jobId,signal) =>
   apiEnhanced.get('/jobs/'+encodeURIComponent(jobId)+'/retries',{signal}).then(r=>r.data)
 

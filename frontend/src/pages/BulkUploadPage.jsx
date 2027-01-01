@@ -6,14 +6,13 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import toast from 'react-hot-toast';
 import { Upload as UploadIcon } from 'lucide-react';
 
-import { previewBulk, bulkUpload, listJobs, deleteJob, cancelJob, retryJob } from '@/services/api';
+import { previewBulk, bulkUpload, deleteJob, cancelJob, retryJob } from '@/services/api';
 import { reportError } from '@/utils/errorReporter';
 
 import { previewUploadFile } from '@/utils/csvPreview';
 import { compareUploadNames, getStatusOrder, matchesDateFilter } from '@/utils/jobUtils';
-import { useJobPolling } from '@/hooks/useJobPolling'
-import { HISTORY_BATCH, normalizeJobsList } from '@/utils/jobPolling'
-import { useIsTabVisible } from '@/hooks/useIsTabVisible';
+import { useJobHistory } from '@/hooks/useJobPolling'
+import { uploadChanged } from '@/utils/liveRefresh'
 
 import UploadZone from '@/components/bulk/UploadZone';
 import TopStatsRow from '@/components/bulk/TopStatsRow';
@@ -35,16 +34,7 @@ export default function BulkUploadPage() {
   const [forceFresh, setForceFresh] = useState(false);
   const [splitMultiple,setSplitMultiple] = useState(false)
   const [filePreview, setFilePreview] = useState(null);
-  const [jobs, setJobs] = useState([]);
-  const [isLoadingJobs, setIsLoadingJobs] = useState(true);
-  const [loadError,setLoadError] = useState(false);
-  const [reload,setReload] = useState(0);
   const [expandedJob, setExpandedJob] = useState(null);
-  const [polling, setPolling] = useState({});
-
-  // Tab visibility optimization — pause polling when tab is hidden
-  const isTabVisible = useIsTabVisible();
-
   // History toolbar state — additive, doesn't change any existing behaviour.
   const [dateFilter, setDateFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -60,65 +50,7 @@ export default function BulkUploadPage() {
   const fileInputRef = useRef(null);
   const queryClient = useQueryClient();
 
-  const [hasOlder, setHasOlder] = useState(false);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const loadOlder = async () => {
-    setLoadingOlder(true);
-    try {
-      const older = normalizeJobsList(await listJobs({ offset: jobs.length, size: HISTORY_BATCH }));
-      setHasOlder(older.length === HISTORY_BATCH);
-      setJobs(prev => {
-        const ids = new Set(prev.map(job => job.job_id));
-        return [...prev, ...older.filter(job => !ids.has(job.job_id))];
-      });
-      const active = older.filter(job => ['processing', 'pending'].includes(job.status));
-      setPolling(prev => ({ ...prev, ...Object.fromEntries(active.map(job => [job.job_id, true])) }));
-    } catch {
-      toast.error('Could not load older uploads');
-    } finally {
-      setLoadingOlder(false);
-    }
-  };
-
-  const {pollJob, pollFailuresRef} = useJobPolling({
-    jobs, polling, trackedId, isTabVisible, setJobs, setPolling, setCancellingIds
-  })
-
-  useEffect(() => {
-    let cancelled = false;
-    async function loadExistingJobs() {
-      setIsLoadingJobs(true);
-      setLoadError(false);
-      try {
-        const data = await queryClient.fetchQuery({
-          queryKey: ['jobs', 'initial'],
-          queryFn: ({signal}) => listJobs({size:HISTORY_BATCH}, signal),
-          staleTime: reload ? 0 : 1000,
-        });
-        if (cancelled) return;
-        const jobsArray = normalizeJobsList(data);
-        setHasOlder(jobsArray.length === HISTORY_BATCH);
-        const loaded = new Set(jobsArray.map(job => job.job_id))
-        setJobs(prev=>[...prev.filter(row=>!loaded.has(row.job_id)),...jobsArray]);
-        const pollingMap = {};
-        jobsArray.forEach((job) => {
-          if (job.status === 'pending' || job.status === 'processing') {
-            pollingMap[job.job_id] = true;
-          }
-        });
-        setPolling(prev=>({...prev,...pollingMap}));
-      } catch (err) {
-        if(cancelled) return;
-        setLoadError(true);
-        reportError('BulkUploadPage.loadExistingJobs', err);
-        toast.error('Failed to load upload history');
-      } finally {
-        if (!cancelled) setIsLoadingJobs(false);
-      }
-    }
-    loadExistingJobs();
-    return () => { cancelled = true; };
-  }, [reload]);
+  const {jobs,setJobs,isLoadingJobs,loadError,reload,hasOlder,loadingOlder,loadOlder} = useJobHistory(!trackedId)
 
   // Local previews never submit file contents.
   useEffect(() => {
@@ -178,9 +110,7 @@ export default function BulkUploadPage() {
       setForceFresh(false)
       setSearch(''); setDateFilter('all'); setStatusFilter('all'); setSortBy('status'); setPage(1)
       setJobs(prev => [newJob, ...prev.filter(job=>job.job_id!==newJob.job_id)]);
-      setPolling(prev => ({ ...prev, [newJob.job_id]: true }));
-      queryClient.invalidateQueries({queryKey:['tools','management']})
-      for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
+      uploadChanged(queryClient)
       toast.success('File uploaded successfully!');
     },
     onError: (error) => {
@@ -237,15 +167,14 @@ export default function BulkUploadPage() {
   const handleRetry = useCallback(async (jobId) => {
     try {
       await retryJob(jobId);
-      pollFailuresRef.current[jobId] = 0;
-      setPolling(prev => ({ ...prev, [jobId]: true }));
+      uploadChanged(queryClient)
       // Optimistically update job status to 'processing' so UI updates immediately
       setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, status: 'processing', progress_percent: 0, processed:0, verified:0, risky:0, unknown:0, invalid:0, reused_results:0, newly_verified:0, dns_checks_saved:0, smtp_checks_saved:0, started_at:null, completed_at:null, estimated_time_remaining:null, cancel_requested: false, error_message: null } : job));
     } catch (err) {
       reportError('BulkUploadPage.retryJob', err, { jobId });
       toast.error(err.message || 'Failed to retry job');
     }
-  }, []);
+  }, [queryClient,setJobs]);
 
   const deletingJobs = useRef(new Set())
   const handleDelete = useCallback(async (jobId) => {
@@ -262,11 +191,6 @@ export default function BulkUploadPage() {
       setSearch(old=>old.trim().toLowerCase()===jobId?"":old);
       queryClient.removeQueries({queryKey:["job-activity",jobId]});
       setJobs(prev => prev.filter(job => job.job_id !== jobId));
-      setPolling(prev => {
-        const next = { ...prev };
-        delete next[jobId];
-        return next;
-      });
       await refreshAfterDelete(queryClient, jobId)
       if (result.cleanup_pending) toast.error('Upload removed. Original file cleanup still needs administrator attention.')
       else toast.success('Upload deleted. '+result.emails_deleted+' addresses removed, '+result.shared_kept+' shared addresses kept.')
@@ -279,23 +203,17 @@ export default function BulkUploadPage() {
     }
   }, [queryClient,params,setParams]);
 
-  // Graceful cancellation — asks the backend to stop submitting new work.
-  // The job's status flips to 'cancelled' asynchronously once the worker
-  // notices (existing 2s poll picks that up); here we just mark it
-  // "cancelling" locally so the button reflects that immediately, and
-  // refresh dashboard stats right away per spec.
   const handleCancel = useCallback(async (jobId) => {
     setCancellingIds(prev => ({ ...prev, [jobId]: true }));
     try {
       await cancelJob(jobId);
       setJobs(prev => prev.map(job => job.job_id === jobId ? { ...job, cancel_requested: true } : job));
-      pollFailuresRef.current[jobId] = 0;
-      setPolling(prev => ({ ...prev, [jobId]: true })); // ensure polling stays on to catch the transition
-      for (const key of ['dashboard-stats','emails','domains','domain-details','jobs']) queryClient.invalidateQueries({queryKey:[key]});
+      uploadChanged(queryClient)
       toast.success('Cancellation requested — finishing in-flight emails…');
     } catch (err) {
       reportError('BulkUploadPage.cancelJob', err, { jobId });
       toast.error(err.message || 'Failed to cancel upload');
+    } finally {
       setCancellingIds(prev => {
         const next = { ...prev };
         delete next[jobId];
@@ -387,9 +305,6 @@ export default function BulkUploadPage() {
           <span className="text-sm text-[var(--foreground-muted)]">{!trackedId && !isLoadingJobs && !loadError && (visibleJobs.length+' of '+jobs.length+(hasOlder?' loaded uploads':' uploads'))}</span>
         </div>
 
-        {jobs.some(job => job.disconnected) && (
-          <p role="status" className="text-warning">Connection lost. Showing last known progress and retrying automatically.</p>
-        )}
         {!trackedId && hasOlder && <button disabled={loadingOlder} className="underline" onClick={loadOlder}>
           {loadingOlder ? 'Loading...' : 'Load older uploads'}
         </button>}
@@ -405,13 +320,13 @@ export default function BulkUploadPage() {
           reset={reset}
         />
 
-        {trackedId ? <JobActivity key={trackedId} id={trackedId} onSnapshot={pollJob} visible={isTabVisible}
+        {trackedId ? <JobActivity key={trackedId} id={trackedId}
           expanded={expandedJob===trackedId} onToggleExpand={handleToggleExpand}
-          onRetry={async id=>{await handleRetry(id); queryClient.invalidateQueries({queryKey:['jobs']}); queryClient.invalidateQueries({queryKey:['job-activity',id]})}}
+          onRetry={handleRetry}
           onDelete={handleDelete} onCancel={handleCancel} isCancelling={!!cancellingIds[trackedId]}/>
           : <>
         {!isLoadingJobs && <TopStatsRow jobs={visibleJobs}/>}
-        {loadError && <p role="alert">Could not load uploads. <button className="underline" onClick={()=>setReload(n=>n+1)}>Retry</button></p>}
+        {loadError && <p role="alert">{jobs.length ? "Refresh failed. Showing previous uploads." : "Could not load uploads."} <button className="underline" onClick={()=>reload()}>Retry</button></p>}
         {isLoadingJobs ? (
           <div className="space-y-3">
             {Array.from({ length: 3 }).map((_, i) => (

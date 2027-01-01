@@ -343,4 +343,6 @@ async def add_member(payload: Credentials, admin=Depends(require_admin)):
             await db.execute(users.insert().values(organization_id=admin["organization_id"], role="member", **account))
     except IntegrityError:
         raise HTTPException(409, "This email is already registered in your organization.") from None
+    from services.dashboard_cache import publish
+    publish(admin["organization_id"], "members")
     return {"email": account["email"], "role": "member"}

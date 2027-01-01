@@ -47,7 +47,7 @@ export function PlanForm({org,plan}) {
       <label className="grid gap-1">Organization ID<input className={field} value={draft} onChange={e=>setDraft(e.target.value)} maxLength={48} required/></label>
       <button className={primary} disabled={!selected || selected===target}>Load plan</button>
     </form>
-    {selected===target && (external && (query.isFetching || query.isError)
+    {selected===target && (external && !query.data && (query.isFetching || query.isError)
       ? <State query={query}/>
       : terms && <PlanEditor key={[target,terms.name,terms.active,terms.expires_at,terms.credits==null].join('|')} org={target} plan={terms}/>)}
   </div>

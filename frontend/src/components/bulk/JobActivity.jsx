@@ -9,7 +9,7 @@ import JobCard from './JobCard'
 const duration = s => s < 60 ? s+'s' : Math.floor(s/60)+'m '+s%60+'s'
 const action = 'text-sm font-semibold text-[var(--primary)] disabled:opacity-40'
 
-export default function JobActivity({id, visible, onSnapshot, ...actions}){
+export default function JobActivity({id, ...actions}){
   const [input,setInput] = useState('')
   const [search,setSearch] = useState('')
   const [offset,setOffset] = useState(0)
@@ -25,12 +25,8 @@ export default function JobActivity({id, visible, onSnapshot, ...actions}){
     queryFn:({signal})=>getJobActivity(id,{search,offset,snapshot_id:anchor},signal),
     placeholderData:(previous,old)=>old?.queryKey[2]===search?previous:undefined,
     retry:(count,err)=>err.status!==404 && count<1,
-    refetchInterval:q=>visible && q.state.data ? (isJobActive(q.state.data.job) ? 2000 : q.state.data.job.retry_pending ? 30000 : false) : false,
     staleTime:0,
   })
-  useEffect(()=>{
-    if(data?.job && !isFetching && !error) onSnapshot(id,data.job)
-  },[id,data?.job,error,isFetching,onSnapshot])
   if(error?.status===404) return <p role="alert">Upload ID not found. Check the ID or return to uploads.</p>
   if(!data && !error) return <p role="status">Loading upload activity...</p>
   return <div className="card !p-0">

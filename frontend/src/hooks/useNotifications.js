@@ -9,7 +9,6 @@ import {
   clearAllNotifications,
 } from '@/services/api';
 
-const POLL_INTERVAL_MS = 30000;
 const NOTIFICATIONS_QUERY_KEY = ['notifications-list'];
 
 const TOAST_ICON = {
@@ -28,8 +27,6 @@ export function useNotifications() {
   const query = useQuery({
     queryKey: [...NOTIFICATIONS_QUERY_KEY, 1],
     queryFn: () => listNotifications({ page: 1, size: 20 }),
-    refetchInterval: POLL_INTERVAL_MS,
-    refetchOnWindowFocus: true,
     staleTime: 15000,
   });
 

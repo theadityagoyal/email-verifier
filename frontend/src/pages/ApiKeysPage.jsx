@@ -233,7 +233,7 @@ function UsageChart({ prefix, onAuthError }) {
     );
   }
 
-  if (error) return <p role="alert">Could not load usage for this key.</p>
+  if (error && !data) return <p role="alert">Could not load usage for this key.</p>
   const chartData = (data?.daily || []).map((d) => ({
     date: new Date(d.date).toLocaleDateString('en-IN', { timeZone:'Asia/Kolkata', month: 'short', day: 'numeric' }),
     verify: d.verify,
@@ -354,7 +354,7 @@ export default function ApiKeysPage() {
             <div className="animate-spin h-8 w-8 border-[3px] border-[var(--accent)] border-t-transparent rounded-full mx-auto mb-4" />
             <p className="text-[var(--foreground-muted)]">Loading API keys...</p>
           </div>
-        ) : error && error.status !== 401 ? (
+        ) : error && !keys && error.status !== 401 ? (
           <div className="p-8 text-center text-error">
             <p>Failed to load API keys: {error.message}</p>
             <Button variant="outline" onClick={() => refetch()} className="mt-2">

@@ -2,7 +2,7 @@
 // Cancel older responses before refetching the mounted lists.
 export async function refreshAfterDelete(client, jobId) {
   const groups = new Set(['dashboard-stats', 'emails', 'domains', 'domain-details',
-    'domains-overview', 'recent-verifications', 'jobs', 'job-activity'])
+    'workspace-live', 'tools', 'verification-status', 'domains-overview', 'recent-verifications', 'jobs', 'job-activity'])
   if (jobId) groups.add('notifications-list')
   const predicate = q => groups.has(q.queryKey[0])
   await client.cancelQueries({predicate})

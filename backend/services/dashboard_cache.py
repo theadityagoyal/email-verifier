@@ -4,6 +4,8 @@ from collections import OrderedDict
 from functools import wraps
 from threading import Lock
 from time import monotonic
+from uuid import uuid4
+from datetime import timedelta
 from weakref import WeakValueDictionary
 
 from sqlalchemy import event
@@ -11,12 +13,18 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from models.tenant import current_org
-from models.models import Domain, Email, Job, DeliveryFeedback, Notification
+from models.models import (Domain, Email, Job, JobResult, SmtpRetryQueue, DeliveryFeedback,
+                           Notification, ApiKey, ApiKeyUsageLog)
+from utils.timezone import utc_now_naive
 
-from models.operations import Suppression
+from models.operations import Suppression, Activity, Subscription
 
-_TRACKED = (Email, Domain, Job, DeliveryFeedback, Notification, Suppression)
+_TRACKED = (Email, Domain, Job, JobResult, SmtpRetryQueue, DeliveryFeedback, Notification,
+            Suppression, ApiKey, ApiKeyUsageLog, Activity, Subscription)
 _TABLES = {model.__tablename__ for model in _TRACKED}
+_SCOPES = {"jobs": "jobs", "job_results": "jobs", "smtp_retry_queue": "retries",
+           "api_keys": "keys", "api_key_usage_logs": "usage", "notifications": "notifications",
+           "workspace_activity": "activity", "workspace_plans": "plan", "suppressions": "suppression"}
 
 
 _entries = OrderedDict()
@@ -28,9 +36,11 @@ _revision_lock = Lock()
 def _revision(org):
     # Unique tokens prevent an evicted generation matching an older cached entry.
     with _revision_lock:
-        token = _revisions.setdefault(org, object())
+        if org not in _revisions:
+            _revisions[org] = uuid4().hex[:16]
+        token = _revisions[org]
         _revisions.move_to_end(org)
-        if len(_revisions) > 128:
+        if len(_revisions) > 8192:
             _revisions.popitem(last=False)
         return token
 
@@ -43,8 +53,27 @@ def _track_writes(session, *_):
 
 
 def _mark_change(session, table):
-    key = "notifications_changed" if table == "notifications" else "dashboard_changed"
-    session.info[key] = True
+    session.info.setdefault("live_changes", set()).add(_SCOPES.get(table, "results"))
+
+
+def publish(org, *scopes):
+    # One API process. Workers publish only after commit, never on rollback.
+    with _revision_lock:
+        for scope in scopes:
+            _revisions.pop((org, scope), None)
+        if {"results", "jobs", "suppression"}.intersection(scopes):
+            _revisions.pop((org, "dashboard"), None)
+        if {"jobs", "retries"}.intersection(scopes):
+            _revisions.pop((org, "history"), None)
+
+
+def report_day():
+    return (utc_now_naive() + timedelta(minutes=330)).date().isoformat()
+
+
+def live_revisions(org):
+    scopes = {"results", "members", *_SCOPES.values()}
+    return {scope: _revision((org, scope)) for scope in sorted(scopes)}
 
 
 @event.listens_for(Session, "do_orm_execute")
@@ -57,16 +86,18 @@ def _track_bulk(state):
 
 @event.listens_for(Session, "after_commit")
 def _invalidate(session):
-    for scope in ("dashboard", "notifications"):
-        if not session.info.pop(scope + "_changed", False):
-            continue
-        # Worker threads only change the revision. Cache access stays on the API loop.
-        with _revision_lock:
-            _revisions.pop((session.info.get("organization_id", current_org.get()), scope), None)
+    changes = session.info.pop("live_changes", set())
+    if session.info.pop("dashboard_changed", False):  # raw verification upserts
+        changes.add("results")
+    if session.info.pop("notifications_changed", False):
+        changes.add("notifications")
+    if changes:
+        publish(session.info.get("organization_id", current_org.get()), *changes)
 
 
 @event.listens_for(Session, "after_rollback")
 def _discard_changes(session):
+    session.info.pop("live_changes", None)
     session.info.pop("dashboard_changed", None)
     session.info.pop("notifications_changed", None)
     session.info.pop("changed_domains", None)
@@ -90,7 +121,7 @@ def cached_read(seconds=30, *, scope="dashboard"):
             key = (current_org.get(), fn, tuple(sorted((k, v) for k, v in kwargs.items() if k != "db")))
             lock = _locks.setdefault(key, asyncio.Lock())
             async with lock:
-                revision = _revision((key[0], scope))
+                revision = (_revision((key[0], scope)), report_day())
                 hit = _entries.get(key)
                 if hit and hit[0] > monotonic() and hit[1] == revision:
                     return hit[2]
@@ -102,7 +133,7 @@ def cached_read(seconds=30, *, scope="dashboard"):
                     await kwargs["db"].rollback()
                     await asyncio.sleep(0.2)
                     value = await fn(**kwargs)
-                if revision != _revision((key[0], scope)):
+                if revision != (_revision((key[0], scope)), report_day()):
                     return value
                 _entries[key] = (monotonic() + seconds, revision, value)
                 _entries.move_to_end(key)

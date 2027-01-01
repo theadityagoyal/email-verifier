@@ -15,7 +15,7 @@ export const field = 'rounded-lg border bg-[var(--card)] p-2.5 text-sm max-w-ful
 export const primary = 'rounded-lg bg-violet-700 hover:bg-violet-800 text-white px-4 py-2.5 font-medium disabled:opacity-50'
 
 export function useTool(path, enabled=true) {
-  return useQuery({queryKey:['tools',path],queryFn:()=>toolRequest(path),enabled,retry:false,staleTime:10000,refetchInterval:path==="management"?30000:false})
+  return useQuery({queryKey:['tools',path],queryFn:()=>toolRequest(path),enabled,retry:false,staleTime:10000})
 }
 export function useChange() {
   const client = useQueryClient()
@@ -90,7 +90,7 @@ export function Providers({admin=false}){
       {!!query.data?.length && <div className="overflow-x-auto"><table className="w-full text-left whitespace-nowrap tabular-nums">
         <thead><tr>{['Provider','Live status','Addresses','Safe','Unknown','Unknown %','Rate limited','Cooldown','Local capacity'].map(h=><th key={h} className="py-3 pr-6">{h}</th>)}</tr></thead>
         <tbody>{query.data.map(row=>{
-          const state=providerState(row.provider,admin && !health.isError ? health.data : null)
+          const state=providerState(row.provider,admin ? health.data : null)
           return <tr key={row.provider} className="border-t">
             <th className="py-3 pr-6">{row.provider}</th>
             <td className="pr-6"><span className={'rounded-full px-2 py-1 text-xs font-semibold '+state.color}>{state.label}</span></td>

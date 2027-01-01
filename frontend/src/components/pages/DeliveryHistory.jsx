@@ -11,11 +11,11 @@ const labels = {delivered:'Delivered',hard_bounce:'Hard bounce',soft_bounce:'Sof
 export function ProviderMetrics(){
   const [open,setOpen] = useState(false)
   const query = useQuery({queryKey:['emails','provider-metrics'],enabled:open,
-    queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000,refetchInterval:open?60000:false})
+    queryFn:({signal})=>getProviderMetrics(signal),staleTime:15000})
   return <details open={open} className="card !py-3 text-sm" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary className="cursor-pointer font-semibold">Delivery by provider <span className="font-normal text-[var(--foreground-muted)]"> &middot; Workspace reports over 30 days</span></summary>
     <p className="my-3 text-[var(--foreground-muted)]">Agreement compares Safe with delivery and Unsafe with hard bounces. It excludes temporary failures, Risky and Unknown. Reported samples may not represent the entire list.</p>
-    {query.isError ? <button onClick={()=>query.refetch()}>Reports unavailable. Retry</button> :
+    {query.isError && !query.data ? <button onClick={()=>query.refetch()}>Reports unavailable. Retry</button> :
       query.isLoading ? 'Loading reports...' : !query.data?.length ?
       'No reported outcomes yet. Admins can record delivery results by expanding an address in Email List.' :
       <div className="overflow-x-auto"><table className="w-full text-left tabular-nums whitespace-nowrap">

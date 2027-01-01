@@ -25,7 +25,7 @@ function initialColumns(){
   } catch { return defaultColumns }
   return defaultColumns
 }
-const refresh = { staleTime: 60000, refetchInterval: 60000, retry: 1 }
+const refresh = { staleTime: 60000, retry: 1 }
 const defaultSort = {sort_by:'priority',sort_order:'desc'}
 
 export default function DomainsPage() {

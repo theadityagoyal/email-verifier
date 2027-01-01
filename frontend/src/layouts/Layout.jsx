@@ -3,6 +3,7 @@ import { ensureConfigLoaded } from '@/utils/statusBucket';
 import RouteFallback from '@/components/ui/RouteFallback';
 import { lazy, Suspense, useState } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
+import LiveStatus from '@/components/LiveStatus'
 import {
   Mail,
   Upload,
@@ -241,6 +242,7 @@ export default function Layout() {
               </button>
 
               <div className="ml-auto flex items-center gap-1.5">
+                <LiveStatus />
                 <NotificationBell />
                 <ThemeToggle />
               </div>

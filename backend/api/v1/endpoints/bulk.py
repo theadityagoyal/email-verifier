@@ -259,7 +259,7 @@ def _job_status(job):
 
 
 @router.get("/jobs", response_model=list[JobStatusResponse])
-@cached_read(5)
+@cached_read(5, scope="history")
 async def list_jobs(offset: int = Query(0, ge=0), size: int = Query(500, ge=1, le=500), search: str = "", db: AsyncSession = Depends(get_db), ids: str = ""):
     """
     Return all bulk upload jobs ordered by newest first.
