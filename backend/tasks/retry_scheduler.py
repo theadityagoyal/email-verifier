@@ -91,6 +91,7 @@ _inflight_lock = threading.Lock()
 
 
 _last_lane = {}
+_last_single = set()
 # The scheduler is single-threaded and rotates organizations. A recovering
 # provider shares one slot across all workspaces, not one slot per tenant.
 _recovery_after = {}
@@ -149,10 +150,19 @@ async def _fetch_due_retries(db: AsyncSession, limit: int = MAX_INFLIGHT_RETRIES
             quota = 1
         else:
             quota = min(quota, MAX_CONCURRENT_RETRIES)
+        # Give an interactive check the first eligible turn after a pause.
+        # Alternate when both queues stay busy, including one-slot recovery.
+        key = (org, name)
+        single = q.job_id.is_(None)
+        preference = single.asc() if key in _last_single else single.desc()
         records = (await db.scalars(select(q).where(*due, q.mx_host.in_(hosts))
-            .order_by(q.next_retry_at, q.id).limit(quota)
+            .order_by(preference, q.next_retry_at, q.id).limit(quota)
             .with_for_update(skip_locked=True))).all()
         if records:
+            if getattr(records[0], "job_id", None) is None:
+                _last_single.add(key)
+            else:
+                _last_single.discard(key)
             if recovering:
                 interval = max(budget_for(host).recovery_interval() for host in hosts)
                 _recovery_after[name] = time.monotonic() + interval

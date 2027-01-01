@@ -2,10 +2,12 @@ from datetime import timedelta
 import os
 from threading import Event
 from unittest.mock import AsyncMock
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
+from models.tenant import WorkspaceSession
 
 from models.database import SyncSessionLocal, sync_engine
 from models.identity import organizations
@@ -18,6 +20,72 @@ from utils.executor import BulkExecutor
 from utils.timezone import utc_now_naive
 from validators import smtp_policy
 from validators.smtp_validator import SmtpOutcome, SmtpResult
+
+
+@pytest.mark.asyncio
+async def test_single_check_gets_first_turn_then_bulk_is_served(monkeypatch):
+    engine = create_engine("sqlite://")
+    SmtpRetryQueue.__table__.create(engine)
+    now = utc_now_naive()
+    monkeypatch.setattr(scheduler, "_last_single", set())
+    monkeypatch.setattr(scheduler, "_last_lane", {})
+    monkeypatch.setattr(smtp_policy, "_budgets", {})
+    with organization_scope(40), WorkspaceSession(engine) as session:
+        for i, job_id in enumerate(["old", "old", None, None], start=1):
+            session.add(SmtpRetryQueue(id=i, email=f"qa{i}@example.org", job_id=job_id,
+                mx_host="smtp.google.com", domain="example.org", mx_records=["smtp.google.com"],
+                next_retry_at=now - timedelta(minutes=20-i), last_outcome="rate_limited"))
+        session.commit()
+        db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute),
+                             scalars=AsyncMock(side_effect=session.scalars))
+        for expected in (3, 1, 4, 2):
+            row, = await scheduler._fetch_due_retries(db, 1)
+            assert row.id == expected
+            row.status = "completed"
+            session.commit()
+    engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_status_reads_only_and_does_not_charge_or_leak(monkeypatch):
+    from api.v1.endpoints import verify
+    from fastapi import HTTPException
+    from models.models import EmailStatus
+    from schemas.schemas import EmailVerifyRequest
+    from fastapi.encoders import jsonable_encoder
+
+    engine = create_engine("sqlite://")
+    Email.__table__.create(engine)
+    SmtpRetryQueue.__table__.create(engine)
+    monkeypatch.setattr(verify, "single_charge", AsyncMock())
+    monkeypatch.setattr(verify, "verify_email", AsyncMock())
+    monkeypatch.setattr(verify, "enrich_rows", AsyncMock())
+    monkeypatch.setattr(smtp_policy, "_budgets", {})
+    payload = EmailVerifyRequest(email="Test@example.org")
+    with organization_scope(81), WorkspaceSession(engine) as session:
+        row = Email(id=1, email=payload.email, domain="example.org", syntax_valid=True,
+                    status=EmailStatus.uncertain, verified_at=utc_now_naive())
+        pending = SmtpRetryQueue(id=1, email=payload.email, mx_host="smtp.google.com",
+            domain="example.org", mx_records=["smtp.google.com"], next_retry_at=utc_now_naive(),
+            last_outcome="rate_limited")
+        session.add_all([row, pending])
+        session.commit()
+        db = SimpleNamespace(scalar=AsyncMock(side_effect=session.scalar))
+        smtp_policy.budget_for("smtp.google.com").observe_block("ip_reputation")
+        result = await verify.verification_status(payload, db)
+        assert result["pending"] and result["cooldown_seconds"] > 0
+        pending.status = "completed"
+        row.status = EmailStatus.verified
+        session.commit()
+        result = jsonable_encoder(await verify.verification_status(payload, db))
+        assert not result["pending"] and result["row"]["result"] == "safe"
+    with organization_scope(82), WorkspaceSession(engine) as session:
+        with pytest.raises(HTTPException) as error:
+            await verify.verification_status(payload, SimpleNamespace(scalar=AsyncMock(side_effect=session.scalar)))
+        assert error.value.status_code == 404
+    verify.verify_email.assert_not_called()
+    verify.single_charge.assert_not_called()
+    engine.dispose()
 
 
 def test_bulk_dispatch_rotates_organizations_and_honors_cancellation():

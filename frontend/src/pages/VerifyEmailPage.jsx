@@ -7,7 +7,7 @@ import DomainAge from '@/components/verify/DomainAge'
 import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Mail, X, Loader2, ArrowUpRight, ShieldCheck, ShieldAlert, ShieldX, AlertTriangle, History, ArrowRight } from 'lucide-react'
-import { verifyEmail, getEmailRows } from '@/services/api'
+import { verifyEmail, getEmailRows, readVerificationStatus } from '@/services/api'
 import { reportError } from '@/utils/errorReporter'
 import { useIsTabVisible } from '@/hooks/useIsTabVisible'
 import { CHECK_DEFS, resolveCheckStatus, guidance, reasonLabel } from '@/components/verify/statusConfig'
@@ -40,7 +40,7 @@ function ResultGuide(){
   </section>
 }
 
-export function VerificationReport({row,saved,onReset}){
+export function VerificationReport({row,saved,onReset,live}){
   if(row.planError) return <p role="alert" className="card text-error">{row.planError} Ask your workspace admin to review Plan & Usage.</p>
   if(row.status==='processing') return <p role="status" className="card">Verification is still in progress. Check the Email List for updates.</p>
   if(row.status==='error' || row.verification_error || !row.status) return <div role="alert" className="card flex gap-3">
@@ -62,9 +62,9 @@ export function VerificationReport({row,saved,onReset}){
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h2 className="text-lg font-semibold break-all">{row.email}</h2>
-          <h3 className="mt-3 text-sm font-semibold">{reasonLabel(row)}</h3>
-          <p className={'mt-1 text-sm leading-6 '+muted}>{guidance(row)}</p>
-          <RetryTiming key={row.verified_at} row={row} showLink/>
+          <h3 className="mt-3 text-sm font-semibold">{live?.pending?'Mailbox check pending':reasonLabel(row)}</h3>
+          <p className={'mt-1 text-sm leading-6 '+muted}>{live?.pending?'The mailbox is still unconfirmed. This result updates automatically. You can leave this page and check Recent verifications later.':guidance(row)}</p>
+          <RetryTiming key={row.verified_at} row={row} showLink live={live}/>
         </div>
         <div className="rounded-xl bg-[var(--background)] py-3 px-4 text-center shrink-0">
           <span className={'block text-xs mb-1 '+muted}>Score</span>
@@ -146,9 +146,21 @@ export default function VerifyEmailPage(){
     refetchInterval:visible?60000:false,
   })
   const busy=verification.isPending
-  const result=saved || (verification.isError ? {email:verification.variables.address,status:'error',request_failed:true,
+  const original=saved || (verification.isError ? {email:verification.variables.address,status:'error',request_failed:true,
     planError:verification.error?.status===402 ? verification.error.message : null,
     pending_check:verification.error?.status===504} : verification.data)
+  const watch=original?.result==='unknown' && !!original?.smtp_diagnostics
+  const status=useQuery({
+    queryKey:['verification-status',original?.email,original?.verified_at,verification.submittedAt],
+    queryFn:({signal})=>readVerificationStatus(original.email,signal),
+    enabled:!!watch && visible && !busy,
+    retry:false,
+    gcTime:0,
+    refetchInterval:q=>q.state.data?.pending===false || q.state.error?.status===404 ? false : 15000,
+  })
+  const live=watch && status.data ? {...status.data,receivedAt:status.dataUpdatedAt} : null
+  const result=live?.row || original
+  const queued=!!live?.pending
   function edit(value,row=null){
     if(busy) return
     verification.reset()
@@ -161,7 +173,7 @@ export default function VerifyEmailPage(){
   }
   function submit(event){
     event.preventDefault()
-    if(!email.trim() || busy) return
+    if(!email.trim() || busy || queued) return
     setSaved(null)
     verification.mutate({address:email.trim().toLowerCase(),force:fresh})
   }
@@ -183,8 +195,8 @@ export default function VerifyEmailPage(){
                 disabled={busy} value={email} onChange={e=>edit(e.target.value)}/>
               {!!email && !busy && <button type="button" aria-label="Clear address" className="absolute right-1 top-1 p-2.5" onClick={reset}><X size={18}/></button>}
             </div>
-            <button type="submit" disabled={busy || !email.trim()} className="h-12 px-5 inline-flex justify-center items-center gap-2 rounded-xl text-sm font-semibold bg-violet-700 hover:bg-violet-800 text-white disabled:opacity-60">
-              {busy?<Loader2 className="animate-spin" size={18}/>:<ShieldCheck size={18}/>}{busy?'Checking...':result?'Check again':'Verify email'}
+            <button type="submit" disabled={busy || queued || !email.trim()} className="h-12 px-5 inline-flex justify-center items-center gap-2 rounded-xl text-sm font-semibold bg-violet-700 hover:bg-violet-800 text-white disabled:opacity-60">
+              {busy?<Loader2 className="animate-spin" size={18}/>:<ShieldCheck size={18}/>}{busy?'Checking...':queued?'Queued':result?'Check again':'Verify email'}
             </button>
           </div>
           {!busy && <DomainSuggestion email={email} onUse={value=>{edit(value); input.current?.focus()}}/>}
@@ -195,7 +207,8 @@ export default function VerifyEmailPage(){
         </form>
         <div aria-live="polite" aria-busy={busy}>
           {busy?<div className="card flex items-center gap-3"><Loader2 size={20} className="animate-spin shrink-0 text-[var(--primary)]"/><div className="min-w-0"><p className="font-semibold break-all">Checking {verification.variables.address}</p><p className={'text-sm mt-1 '+muted}>Waiting for verification results. You can leave this tab open.</p></div></div>:
-            result?<VerificationReport row={result} saved={!!saved} onReset={reset}/>:<ResultGuide/>}
+            result?<VerificationReport row={result} saved={!!saved} live={live} onReset={reset}/>:<ResultGuide/>}
+          {watch && status.isError && <p className="text-sm text-warning">Could not refresh this result. Check the email list for updates.</p>}
         </div>
       </div>
       <RecentVerificationsList query={recent} busy={busy} selected={saved?.email} onSelect={row=>{edit(row.email,row); input.current?.scrollIntoView({block:"center"})}}/>

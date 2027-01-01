@@ -146,6 +146,10 @@ const normalizeEmail = (email) => ({
 export const verifyEmail = (email, forceFresh = false) =>
   apiEnhanced.post('/verify-email', { email }, { params: { force_fresh: forceFresh } }).then((r) => normalizeEmail(r.data))
 
+export const readVerificationStatus = (email, signal) =>
+  apiEnhanced.post('/verify-email/status', { email }, { signal }).then(({data}) =>
+    data.row ? {...data, row:normalizeEmail(data.row)} : data)
+
 export const previewBulk = (file) => {
   const form = new FormData()
   form.append('file',file)

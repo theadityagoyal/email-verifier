@@ -1,6 +1,12 @@
 import asyncio
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select
+from models.database import get_db
+from models.models import Email, SmtpRetryQueue
+from services.delivery_history import enrich_rows
+from validators.smtp_policy import budget_for
+from utils.config import settings
 from api.v1.endpoints.auth import require_session, sessions
 from services.controls import single_charge
 
@@ -11,6 +17,24 @@ from utils.logging import get_logger
 router = APIRouter(prefix="/verify-email", tags=["Verification"])
 logger = get_logger(__name__)
 _active_checks = set()
+
+
+@router.post("/status")
+async def verification_status(payload: EmailVerifyRequest, db=Depends(get_db)):
+    """Read the current workspace result without running or charging for another check."""
+    from api.v1.endpoints.email_reports import _email_row
+    record = await db.scalar(select(Email).where(Email.email == payload.email))
+    if record is None:
+        raise HTTPException(404, "No saved verification found.")
+    item = _email_row(record)
+    host = await db.scalar(select(SmtpRetryQueue.mx_host).where(
+        SmtpRetryQueue.email == record.email, SmtpRetryQueue.status == "pending"))
+    if host:
+        budget = budget_for(host)
+        return {"pending": True, "paused": settings.SMTP_CHECKS_PAUSED or not settings.SMTP_RETRY_ENABLED,
+                "cooldown_seconds": max(budget.pause_seconds(), budget.recovery_wait())}
+    await enrich_rows(db, [record], [item])
+    return {"pending": False, "row": item}
 
 
 def _finish_check(task):

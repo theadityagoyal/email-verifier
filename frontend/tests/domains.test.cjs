@@ -195,6 +195,11 @@ test('domain and email reports render scoped counts, reasons and exact address l
     assert.match(limited,/Estimated retry in.*IST/)
     assert.match(limited,/emails\?reason=rate_limited/)
     assert.match(limited,/Mailbox verification delayed/)
+    const queued = live=>render(h(VerificationReport,{row:{...verified,status:'uncertain',
+      smtp_valid:null,score:null,smtp_diagnostics:{reason:'rate_cooldown'}},live}))
+    assert.match(queued({pending:true,cooldown_seconds:60,receivedAt:Date.now()}),/Mailbox check pending.*updates automatically.*Provider cooldown ends in/)
+    assert.match(queued({pending:true,cooldown_seconds:0,receivedAt:Date.now()}),/No need to submit again/)
+    assert.match(queued({pending:true,paused:true}),/Automatic checks are paused/)
     assert.match(report({status:'uncertain',smtp_diagnostics:{reason:'local_capacity'}}),/service was at capacity/)
     assert.match(report({}),/Safe/)
     assert.match(report({role_based:true}),/Safe/)
