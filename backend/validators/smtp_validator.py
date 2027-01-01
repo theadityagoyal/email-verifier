@@ -1,5 +1,8 @@
 import smtplib
 import socket
+import threading
+from collections import OrderedDict
+from weakref import WeakValueDictionary
 from ipaddress import ip_address
 import errno
 from contextlib import contextmanager
@@ -27,6 +30,14 @@ HELO_DOMAIN = settings.SMTP_HELO_DOMAIN
 SMTP_TIMEOUT = settings.SMTP_TIMEOUT
 SMTP_RETRIES = settings.SMTP_RETRIES
 SMTP_MAX_MX_TO_TRY = settings.SMTP_MAX_MX_TO_TRY
+
+# Domain behaviour can change before an individual mailbox result expires.
+# Store only the responding MX and the outcome of an unambiguous control pair.
+_CONTROL_TTL_SECONDS = 3600
+_CONTROL_CACHE_LIMIT = 4096
+_controls = OrderedDict()
+_control_locks = WeakValueDictionary()
+_control_guard = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -204,7 +215,7 @@ def _smtp_check(email: str, mx_host: str, timeout: int) -> SmtpResult:
             # Preserve address-family fallback only before the first SMTP reply.
             for index, target_ip in enumerate(targets):
                 try:
-                    result = _session(email, target_ip, timeout, provider, execute)
+                    result = _session(email, target_ip, timeout, provider, execute, mx_host, trace)
                     break
                 except OSError:
                     if trace["replies"] or trace["stage"] != "connect" or index + 1 == len(targets):
@@ -276,14 +287,50 @@ def _connection(timeout):
                 pass
 
 
-def _session(email, mx_host, timeout, provider, execute) -> SmtpResult:
+def _domain_controls(domain, mx_host, probe, trace):
+    """Serialize only controls for the same domain, never target RCPT checks."""
+    mx = mx_host.lower().rstrip(".")
+    ttl = min(_CONTROL_TTL_SECONDS, settings.SMTP_TTL_DAYS * 86400)
+    with _control_guard:
+        # The owner and waiters hold strong references until they finish.
+        lock = _control_locks.setdefault(domain, threading.Lock())
+    with lock:
+        with _control_guard:
+            cached = _controls.get(domain)
+            if cached:
+                expires, host, catch_all = cached
+                if ttl > 0 and host == mx and expires > monotonic():
+                    _controls.move_to_end(domain)
+                    trace["control_source"] = "domain_cache"
+                    outcome = SmtpOutcome.CATCH_ALL if catch_all else SmtpOutcome.VALID
+                    return SmtpResult(outcome, 250, "", catch_all, False)
+                del _controls[domain]
+
+        trace["control_source"] = "live"
+        result = probe()
+        if result.probe_mismatch:
+            # A split decision needs independent confirmation on each target.
+            retry = probe()
+            logger.info("smtp_probe_retry", mx=mx_host, outcome=retry.outcome.value)
+            return retry
+        if (ttl > 0 and result.outcome in (SmtpOutcome.VALID, SmtpOutcome.CATCH_ALL)
+                and not trace.get("policy_detail")
+                and not any(400 <= r["code"] < 500 for r in trace["replies"])):
+            with _control_guard:
+                _controls[domain] = (monotonic() + ttl, mx, result.catch_all_outcome)
+                if len(_controls) > _CONTROL_CACHE_LIMIT:
+                    _controls.popitem(last=False)
+        return result
+
+
+def _session(email, target_ip, timeout, provider, execute, mx_host, trace) -> SmtpResult:
     """Run controls only after target acceptance. Repeat a split decision once."""
     local, domain = email.rsplit("@", 1)
-    domain = wire_domain(domain)
+    domain = wire_domain(domain).lower().rstrip(".")
     email = f"{local}@{domain}"
     with _connection(timeout) as server:
         for stage, command, expected, args in (
-            ("connect", server.connect, 220, (mx_host, 25)),
+            ("connect", server.connect, 220, (target_ip, 25)),
             ("helo", server.helo, 250, (HELO_DOMAIN,)),
             ("mail", server.mail, 250, (SENDER_EMAIL,)),
         ):
@@ -298,6 +345,11 @@ def _session(email, mx_host, timeout, provider, execute) -> SmtpResult:
         target = recipient("target", email)
         if target[0] != 250 or provider in GATEWAYS:
             return _classify_outcome(*target, None, "", None, "", provider)
+        if domain in {"gmail.com", "googlemail.com"}:
+            # Never apply this shortcut to a custom domain hosted by Google.
+            trace["control_source"] = "consumer_gmail"
+            outcome = SmtpOutcome.VALID if provider in ("Google", "Google Workspace") else SmtpOutcome.UNKNOWN
+            return SmtpResult(outcome, 250, "", False, False)
 
         def control(stage: str, address: str) -> tuple[int, str]:
             # Exchange may only allow one RCPT in an envelope. End the previous
@@ -318,12 +370,7 @@ def _session(email, mx_host, timeout, provider, execute) -> SmtpResult:
             realistic = control("control_b", _realistic_fake_email(domain))
             return _classify_outcome(*target, *obvious, *realistic, provider)
 
-        first = check_controls()
-        if not first.probe_mismatch:
-            return first
-        retry = check_controls()
-        logger.info("smtp_probe_retry", mx=mx_host, outcome=retry.outcome.value)
-        return retry
+        return _domain_controls(domain, mx_host, check_controls, trace)
 
 
 def _limited_check(email, mx, timeout):

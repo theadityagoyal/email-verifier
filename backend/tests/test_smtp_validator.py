@@ -1,5 +1,9 @@
 """Exercise SMTP decisions without contacting a mail server."""
-from unittest.mock import MagicMock
+from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import AsyncMock, MagicMock
+from weakref import WeakValueDictionary
 
 import pytest
 
@@ -15,11 +19,14 @@ BLOCKED = (550, b"5.7.1 Policy denied")
 def isolated_policy(monkeypatch):
     from validators import smtp_policy
     monkeypatch.setattr(smtp.settings, "SMTP_CHECKS_PAUSED", False)
+    monkeypatch.setattr(smtp.settings, "SMTP_TTL_DAYS", 1)
+    monkeypatch.setattr(smtp, "_controls", OrderedDict())
+    monkeypatch.setattr(smtp, "_control_locks", WeakValueDictionary())
     monkeypatch.setattr(smtp_policy, "_budgets", {})
     monkeypatch.setattr(smtp, "_public_mx", lambda host: ["192.0.2.1"])
 
 
-def run_session(monkeypatch, replies, sender=OK, mx="mx.example.test"):
+def run_session(monkeypatch, replies, sender=OK, mx="mx.example.test", email="person@example.test"):
     client = MagicMock()
     client.__enter__.return_value = client
     client.connect.return_value = (220, b"ready")
@@ -28,9 +35,110 @@ def run_session(monkeypatch, replies, sender=OK, mx="mx.example.test"):
     client.mail.return_value = sender
     client.rcpt.side_effect = replies
     monkeypatch.setattr(smtp.smtplib, "SMTP", lambda **kwargs: client)
-    result = smtp.verify_smtp("person@example.test", [mx])
+    result = smtp.verify_smtp(email, [mx])
     assert client.rcpt.call_count == len(replies)
     return result, [call.args[0] for call in client.rcpt.call_args_list]
+
+
+GOOGLE = "gmail-smtp-in.l.google.com"
+WORKSPACE = "aspmx.l.google.com"
+
+
+@pytest.mark.parametrize("domain", ["gmail.com", "GOOGLEMAIL.com"])
+@pytest.mark.parametrize("reply,outcome", [(OK, "valid"), (MISSING, "invalid"),
+                                           (BLOCKED, "blocked"), ((450, b"4.2.1 busy"), "rate_limited")])
+def test_consumer_gmail_skips_only_controls(monkeypatch, domain, reply, outcome):
+    result, targets = run_session(monkeypatch, [reply], mx=GOOGLE, email=f"a@{domain}")
+    assert result.outcome.value == outcome
+    assert targets == [f"a@{domain.lower()}"] and not smtp._controls
+
+
+def test_consumer_unexpected_route_cannot_confirm(monkeypatch):
+    result, _ = run_session(monkeypatch, [OK], email="a@gmail.com")
+    assert result.outcome == smtp.SmtpOutcome.UNKNOWN
+
+
+@pytest.mark.parametrize("domain", ["team.example", "sub.gmail.com", "gmail.com.example"])
+@pytest.mark.parametrize("control,outcome", [(MISSING, "valid"), (OK, "catch_all")])
+def test_workspace_reuses_only_domain_evidence(monkeypatch, domain, control, outcome):
+    first, _ = run_session(monkeypatch, [OK, control, control], mx=WORKSPACE, email=f"a@{domain}")
+    again, addresses = run_session(monkeypatch, [OK], mx=WORKSPACE, email=f"b@{domain.upper()}")
+    assert first.outcome.value == again.outcome.value == outcome
+    assert first.catch_all_outcome == again.catch_all_outcome
+    assert again.diagnostics["control_source"] == "domain_cache"
+    assert addresses == [f"b@{domain}"]
+    assert [r["stage"] for r in again.diagnostics["replies"]] == ["connect", "helo", "mail", "target"]
+    missing, _ = run_session(monkeypatch, [MISSING], mx=WORKSPACE, email=f"c@{domain}")
+    assert missing.outcome == smtp.SmtpOutcome.INVALID
+
+
+def test_domain_ttl_is_fixed_and_mx_changes_reprobe(monkeypatch):
+    now = [0.]
+    monkeypatch.setattr(smtp, "monotonic", lambda: now[0])
+    run_session(monkeypatch, [OK, MISSING, MISSING])
+    now[0] += smtp._CONTROL_TTL_SECONDS - 1
+    run_session(monkeypatch, [OK])
+    now[0] += 1
+    changed, _ = run_session(monkeypatch, [OK, OK, OK])
+    assert changed.catch_all_outcome
+    new_route, _ = run_session(monkeypatch, [OK, MISSING, MISSING], mx="new.mx.example")
+    assert new_route.outcome == smtp.SmtpOutcome.VALID
+    assert new_route.diagnostics["control_source"] == "live"
+
+
+@pytest.mark.parametrize("controls", [[BLOCKED], [MISSING, (451, b"4.7.1 retry")], [TimeoutError()],
+                                      [OK, MISSING, OK, MISSING], [MISSING, OK, MISSING, MISSING]])
+def test_ambiguous_controls_never_seed_domain_cache(monkeypatch, controls):
+    run_session(monkeypatch, [OK, *controls])
+    assert not smtp._controls
+    confirmed, _ = run_session(monkeypatch, [OK, MISSING, MISSING])
+    assert confirmed.outcome == smtp.SmtpOutcome.VALID
+
+
+def test_one_probe_pair_for_concurrent_targets(monkeypatch):
+    gate = Barrier(8, timeout=5)
+    def factory(**kwargs):
+        client = MagicMock()
+        client.connect.return_value = (220, b"ready")
+        client.helo.return_value = client.mail.return_value = OK
+        def rcpt(address):
+            if client.rcpt.call_count == 1:
+                gate.wait()
+                return OK
+            return MISSING
+        client.rcpt.side_effect = rcpt
+        return client
+    monkeypatch.setattr(smtp.smtplib, "SMTP", factory)
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(lambda i: smtp._smtp_check(f"a{i}@example.test", WORKSPACE, 2), range(8)))
+    assert all(r.outcome == smtp.SmtpOutcome.VALID for r in results)
+    assert Counter(r.diagnostics["control_source"] for r in results) == {"live": 1, "domain_cache": 7}
+    assert not smtp._control_locks
+
+
+@pytest.mark.asyncio
+async def test_force_fresh_and_scheduler_share_controls(monkeypatch):
+    from models.tenant import organization_scope
+    from services import bulk_dns, email_service as service
+    from tasks import retry_scheduler
+    from utils.timezone import utc_now_naive
+    monkeypatch.setattr(service, "_persist_result", AsyncMock())
+    monkeypatch.setattr(service, "is_disposable", lambda _: False)
+    monkeypatch.setattr(service, "_lookup_dns", AsyncMock(return_value=bulk_dns.DnsRecords(
+        True, (WORKSPACE,), True, True, utc_now_naive())))
+    client = MagicMock()
+    client.connect.return_value = (220, b"ready")
+    client.helo.return_value = client.mail.return_value = OK
+    client.rcpt.side_effect = [OK, MISSING, MISSING, OK, OK]
+    monkeypatch.setattr(smtp.smtplib, "SMTP", lambda **kwargs: client)
+    with organization_scope(1):
+        for user in ("alice", "bob"):
+            item = await service.verify_email(f"{user}@example.org", job_id="controls", force_fresh=True)
+            assert item.result == "safe" and not item.smtp_reused
+        retry = await retry_scheduler.async_verify_smtp("third@example.org", [WORKSPACE])
+    assert client.rcpt.call_count == 5
+    assert retry.diagnostics["control_source"] == "domain_cache"
+    assert retry.outcome == smtp.SmtpOutcome.VALID
 
 
 @pytest.mark.parametrize("first", [(OK, MISSING), (MISSING, OK)])
