@@ -17,17 +17,20 @@ export function RetrySummary({data,oldest=0}) {
   const progress=total ? 100*data.finished/total : 0
   const estimate=data.paused ? 'Retries paused' :
     data.eta_seconds!=null ? 'About '+duration(data.eta_seconds)+' left' :
-    cooling ? 'Provider cooldown' : 'Estimating time'
+    cooling ? 'Provider cooldown' : data.recovering ? 'Gradually resuming checks' : 'Estimating time'
   return <section aria-label="Retry progress" className="py-4 text-sm">
     <div className="flex items-center justify-between flex-wrap gap-2">
       <h3 className="flex items-center gap-2 font-semibold">
-        <RefreshCw size={15} className="text-[var(--primary)]"/>Retry progress
+        <RefreshCw size={15} className="text-[var(--primary)]"/>Background checks
       </h3>
       {data.pending>0 && <span className="flex items-center gap-1.5 text-xs text-[var(--foreground-secondary)]">
         <Clock3 size={14}/>{estimate}
       </span>}
     </div>
     {total>0 && <>
+      {data.pending>0 && data.awaiting_first_check!=null && <p className="text-sm mt-2">
+        {data.awaiting_first_check.toLocaleString()} waiting for a first mailbox check &middot; {data.awaiting_retry.toLocaleString()} waiting for a retry
+      </p>}
       <div className="progress-track mt-3" role="progressbar" aria-label="Finished retries"
         aria-valuemin={0} aria-valuemax={total} aria-valuenow={data.finished}>
         <div className="progress-fill progress-fill--primary" style={{width:progress+'%',minWidth:data.finished?'3px':0}}/>
@@ -67,11 +70,10 @@ export function RetrySummary({data,oldest=0}) {
             {oldest>0 && <> &middot; Oldest overdue by {duration(oldest)}</>}
           </p>
           {data.pending>0 && !data.paused && <p>
-            {cooling ? 'Finish time uncertain while providers limit checks. ' :
+            {cooling || data.recovering ? 'Finish time uncertain while providers limit checks. ' :
               data.eta_seconds!=null ? 'Estimated time at the current pace is '+duration(data.eta_seconds)+'. ' : 'Waiting for more completed retries. '}
-            {data.minimum_seconds>0 && 'One attempt per pending address needs at least '+duration(data.minimum_seconds)+'.'}
           </p>}
-          <p>Due checks may be waiting for a provider. A finished retry can still be inconclusive.</p>
+          <p>Keep unknown addresses out of campaigns. A finished check can still be inconclusive.</p>
         </div>
       </div>
     </details>

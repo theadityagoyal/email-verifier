@@ -129,7 +129,9 @@ def _first_retry_delay(diagnostics):
     remaining = (diagnostics or {}).get("remaining_seconds", 0)
     # A queued address never contacted the server. Let the scheduler's
     # recovery lane admit it once the shared pause expires.
-    if remaining > 0 and diagnostics.get("reason") == "rate_cooldown":
+    if (diagnostics or {}).get("reason") == "local_capacity":
+        return max(1, remaining)
+    if remaining > 0 and diagnostics.get("reason") in ("rate_cooldown", "provider_paused"):
         return remaining
     return max(remaining, min(settings.SMTP_RETRY_INITIAL_DELAY, settings.SMTP_RETRY_MAX_DELAY))
 
@@ -155,9 +157,12 @@ async def _schedule_smtp_retry(session, response, job_id, now):
         for entry in pending:
             entry.status = "superseded"
         pending = []
+    deferred = (response.smtp_diagnostics or {}).get("stage") == "queue"
     if pending:
         # A manual check must not restart the backoff or create parallel retries.
-        pending[0].last_outcome = response.smtp_outcome
+        if not deferred:
+            pending[0].last_outcome = response.smtp_outcome
+            pending[0].attempt = max(1, pending[0].attempt)
         pending[0].job_id = job_id
         pending[0].mx_host = response.mx_records[0]
         pending[0].mx_records = response.mx_records
@@ -167,7 +172,7 @@ async def _schedule_smtp_retry(session, response, job_id, now):
     delay = _first_retry_delay(response.smtp_diagnostics)
     session.add(SmtpRetryQueue(
         email=response.email, domain=response.domain, mx_host=response.mx_records[0],
-        mx_records=response.mx_records, attempt=1, max_attempts=settings.SMTP_RETRY_MAX_ATTEMPTS,
+        mx_records=response.mx_records, attempt=0 if deferred else 1, max_attempts=settings.SMTP_RETRY_MAX_ATTEMPTS,
         next_retry_at=now + timedelta(seconds=delay), last_outcome=response.smtp_outcome,
         job_id=job_id, status="pending",
     ))
@@ -299,8 +304,8 @@ async def verify_email(email: str, job_id: Optional[str] = None, force_fresh: bo
             else:
                 set_stage("Checking DNS and mail records")
                 dns_name = wire_domain(domain)
-                if job_id and reuse_enabled and dns_mx_ttl_days > 0:
-                    records, dns_reused = await bulk_dns.lookup(job_id, dns_name, _lookup_dns)
+                if job_id and settings.RESULT_REUSE_ENABLED and dns_mx_ttl_days > 0:
+                    records, dns_reused = await bulk_dns.lookup(job_id, dns_name, _lookup_dns, fresh=force_fresh)
                 else:
                     records = await _lookup_dns(dns_name)
                 domain_exists = records.exists

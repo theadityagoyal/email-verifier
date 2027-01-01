@@ -63,6 +63,10 @@ export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleEx
           <ChevronRight size={16} aria-hidden="true" className={'shrink-0 text-[var(--foreground-muted)] transition-transform '+(expanded?'rotate-90':'')}/>
         </button>
         <div className="flex items-center flex-wrap gap-2 sm:ml-auto">
+          {s.processed>0 && <Link className="inline-flex items-center gap-1 rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-400 px-3 h-9 text-sm font-semibold"
+            to={'/emails?job_id='+encodeURIComponent(job.job_id)+'&preset=marketing'}>
+            Marketing review <ArrowUpRight size={15} aria-hidden="true"/>
+          </Link>}
           {s.processed>0 && <Link className="inline-flex items-center gap-1.5 rounded-lg bg-violet-700 hover:bg-violet-800 text-white px-3 h-9 text-sm font-semibold" to={'/emails?job_id='+job.job_id}>
             Latest results <ArrowUpRight size={15} aria-hidden="true"/>
           </Link>}
@@ -79,6 +83,7 @@ export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleEx
           </button> : <JobActionsMenu jobId={job.job_id} fileName={job.file_name} createdAt={job.created_at} onCopyId={copy} onDelete={onDelete}/>}
         </div>
       </div>
+      <p className="text-xs text-[var(--foreground-muted)]">First pass totals. Marketing review uses current safe results and excludes suppressed addresses.</p>
       <dl aria-label="First pass results" className="grid grid-cols-2 sm:grid-cols-5 gap-y-3 rounded-xl bg-[var(--background)] px-4 py-3">
         {stats.map(([label,value,dot],i)=>
           <div key={label} className={i?'sm:pl-5 sm:border-l':'col-span-2 sm:col-span-1 max-sm:flex max-sm:justify-between max-sm:items-center max-sm:border-b max-sm:pb-2'}>
@@ -101,9 +106,9 @@ export default function JobCard({job,serial,tracking,onTrack,expanded,onToggleEx
           <BulkStatusBadge size="sm" status={job.status}/>}
         {pending>0 && !tracking && <button type="button" onClick={toggle} aria-expanded={!!expanded}
           className="inline-flex items-center gap-1.5 font-medium text-xs px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-800 dark:text-amber-300">
-          <Clock3 size={13}/>{pending.toLocaleString()} retries pending
+          <Clock3 size={13}/>{pending.toLocaleString()} checks pending
         </button>}
-        {pending>0 && tracking && <span className="text-xs text-[var(--foreground-muted)]">{pending.toLocaleString()} retries pending</span>}
+        {pending>0 && tracking && <span className="text-xs text-[var(--foreground-muted)]">{pending.toLocaleString()} checks pending</span>}
         {job.error_count>0 && <Link className="text-xs hover:underline text-rose-700 dark:text-rose-400" to={'/emails?status=error&job_id='+job.job_id}>{job.error_count} check errors</Link>}
         {job.status==='completed' && <Link className="underline text-xs" to={'/tools?tab=quality&job_id='+encodeURIComponent(job.job_id)}>Quality report</Link>}
         {onTrack && <button type="button" onClick={()=>onTrack(job.job_id)} className="ml-auto inline-flex gap-1 items-center text-xs font-semibold text-[var(--primary)] hover:underline">

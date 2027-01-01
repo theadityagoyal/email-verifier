@@ -38,9 +38,12 @@ def test_421_stops_connections_and_backs_off(monkeypatch):
     clock[0] += 601
     b = policy.budget_for(route)
     for _ in range(40):
-        clock[0] += 2
+        clock[0] += max(2, b.recovery_wait())
         assert b.acquire()
         b.release(smtp.SmtpResult(smtp.SmtpOutcome.VALID, 250, "", False, False), 6)
+        if b.penalty:
+            assert not b.acquire()
+            assert b.recovery_wait() > 0
     assert b.penalty == 0
 
 

@@ -49,7 +49,8 @@ async def test_reduced_lane_is_shared_across_workspaces(monkeypatch):
     monkeypatch.setattr(scheduler, "time", SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setattr(scheduler, "_recovery_after", {})
     monkeypatch.setattr(scheduler, "_last_lane", {})
-    budget = SimpleNamespace(pause_seconds=lambda: 0, reduced=lambda: True)
+    budget = SimpleNamespace(pause_seconds=lambda: 0, reduced=lambda: True, recovery_interval=lambda: 30,
+                             recovery_wait=lambda: 0)
     monkeypatch.setattr(scheduler, "budget_for", lambda host: budget)
     db = AsyncMock()
     db.execute.return_value = Mock(all=lambda: [("smtp.google.com", 0)])

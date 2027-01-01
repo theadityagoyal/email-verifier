@@ -30,7 +30,6 @@ Fix, two parts:
      own short-lived session per call — unchanged, was never the problem.
 """
 import asyncio
-from contextvars import copy_context
 import time
 
 from sqlalchemy import select
@@ -243,7 +242,7 @@ def process_bulk_job_sync(job_id: str, s3_key: str, email_col: str | None = None
                 email = next(remaining, None)
                 if email is None:
                     break
-                future = executor.submit(copy_context().run, verify_single_email_sync, email, job_id, force_fresh=job_force_fresh)
+                future = executor.submit_check(verify_single_email_sync, email, job_id, force_fresh=job_force_fresh)
                 futures[future] = email
 
         refill()

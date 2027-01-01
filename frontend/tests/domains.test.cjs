@@ -156,7 +156,8 @@ test('domain and email reports render scoped counts, reasons and exact address l
     const card=render(h(JobCard,{serial:11,job:{...list[0],job_id:'qa',status:'completed',retry_pending:2,retry_due:1,error_count:1}}))
     assert.match(card,/#11/)
     assert.match(card,/First pass complete/)
-    assert.match(card,/2 retries pending/)
+    assert.match(card,/2 checks pending/)
+    assert.match(card,/job_id=qa&amp;preset=marketing/)
     assert.match(card,/Latest results/)
     const splitUI=render(h(UploadZone,{selectedFile:{name:'demo.csv',size:100},preview:{...multi,inspected:true,splittable:1,expandedUnique:2,expandedDuplicates:0,examples:[{row:2,addresses:2}],review:[]},split:true,onSplit:()=>{}}))
     assert.match(splitUI,/2 unique entries/)
@@ -164,7 +165,8 @@ test('domain and email reports render scoped counts, reasons and exact address l
     const {RetrySummary}=await server.ssrLoadModule('/src/components/bulk/RetryProgress.jsx')
     const queue={pending:10,finished:5,exhausted:1,superseded:0,recent_finished:5,minimum_seconds:60,
       providers:[{provider:'Google',pending:10,due:10,cooling:10,eligible:0,next_seconds:180}]}
-    const retries=render(h(RetrySummary,{data:queue}))
+    const retries=render(h(RetrySummary,{data:{...queue,awaiting_first_check:8,awaiting_retry:2}}))
+    assert.match(retries,/8 waiting for a first mailbox check.*2 waiting for a retry/)
     assert.match(retries,/5 of 15 finished/)
     assert.match(retries,/Finish time uncertain/)
     assert.match(retries,/Google/)

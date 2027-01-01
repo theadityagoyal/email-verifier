@@ -344,6 +344,7 @@ def _limited_check(email, mx, timeout):
         return SmtpResult(SmtpOutcome.RATE_LIMITED, 0, "", False, False, {
             "provider": detect_provider(mx), "version": SMTP_EVIDENCE_VERSION,
             "replies": [], "stage": "queue", "reason": "local_capacity", "outcome": "rate_limited",
+            "remaining_seconds": budget.recovery_wait(),
         })
     result = None
     effective = timeout if timeout is not None else budget.timeout(SMTP_TIMEOUT)

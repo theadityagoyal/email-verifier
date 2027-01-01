@@ -74,6 +74,7 @@ class Settings(BaseSettings):
     # ── SMTP Greylisting Retry Queue (Phase 4) ─────────────────────────────────
     # Master switch for the delayed retry scheduler
     SMTP_RETRY_ENABLED: bool = True
+    SMTP_RETRY_WORKERS: int = Field(4, ge=1, le=16)
     # Initial delay before first retry (seconds) — 5 min
     SMTP_RETRY_INITIAL_DELAY: int = 300
     # Maximum delayed attempts after the initial check

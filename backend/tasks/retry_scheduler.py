@@ -1,8 +1,7 @@
 """
 Delayed retry scheduler for temporary network and SMTP failures.
 
-Polls the smtp_retry_queue table every ~30s, claims (leases) pending rows whose
-next_retry_at <= now, and re-verifies them via SMTP. Uses the existing
+Claims due checks and refills a dedicated worker pool on completion. Uses the
 ThreadPoolExecutor + per-thread event loop pattern (same as bulk_processor.py)
 so it runs entirely within the FastAPI process — no Celery, no APScheduler,
 no extra dependencies.
@@ -11,7 +10,7 @@ Flow per retry:
   0) CLAIM: rows are leased in the poll loop BEFORE submit — next_retry_at is
      pushed LEASE_SECONDS into the future inside the same transaction that
      fetched them. Without this, status stays 'pending' and the same oldest
-     BATCH_SIZE rows get re-picked every cycle (head-of-line blocking). If a
+     pending rows get re-picked every cycle (head-of-line blocking). If a
      worker crashes/hangs, the row simply becomes due again after the lease.
   1) Acquire per-email verification lock (utils/verification_lock.py) —
      prevents concurrent verifications (original job + retry + manual re-check)
@@ -28,9 +27,7 @@ Flow per retry:
   6) Unexpected exception: log it, and re-queue with backoff if attempts remain
      (only mark 'failed' when attempts are exhausted).
 
-Concurrency: a module-level threading.BoundedSemaphore limits concurrent retry
-verifications. asyncio primitives are NOT used for this because every executor
-thread owns its own event loop and asyncio primitives are not cross-loop safe.
+Concurrency is bounded by the pool and the shared provider budgets.
 
 All retries fire for ANY verification source (single API, external API, bulk)
 because they are enqueued from verify_email() itself.
@@ -38,7 +35,8 @@ because they are enqueued from verify_email() itself.
 
 import asyncio
 from contextvars import copy_context
-from models.tenant import organization_id, organization_ids, organization_scope
+from concurrent.futures import ThreadPoolExecutor
+from models.tenant import organization_id, organization_scope
 import threading
 import time
 from datetime import datetime, timedelta
@@ -68,27 +66,15 @@ from utils.config import settings
 from utils.logging import get_logger
 from utils.timezone import utc_now_naive
 from utils.verification_lock import email_lock_manager
-from utils.executor import get_executor, worker_loop
+from utils.executor import worker_loop
 
 logger = get_logger(__name__)
 
-# How many rows to pick up per polling cycle (upper bound — actual fetch size
-# is also capped by free in-flight capacity, see MAX_INFLIGHT_RETRIES).
-BATCH_SIZE = 50
-
 # Polling interval in seconds.
 POLL_INTERVAL = 5
-RECOVERY_INTERVAL = 30
 
-# Max concurrent retry verifications (subset of executor workers).
-# Conservative while draining a large backlog concentrated on a few MX hosts.
-MAX_CONCURRENT_RETRIES = 2
-
-# Max retry tasks submitted-but-not-finished at any time (running + waiting on
-# the semaphore). The executor is SHARED with bulk jobs, so this keeps retries
-# from flooding its FIFO queue / starving bulk work, and keeps queue wait well
-# below LEASE_SECONDS.
-MAX_INFLIGHT_RETRIES = 4
+MAX_CONCURRENT_RETRIES = settings.SMTP_RETRY_WORKERS
+MAX_INFLIGHT_RETRIES = MAX_CONCURRENT_RETRIES
 
 # Lease duration: a claimed row is hidden from the poller this long. If the
 # worker crashes/hangs the row becomes due again automatically afterwards.
@@ -97,9 +83,7 @@ LEASE_SECONDS = 15 * 60
 _retry_scheduler_thread: Optional[threading.Thread] = None
 _retry_scheduler_stop = threading.Event()
 
-# Cross-thread concurrency limiter (NOT asyncio — each executor thread has its
-# own event loop, asyncio primitives are not cross-loop safe).
-_retry_sem = threading.BoundedSemaphore(MAX_CONCURRENT_RETRIES)
+_wake = threading.Event()
 
 # Count of submitted-but-not-finished retry tasks.
 _inflight = 0
@@ -127,7 +111,7 @@ def _provider_order(routes, previous):
     return [(name, lanes[name]) for name in names]
 
 
-async def _fetch_due_retries(db: AsyncSession, limit: int = BATCH_SIZE) -> List[SmtpRetryQueue]:
+async def _fetch_due_retries(db: AsyncSession, limit: int = MAX_INFLIGHT_RETRIES) -> List[SmtpRetryQueue]:
     now = utc_now_naive()
     q = SmtpRetryQueue
     due = (q.status == "pending", q.next_retry_at <= now)
@@ -154,7 +138,13 @@ async def _fetch_due_retries(db: AsyncSession, limit: int = BATCH_SIZE) -> List[
         # After throttling, allow just one retry per cycle until recovery.
         recovering = any(budget_for(host).reduced() for host in hosts)
         if recovering:
-            if time.monotonic() < _recovery_after.get(name, 0):
+            clock = time.monotonic()
+            if clock < _recovery_after.get(name, 0):
+                continue
+            # A bulk check may already have taken the provider's next turn.
+            wait = max(budget_for(host).recovery_wait() for host in hosts)
+            if wait:
+                _recovery_after[name] = clock + wait
                 continue
             quota = 1
         else:
@@ -164,7 +154,8 @@ async def _fetch_due_retries(db: AsyncSession, limit: int = BATCH_SIZE) -> List[
             .with_for_update(skip_locked=True))).all()
         if records:
             if recovering:
-                _recovery_after[name] = time.monotonic() + RECOVERY_INTERVAL
+                interval = max(budget_for(host).recovery_interval() for host in hosts)
+                _recovery_after[name] = time.monotonic() + interval
             selected.extend(records)
             _last_lane[org] = name
     return selected
@@ -212,6 +203,8 @@ async def _claim_due_retries(limit: int) -> List[SimpleNamespace]:
                 mx_records=r.mx_records,
                 attempt=r.attempt,
                 max_attempts=r.max_attempts,
+                last_smtp_code=getattr(r, "last_smtp_code", None),
+                last_outcome=getattr(r, "last_outcome", None),
                 job_id=r.job_id,
             )
             for r in ready
@@ -475,6 +468,12 @@ async def _still_unresolved(entry):
                 and needs_retry(current.smtp_outcome, current.smtp_diagnostics)
                 and (current.smtp_diagnostics or {}).get("mx_route", mx_route(entry.mx_records))
                     == mx_route(entry.mx_records)):
+            # Older uploads stored never-started checks as attempt one.
+            # Keep the lease's original attempt for the final compare-and-set.
+            if (entry.attempt == 1 and getattr(entry, "last_smtp_code", None) is None
+                    and getattr(entry, "last_outcome", None) != "ERROR"
+                    and (current.smtp_diagnostics or {}).get("stage") == "queue"):
+                entry.deferred = True
             return True
         await _update_queue_entry(db, entry.id, entry.attempt, None, "superseded",
                                   lease_until=getattr(entry, "lease_until", None))
@@ -491,8 +490,7 @@ async def _retry_one(queue_entry) -> None:
     Process a single retry queue entry (a plain SimpleNamespace snapshot taken
     at claim time — NOT a live ORM object).
 
-    Concurrency limiting is done by the caller (_run_limited) with a
-    threading.BoundedSemaphore, not here.
+    The scheduler reserves a worker slot before dispatch.
     """
     email = queue_entry.email
     mx_host = queue_entry.mx_host
@@ -520,6 +518,8 @@ async def _retry_one(queue_entry) -> None:
 
         if not await _still_unresolved(queue_entry):
             return
+        if getattr(queue_entry, "deferred", False):
+            attempt = 0
 
         # Try the stored MX host first, then fall back to the rest
         smtp_result: SmtpResult = await async_verify_smtp(
@@ -531,7 +531,8 @@ async def _retry_one(queue_entry) -> None:
                      outcome=smtp_result.outcome.value, code=smtp_result.smtp_code)
 
         if smtp_result.diagnostics.get("reason") in ("checks_paused", "provider_paused", "rate_cooldown", "local_capacity"):
-            delay = max(60, smtp_result.diagnostics.get("remaining_seconds", 0))
+            delay = max(1 if smtp_result.diagnostics["reason"] == "local_capacity" else 60,
+                        smtp_result.diagnostics.get("remaining_seconds", 0))
             async with AsyncSessionLocal() as db:
                 await _update_queue_entry(db, queue_entry.id, attempt,
                     utc_now_naive() + timedelta(seconds=delay), "pending", lease_until=lease_until)
@@ -597,12 +598,7 @@ async def _retry_one(queue_entry) -> None:
 
 
 def _run_limited(entry) -> None:
-    """
-    Executor-thread entry point: gate on the module-level threading semaphore
-    (cross-thread safe), then run _retry_one on this thread's own event loop.
-    """
-    with _retry_sem:
-        worker_loop().run_until_complete(_retry_one(entry))
+    worker_loop().run_until_complete(_retry_one(entry))
 
 
 def _make_done_callback(entry):
@@ -611,6 +607,7 @@ def _make_done_callback(entry):
         global _inflight
         with _inflight_lock:
             _inflight -= 1
+        _wake.set()
 
         if future.cancelled():
             logger.warning("greylist_retry_future_cancelled", queue_id=entry.id, email=entry.email)
@@ -645,55 +642,58 @@ def _submit_entry(executor, entry) -> bool:
     return True
 
 
-async def _poll_loop() -> None:
-    """Main polling loop — runs in a background thread."""
-    logger.info("greylist_retry_scheduler_started", poll_interval=POLL_INTERVAL, batch_size=BATCH_SIZE,
-                max_concurrent=MAX_CONCURRENT_RETRIES, max_inflight=MAX_INFLIGHT_RETRIES,
-                lease_seconds=LEASE_SECONDS)
+def _due_organizations():
+    """Directory lookup only. Read addresses and claim leases in workspace scope."""
+    from models.sync_pool import sync_engine
+    from models.identity import organizations
+    q = SmtpRetryQueue
+    due = select(q.id).where(q.organization_id == organizations.c.id,
+                             q.status == "pending", q.next_retry_at <= utc_now_naive())
+    with sync_engine.connect() as conn:
+        return sorted(conn.scalars(select(organizations.c.id).where(due.exists())))
 
-    start_at = 0
+
+async def _dispatch(executor, previous):
+    with _inflight_lock:
+        capacity = MAX_INFLIGHT_RETRIES - _inflight
+    if capacity <= 0:
+        return previous
+    orgs = _due_organizations()
+    if previous is not None:
+        orgs = [o for o in orgs if o > previous] + [o for o in orgs if o <= previous]
+    for i, org in enumerate(orgs):
+        if capacity <= 0 or _retry_scheduler_stop.is_set():
+            break
+        # Rotate from the last workspace actually served when a slot opens.
+        share = max(1, capacity // (len(orgs) - i))
+        with organization_scope(org):
+            claimed = await _claim_due_retries(limit=share)
+            for entry in claimed:
+                if _submit_entry(executor, entry):
+                    previous = org
+                    capacity -= 1
+    return previous
+
+
+async def _poll_loop(executor):
+    logger.info("greylist_retry_scheduler_started", max_concurrent=MAX_CONCURRENT_RETRIES)
+    previous = None
     while not _retry_scheduler_stop.is_set():
-        cycle_start = time.monotonic()
-        picked = False
-        full = False
-
+        _wake.clear()
         try:
-            orgs = sorted(organization_ids())
-            start_at %= max(1, len(orgs))
-            order = orgs[start_at:] + orgs[:start_at]
-            start_at += 1
-            for org in order:
-                with organization_scope(org):
-                    with _inflight_lock:
-                        inflight = _inflight
-                    capacity = MAX_INFLIGHT_RETRIES - inflight
-
-                    if capacity > 0:
-                        # Claim = fetch + lease (next_retry_at += LEASE_SECONDS) + commit,
-                        # all BEFORE submit, so the next cycle can't re-pick these rows.
-                        claimed = await _claim_due_retries(limit=min(BATCH_SIZE, capacity))
-
-                        if claimed:
-                            picked = True
-                            logger.info("greylist_retry_batch_picked", count=len(claimed), inflight=inflight)
-                            executor = get_executor()
-                            for entry in claimed:
-                                _submit_entry(executor, entry)
-                            # Don't wait — results are handled by _retry_one + done-callbacks.
-                    else:
-                        full = True
-                        logger.debug("greylist_retry_poll_skipped_inflight_full", inflight=inflight)
+            for lane, until in list(_recovery_after.items()):
+                if until <= time.monotonic():
+                    _recovery_after.pop(lane, None)
+            previous = await _dispatch(executor, previous)
+            delay = POLL_INTERVAL
+            if _recovery_after:
+                delay = min(delay, max(0.1, min(_recovery_after.values()) - time.monotonic()))
+            # A completion releases a slot immediately. No fixed sleep per batch.
+            if not _retry_scheduler_stop.is_set():
+                _wake.wait(delay)
         except Exception as exc:
             logger.error("greylist_retry_poll_error", error=str(exc), exc_info=True)
-
-        # Sleep until next poll, but respect stop signal
-        elapsed = time.monotonic() - cycle_start
-        interval = 2 if full else POLL_INTERVAL if picked or _recovery_after else 30
-        _retry_scheduler_stop.wait(max(0.1, interval - elapsed))
-        for lane, until in list(_recovery_after.items()):
-            if until <= time.monotonic():
-                _recovery_after.pop(lane, None)
-
+            _retry_scheduler_stop.wait(POLL_INTERVAL)
     logger.info("greylist_retry_scheduler_stopped")
 
 
@@ -718,6 +718,7 @@ def stop_retry_scheduler(wait: bool = True) -> None:
     """Stop the background retry scheduler thread."""
     global _retry_scheduler_thread, _retry_scheduler_stop
     _retry_scheduler_stop.set()
+    _wake.set()
     if _retry_scheduler_thread is not None:
         _retry_scheduler_thread.join(timeout=None if wait else 0)
         if not _retry_scheduler_thread.is_alive():
@@ -727,4 +728,5 @@ def stop_retry_scheduler(wait: bool = True) -> None:
 
 def _run_scheduler_thread() -> None:
     """Thread entry point — creates event loop and runs _poll_loop."""
-    asyncio.run(_poll_loop())
+    with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_RETRIES, thread_name_prefix="smtp-retry") as pool:
+        asyncio.run(_poll_loop(pool))

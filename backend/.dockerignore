@@ -25,6 +25,7 @@ logs/
 # Tests
 tests/
 scripts/load_benchmark.py
+scripts/bulk_queue_benchmark.py
 .pytest_cache/
 .coverage
 htmlcov/

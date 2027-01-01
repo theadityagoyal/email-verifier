@@ -42,6 +42,7 @@ class ProviderBudget:
         self.last_block = None
         self.block_count = 0
         self.rate_until = 0.
+        self.next_recovery_start = 0.
         self.rate_hits = 0
         self.penalty = 0
         self.successes = 0
@@ -53,6 +54,8 @@ class ProviderBudget:
                 now = monotonic()
                 if settings.SMTP_CHECKS_PAUSED or max(self.pause_until, self.rate_until) > now:
                     return False
+                if self.penalty and self.next_recovery_start > now:
+                    return False
                 while self.starts and self.starts[0] <= now - 1:
                     self.starts.popleft()
                 scale = 2 ** self.penalty
@@ -60,6 +63,8 @@ class ProviderBudget:
                 if not limited and self.active < max(1, settings.SMTP_PROVIDER_CONCURRENCY // scale):
                     self.starts.append(now)
                     self.active += 1
+                    if self.penalty:
+                        self.next_recovery_start = now + self.recovery_interval()
                     return True
                 if now >= deadline:
                     return False
@@ -73,6 +78,19 @@ class ProviderBudget:
     def reduced(self):
         with self.condition:
             return self.penalty > 0
+
+    def recovery_interval(self):
+        """Start cautiously after a pause, then use observed clean replies."""
+        with self.condition:
+            if not self.penalty:
+                return 0
+            return 30 / (2 ** (self.successes // 5))
+
+    def recovery_wait(self):
+        with self.condition:
+            if not self.penalty:
+                return 0
+            return max(0, int(self.next_recovery_start - monotonic() + 0.999))
 
     def rate_paused(self):
         with self.condition:

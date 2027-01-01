@@ -35,8 +35,10 @@ def invalidate(*, job_id=None, domains=()):
                 cache.pop(key)
 
 
-async def lookup(job_id, domain, fetch):
-    key = (current_org.get(), job_id, domain)
+async def lookup(job_id, domain, fetch, *, fresh=False):
+    # A fresh upload can share its own live DNS answers, never a standard
+    # check's result. Keep the first three fields stable for invalidation.
+    key = (current_org.get(), job_id, domain) + (("fresh",) if fresh else ())
     with _guard:
         cached = _answers.get(key)
         if cached and cached[0] > monotonic():
@@ -50,7 +52,7 @@ async def lookup(job_id, domain, fetch):
     if not owner:
         answer = await asyncio.shield(asyncio.wrap_future(pending))
         if answer is None:  # The previous worker was cancelled.
-            return await lookup(job_id, domain, fetch)
+            return await lookup(job_id, domain, fetch, fresh=fresh)
         return answer, True
 
     try:

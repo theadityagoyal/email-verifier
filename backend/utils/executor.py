@@ -2,7 +2,9 @@
 import asyncio
 import threading
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from collections import OrderedDict, deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextvars import copy_context
 from typing import Optional
 
 from utils.config import settings
@@ -10,11 +12,50 @@ from utils.config import settings
 logger = logging.getLogger(__name__)
 
 # Global executor - configurable via settings
-_executor: Optional[ThreadPoolExecutor] = None
+_executor: Optional["BulkExecutor"] = None
 
 
 THREAD_LOOP_IO_WORKERS = 4
 _thread_local = threading.local()
+
+
+class BulkExecutor(ThreadPoolExecutor):
+    """Give each workspace a turn, even when one has many simultaneous uploads."""
+
+    def __init__(self, max_workers, **kwargs):
+        super().__init__(max_workers, **kwargs)
+        self._turns = OrderedDict()
+        self._turn_lock = threading.Lock()
+
+    def submit_check(self, fn, *args, **kwargs):
+        from models.tenant import organization_id
+        org = organization_id()
+        future = Future()
+        with self._turn_lock:
+            queue = self._turns.setdefault(org, deque())
+            queue.append((future, copy_context(), fn, args, kwargs))
+            try:
+                # Each accepted item schedules exactly one dispatch. This also
+                # lets normal shutdown drain work without submitting from callbacks.
+                super().submit(self._next_check)
+            except BaseException:
+                queue.pop()
+                if not queue:
+                    del self._turns[org]
+                raise
+        return future
+
+    def _next_check(self):
+        with self._turn_lock:
+            org, queue = self._turns.popitem(last=False)
+            future, context, fn, args, kwargs = queue.popleft()
+            if queue:
+                self._turns[org] = queue
+        if future.set_running_or_notify_cancel():
+            try:
+                future.set_result(context.run(fn, *args, **kwargs))
+            except BaseException as exc:
+                future.set_exception(exc)
 
 
 def worker_loop() -> asyncio.AbstractEventLoop:
@@ -36,7 +77,7 @@ def worker_loop() -> asyncio.AbstractEventLoop:
     return loop
 
 
-def init_executor(max_workers: Optional[int] = None) -> ThreadPoolExecutor:
+def init_executor(max_workers: Optional[int] = None) -> BulkExecutor:
     """
     Initialize the global ThreadPoolExecutor.
 
@@ -58,7 +99,7 @@ def init_executor(max_workers: Optional[int] = None) -> ThreadPoolExecutor:
     if workers <= 0:
         raise ValueError(f"max_workers must be positive, got {workers}")
 
-    _executor = ThreadPoolExecutor(
+    _executor = BulkExecutor(
         max_workers=workers,
         thread_name_prefix="smtp-worker"
     )
@@ -66,7 +107,7 @@ def init_executor(max_workers: Optional[int] = None) -> ThreadPoolExecutor:
     return _executor
 
 
-def get_executor() -> ThreadPoolExecutor:
+def get_executor() -> BulkExecutor:
     """
     Get the global ThreadPoolExecutor instance.
 

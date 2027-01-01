@@ -352,6 +352,7 @@ class SmtpRetryQueue(Owned, Base):
     domain = Column(String(255), nullable=False)
     mx_host = Column(String(255), nullable=False)       # specific MX used on initial attempt
     mx_records = Column(JSON, nullable=False)           # full list for fallback on retry
+    # Zero is a deferred first check. Positive values count scheduled retries.
     attempt = Column(Integer, nullable=False, default=1)
     max_attempts = Column(Integer, nullable=False, default=4)
     next_retry_at = Column(DateTime, nullable=False, index=True)
