@@ -47,6 +47,35 @@ async def test_single_check_gets_first_turn_then_bulk_is_served(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_one_second_rounding_does_not_lose_first_recovery_slot(monkeypatch):
+    engine = create_engine("sqlite://")
+    SmtpRetryQueue.__table__.create(engine)
+    now = utc_now_naive().replace(microsecond=0)
+    monkeypatch.setattr(scheduler, "utc_now_naive", lambda: now)
+    monkeypatch.setattr(scheduler, "_last_single", set())
+    monkeypatch.setattr(scheduler, "_last_lane", {})
+    monkeypatch.setattr(scheduler, "_recovery_after", {})
+    monkeypatch.setattr(smtp_policy, "_budgets", {})
+    host = "smtp.google.com"
+    smtp_policy.budget_for(host).penalty = 2
+    with organization_scope(40), WorkspaceSession(engine) as session:
+        for i, job in enumerate(["bulk", None]):
+            route = host if job else "gmail-smtp-in.l.google.com"
+            session.add(SmtpRetryQueue(id=i+1, email=f"qa{i}@example.org", job_id=job,
+                mx_host=route, domain="example.org", mx_records=[route],
+                next_retry_at=now + timedelta(seconds=i), last_outcome="rate_limited"))
+        session.commit()
+        db = SimpleNamespace(execute=AsyncMock(side_effect=session.execute),
+                             scalars=AsyncMock(side_effect=session.scalars))
+        assert await scheduler._fetch_due_retries(db, 4) == []
+        assert not scheduler._recovery_after
+        now += timedelta(seconds=1)
+        first, = await scheduler._fetch_due_retries(db, 4)
+        assert first.job_id is None
+    engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_status_reads_only_and_does_not_charge_or_leak(monkeypatch):
     from api.v1.endpoints import verify
     from fastapi import HTTPException

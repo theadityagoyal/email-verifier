@@ -159,6 +159,18 @@ async def _fetch_due_retries(db: AsyncSession, limit: int = MAX_INFLIGHT_RETRIES
             .order_by(preference, q.next_retry_at, q.id).limit(quota)
             .with_for_update(skip_locked=True))).all()
         if records:
+            # Integer cooldown rounding can make a whole batch due one second
+            # before its interactive neighbour. Reserve the first recovery
+            # turn for up to one poll, without contacting the provider early.
+            if (recovering and key not in _last_single
+                    and getattr(records[0], "job_id", None) is not None):
+                imminent = await db.scalars(select(q.mx_host).distinct().where(
+                    q.status == "pending", single,
+                    q.next_retry_at > now,
+                    q.next_retry_at <= now + timedelta(seconds=POLL_INTERVAL)
+                ))
+                if any(retry_lane(host) == name for host in imminent):
+                    continue
             if getattr(records[0], "job_id", None) is None:
                 _last_single.add(key)
             else:
